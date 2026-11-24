@@ -129,12 +129,14 @@
         "src/memory/consolidate-tally.ts",
         "src/memory/consolidate-verdicts.ts",
         "src/memory/memory-pairs.ts",
+        "src/memory/missed-answers.ts",
         "src/mcp/consolidate-tools.ts",
         "src/staff/memory-consolidation.json",
         ".agents/skills/consolidate/",
         ".agents/hook-notices/memory-consolidation-report.md",
         "test/consolidate.test.ts",
-        "test/staff.test.ts"
+        "test/staff.test.ts",
+        "test/missed-answers.test.ts"
       ],
       "checks": [],
       "notices": ["memory-consolidation"],
@@ -153,6 +155,7 @@
         "scripts/lib/detached-job.ps1",
         "scripts/lib/memory-mcp.ps1",
         "scripts/lib/providers.json",
+        "scripts/lib/cli-types.json",
         "scripts/lib/providers.ps1",
         "bin/run-job.ps1",
         "bin/run-job-worktree.ps1",
@@ -279,9 +282,15 @@
     },
     {
       "id": "multi-subscription",
-      "description": "다중 구독: 사용률에 따라 계정 a에서 일을 보낼 구독(b, c, …) 중 가장 여유 있는 것으로 일 보내기(providers.json default가 auto면 run-job·업무 세션도 그 계정으로), 다른 계정으로 비서 서버",
+      "description": "다중 구독: 사용률에 따라 계정 a에서 일을 보낼 구독 중 가장 여유 있는 것으로 일 보내기(providers.json default가 auto면 run-job·업무 세션도 그 계정으로), 다른 계정으로 비서 서버, 구독 붙이기·떼기(node src/cli.ts subscription add/remove, AI 종류 정의 scripts/lib/cli-types.json)",
       "enabled": false,
-      "files": ["src/usage/subscription-routing.ts", "test/subscription-routing.test.ts"],
+      "files": [
+        "src/usage/subscription-routing.ts",
+        "src/usage/cli-types.ts",
+        "src/usage/subscription-command.ts",
+        "test/subscription-routing.test.ts",
+        "test/subscription-command.test.ts"
+      ],
       "checks": [],
       "notices": ["subscription-routing"],
       "scheduledTasks": [],

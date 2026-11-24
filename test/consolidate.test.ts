@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { consolidateLineShown, consolidateNotice, saveConsolidateReport, unseenReports, type ConsolidateReport } from '../src/memory/consolidate-notice.ts';
 import { planJudgement, type Duration, type Plan, type VerdictInput } from '../src/memory/consolidate-verdicts.ts';
 import type { Memory } from '../src/store/store.ts';
+import { readTally, todoSection } from '../src/memory/consolidate-tally.ts';
 import { talk, tempStore } from './helpers.ts';
 const report = (over: Partial<ConsolidateReport>): ConsolidateReport => ({ at: new Date().toISOString(), ok: true, text: '보고', fromLogId: 0, throughLogId: 2, ...over });
 
@@ -95,4 +96,19 @@ test('consolidation verdicts become actions: changes/ends replace with what stil
   assert.equal(mems.get(6)!.valid_to, null);
   assert.ok('save' in plan('lasting', [v(1, 'unrelated')], [1, 5]), 'an invalid listed memory needs no verdict');
   assert.deepEqual((plan('lasting', [v(1, 'unrelated'), v(5, 'ends')], [1, 5]) as Plan).ignored, [5]);
+});
+
+// 없으면 놓치는 실수(2026-11-24 사용자 결정): 늦게 돈 정리가 대체된 할 일의 나머지로 이미 끝난 일을 할 일로 되살렸는데 보고에 따로 안 보여 비서가
+// 그대로 둔다. 할 일이 아닌 나머지까지 그 줄에 섞인다.
+test('the report lists to-dos made of a replaced to-do\'s remainder, and nothing else from the remainders', () => {
+  const s = tempStore();
+  const todo = s.remember({ kind: 'action', content: '계정 b를 치우고 계정 c를 만든다' }).id;
+  s.setAction(todo, { owner: 'secretary', by: 't' });
+  const fact = s.remember({ kind: 'fact', content: '집은 서울이고 회사는 판교다' }).id;
+  const r = s.rememberJudged({ save: { kind: 'event', content: '계정 b를 치웠다 · 집을 옮겼다', supersedes: [todo, fact] }, rests: [{ id: todo, content: '계정 c를 만든다' }, { id: fact, content: '회사는 판교다' }] });
+  const restTodo = r.rests.find((x) => x.old === todo)!.id;
+  assert.equal(s.getAction(restTodo)?.owner, 'secretary', 'the remainder keeps the to-do values');
+  const section = todoSection(s, { ...readTally(s), rests: r.rests.map((x) => x.id) });
+  assert.match(section, new RegExp(`^나머지로 새로 생긴 할 일 1개[^\\n]*\\n- #${restTodo} 계정 c를 만든다$`));
+  assert.equal(todoSection(s, readTally(s)), '', 'nothing to say without rests or open to-dos in words');
 });

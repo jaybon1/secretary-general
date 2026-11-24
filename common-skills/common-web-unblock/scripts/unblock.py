@@ -248,7 +248,7 @@ def judge(body: str, status: int = 200, final_url: str = "", ctype: str = "",
 
 
 def _route_hint(url: str) -> str:
-    """알려진 사이트면 공개 경로(예: Reddit .rss)를 next 앞에 붙일 문구로 만든다."""
+    """알려진 사이트면 공개 경로(예: Reddit Arctic Shift)를 next 앞에 붙일 문구로 만든다."""
     if not url:
         return ""
     try:
@@ -336,8 +336,16 @@ def alt_urls(url: str) -> list[tuple[str, str]]:
                 out.append(("X 프로필 타임라인(syndication)",
                             f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{handle}"))
     elif "reddit.com" in h or h == "redd.it":
-        base = urlunsplit(("https", "www.reddit.com", path, "", ""))
-        out += [("Reddit RSS", base + ".rss"), ("Reddit JSON(자주 403)", base + ".json")]
+        # 본 사이트 .rss·.json은 2026-11-23부터 막힘. 글 찾기·본문은 Arctic Shift, 지금의 추천·댓글만 Ego Lite로 그 글을 연다.
+        aa = "https://arctic-shift.photon-reddit.com/api"
+        post = re.search(r"/comments/([a-z0-9]+)", path)
+        sub = re.search(r"/r/([A-Za-z0-9_]+)", path)
+        if post:
+            out += [("Reddit 글(Arctic Shift)", f"{aa}/posts/ids?ids={post.group(1)}"),
+                    ("Reddit 댓글(Arctic Shift)", f"{aa}/comments/tree?link_id={post.group(1)}&limit=20")]
+        elif sub:
+            out += [("Reddit 서브 글(Arctic Shift)", f"{aa}/posts/search?subreddit={sub.group(1)}&limit=10&sort=desc")]
+        out += [("Reddit 지금의 추천·댓글(Ego Lite로 이 주소)", urlunsplit(("https", "www.reddit.com", path, "", "")))]
     elif "youtube.com" in h or h == "youtu.be":
         out += [("YouTube oEmbed", f"https://www.youtube.com/oembed?url={enc}&format=json"),
                 ("자막: yt-dlp(명령)", f'python -m yt_dlp --skip-download --write-sub --write-auto-sub --sub-lang "ko,en" --sub-format vtt "{url}"')]

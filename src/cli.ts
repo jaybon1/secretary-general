@@ -38,11 +38,13 @@ import { formatLocal, nowIso } from './core/kst-time.ts';
 import { runIdleJobs } from './idle/idle-jobs.ts';
 import { secretaryStateDir } from './core/paths.ts';
 import { runConsolidate, spawnConsolidate, type ConsolidateJob } from './memory/consolidate-run.ts';
+import { checkAnswers, missedLines, REASON_WORDS } from './memory/missed-answers.ts';
 import { fixAuxFolders, formatFolderPlan, planAuxFolders } from './setup/aux-folders.ts';
 import { runUsagePoll } from './usage/usage-poller.ts';
 import { subscriptionPick } from './usage/subscription-routing.ts';
+import { subscriptionAdd, subscriptionRemove } from './usage/subscription-command.ts';
 import { CLI } from './core/names.ts';
-import { ACTION_OWNERS, ACTION_STATES, parseCondition, type ActionInput, type ActionOwner, type ActionState } from './store/store.ts';
+import { ACTION_OWNERS, ANSWER_REASON_KINDS, ACTION_STATES, CLOSE_KINDS, CLOSE_WORDS, normalizeReview, parseCondition, type ActionInput, type ActionOwner, type ActionState, type CloseKind } from './store/store.ts';
 import { todoListLines } from './session-continuity/board-todos.ts';
 import { fetchCalendar } from './todo-summary/calendar.ts';
 import { buildSummary, renderSummary } from './todo-summary/todo-summary.ts';
@@ -246,6 +248,32 @@ const COMMANDS: Record<string, Command> = {
       console.log(subscriptionPick(Date.now(), undefined, { account: root ? { root } : undefined }));
     },
   },
+  // Attach or detach an AI subscription (feature multi-subscription, usage/subscription-command.ts): add writes the provider,
+  // its key file and README row, the usage reader's list and the usage guard, then prints the login command the person runs;
+  // remove lists what it would remove and removes only with --yes (exit 1 when it stops: the provider is the default). No database.
+  [CLI.subscription]: {
+    usage: 'add <name> --cli <kind> --personal-data <true|false> [--label <text>] [--config-dir <folder>] | remove <name> [--yes]',
+    run(args) {
+      const [action, name, ...rest] = args;
+      if (!name || name.startsWith('--')) throw usageError(CLI.subscription);
+      if (action === 'add') {
+        const cli = option(rest, '--cli');
+        if (!cli) throw usageError(CLI.subscription);
+        const pd = option(rest, '--personal-data');
+        if (pd !== undefined && pd !== 'true' && pd !== 'false') throw new Error('--personal-data는 true 아니면 false예요.');
+        const lines = subscriptionAdd(name, { cli, personalData: pd === undefined ? undefined : pd === 'true', label: option(rest, '--label'), configDir: option(rest, '--config-dir') });
+        console.log(lines.join('\n'));
+        return;
+      }
+      if (action === 'remove') {
+        const r = subscriptionRemove(name, rest.includes('--yes'));
+        console.log(r.lines.join('\n'));
+        if (r.blocked) process.exitCode = 1;
+        return;
+      }
+      throw usageError(CLI.subscription);
+    },
+  },
   // Each workspace's secretary-link.local.json (and its .gitignore line), where its tools find this secretary, and its
   // AGENTS.md secretary blocks kept to the template; --dry-run only lists. Reads the database read-only
   // (secretary-link.ts linkedFolders); with none it does run-job's home folder only.
@@ -440,6 +468,36 @@ const COMMANDS: Record<string, Command> = {
       console.log(`${formatLocal(nowIso())} ${r.report === null ? running(r.running) : r.report.ok ? 'consolidate' : 'consolidate-failed'}`);
     },
   },
+  // Look back over the last days for answers to labelled questions that left no memory (memory/missed-answers.ts), the
+  // same check each consolidation run makes over the talk it read. Only reads.
+  [CLI.missedAnswers]: {
+    usage: '[--days <N, default 14>] [--from <log id> --to <log id>] [--all]',
+    db: true,
+    viewOnly: always,
+    run(args, store) {
+      const [days, from, to] = ['--days', '--from', '--to'].map((n) => option(args, n));
+      if ((from === undefined) !== (to === undefined) || (days !== undefined && from !== undefined)) throw usageError(CLI.missedAnswers);
+      const n = Number(days ?? 14);
+      if (!(n > 0)) throw usageError(CLI.missedAnswers);
+      const after = from !== undefined ? Number(from) - 1 : store.lastLogIdBefore(new Date(Date.now() - n * 86_400_000).toISOString());
+      const through = to !== undefined ? Number(to) : Number.MAX_SAFE_INTEGER;
+      if (!Number.isInteger(after) || !Number.isInteger(through)) throw usageError(CLI.missedAnswers);
+      const { all, saved, reasoned, missed } = checkAnswers(store, after, through);
+      const range = from !== undefined ? `대화 #${from}~#${to}` : `지난 ${n}일(대화 #${after + 1}부터)`;
+      console.log(`${range}: 질문 알파벳으로 답한 사용자 말 ${all.length}개, 그 답과 뒤 한 턴을 근거로 단 기억이 없는 말 ${all.length - saved.size}개`);
+      const counts = ANSWER_REASON_KINDS.map((k) => [k, [...reasoned.values()].filter((r) => r.reason === k).length] as const).filter(([, c]) => c);
+      console.log(`정리 담당이 기억 없이 둔 이유가 있어 뺀 말 ${reasoned.size}개${counts.length ? `: ${counts.map(([k, c]) => `${REASON_WORDS[k]} ${c}`).join(' · ')}` : ''}`);
+      console.log(`남은 말(기억도 이유도 없음) ${missed.length}개`);
+      if (args.includes('--all')) {
+        const tail = (id: number) => {
+          const r = reasoned.get(id);
+          if (saved.has(id)) return ` → 기억 ${saved.get(id)!.map((i) => `#${i}`).join(' ')}`;
+          return r ? ` → 이유: ${REASON_WORDS[r.reason]}${r.memory_id ? ` #${r.memory_id}` : ''}` : ' → 기억 없음';
+        };
+        for (const a of all) console.log(`${missedLines([a])[0]}${tail(a.logId)}`);
+      } else if (missed.length) console.log(missedLines(missed).join('\n'));
+    },
+  },
   // New session after a handoff: log the old one, rewrite and print the board.
   [CLI.sessionHandoffWake]: {
     usage: '<old session id>',
@@ -449,17 +507,27 @@ const COMMANDS: Record<string, Command> = {
       console.log(await sessionHandoffWake(store, old));
     },
   },
-  // An action memory's owner, due date, condition, state (store/memory-actions.ts), set by the secretary or the user
-  // (moving the old to-dos into the table, or fixing a mark).
+  // An action memory's owner, due date, condition, state and review date (store/memory-actions.ts), set by the secretary
+  // or the user (moving the old to-dos into the table, fixing a mark, looking at a to-do again later); --closed-as keeps
+  // how a closed to-do ended when it was closed without it.
   [CLI.actionSet]: {
-    usage: '<memory id> [--owner user|secretary] [--due <YYYY-MM-DD|YYYY-MM-DDTHH:MM+09:00|none>] [--cond <kind:value|none>] [--state waiting|met|maybe_met] [--clear-done] [--log <row id>]',
+    usage:
+      '<memory id> [--owner user|secretary] [--due <YYYY-MM-DD|YYYY-MM-DDTHH:MM+09:00|none>] [--cond <kind:value|none>] [--state waiting|met|maybe_met] [--clear-done] [--review <YYYY-MM-DD>] [--log <row id>] | <memory id> --closed-as done|dropped|merged|wrong',
     db: true,
     run(args, store) {
       const id = Number(args[0]);
       if (!Number.isInteger(id) || id <= 0) throw usageError(CLI.actionSet);
-      const [owner, state, due, cond, log] = ['--owner', '--state', '--due', '--cond', '--log'].map((n) => option(args, n, 1));
+      const [owner, state, due, cond, log, review, closedAs] = ['--owner', '--state', '--due', '--cond', '--log', '--review', '--closed-as'].map((n) => option(args, n, 1));
+      if (closedAs !== undefined) {
+        if (!CLOSE_KINDS.includes(closedAs as CloseKind)) throw new Error(`--closed-as는 ${CLOSE_KINDS.join('|')}`);
+        if (store.getMemory(id)?.valid_to == null) throw new Error(`#${id}은 닫힌 기억이 아님(갈래는 닫힌 할 일에 남긴다: forget·supersedes의 close_as)`);
+        if (!store.setCloseKind(id, closedAs as CloseKind, 'cli')) throw new Error(`#${id}은 할 일(action) 기억이 아님`);
+        console.log(`#${id} 닫는 갈래: ${CLOSE_WORDS[closedAs as CloseKind]}`);
+        return;
+      }
       if (owner && !ACTION_OWNERS.includes(owner as ActionOwner)) throw new Error(`--owner는 ${ACTION_OWNERS.join('|')}`);
       if (state && !ACTION_STATES.includes(state as ActionState)) throw new Error(`--state는 ${ACTION_STATES.join('|')}`);
+      if (review !== undefined && normalizeReview(review) <= formatLocal(nowIso(), true)) throw new Error(`--review는 오늘 뒤의 날로 준다: ${review}`);
       const input: ActionInput = {
         by: 'cli',
         ...(owner ? { owner: owner as ActionOwner } : {}),
@@ -467,19 +535,27 @@ const COMMANDS: Record<string, Command> = {
         ...(due !== undefined ? { due: due === 'none' ? null : due } : {}),
         ...(cond !== undefined ? { condition: cond === 'none' ? null : parseCondition(cond) } : {}),
         ...(args.includes('--clear-done') ? { clearDone: true } : {}),
+        ...(review !== undefined ? { review } : {}),
         ...(log !== undefined ? { logId: Number(log) } : {}),
       };
       store.setAction(id, input);
-      console.log(todoListLines(store).find((l) => l.startsWith(`- #${id} `)) ?? `#${id} 저장`);
+      console.log(todoListLines(store, true).find((l) => l.startsWith(`- #${id} `)) ?? `#${id} 저장`);
     },
   },
-  // Every live action memory with its values.
+  // Every live action memory with its values; --closed counts the closed ones by how they ended (action_closes).
   [CLI.actionList]: {
-    usage: '',
+    usage: '[--closed]',
     db: true,
     viewOnly: always,
-    run(_args, store) {
-      console.log(todoListLines(store).join('\n'));
+    run(args, store) {
+      if (args.includes('--closed')) {
+        const { counts, without } = store.closedActionCounts();
+        const parts = CLOSE_KINDS.map((k) => `${CLOSE_WORDS[k]} ${counts[k]}`);
+        console.log(`닫힌 할 일: ${parts.join(' · ')} · 갈래 없음 ${counts.none}`);
+        if (without.length) console.log(`갈래 없음(최근 20개): ${without.slice(-20).map((i) => `#${i}`).join(' ')}`);
+        return;
+      }
+      console.log(todoListLines(store, true).join('\n'));
     },
   },
   // The to-do summary as the prompt hook builds it.

@@ -35,6 +35,12 @@ const {
   noteRecovery,
   readDown,
   retryServer,
+  createSearchServer,
+  missLogFile,
+  queueStatus,
+  queueWaitMs,
+  SearchQueue,
+  semanticClient,
 } = await import('../src/semantic-search/client.ts');
 const { promptContext } = await import('../src/hooks/prompt-memory.ts');
 const STATE = `${dbPath}.semantic-search-server.json`;
@@ -92,4 +98,56 @@ test('the prompt hook puts the notice ahead of the memories, once', async () => 
   assert.doesNotMatch(second, /secretary-semantic-search-server/);
   // With nothing to recall, the notice still goes out, ahead of the empty memory block.
   assert.match(await promptContext(s, '아무 상관 없는 말', 'S2', undefined, quiet), /^<secretary-semantic-search-server>.*<\/secretary-semantic-search-server>\n<secretary-memory>새로 붙일 관련 기억 없음[^<]*<\/secretary-memory>$/);
+});
+
+// 없으면 놓치는 실수(2026-11-24 사용자 결정): 여러 에이전트가 의미 검색 서버를 함께 쓸 때 줄 서는 시간까지 30초에 넣어 뒤 요청이 기억 없이 끝나거나,
+// 대기열 때문에 놓친 검색을 다시 기다리지 않거나, 다시 기다리며 줄 맨 뒤로 가거나, 끊고 간 요청이 줄을 차지해 뒤 요청을 늦추거나, 실패 기록에
+// 대기열 때문인지가 안 남거나, 질문 훅이 대기열로 놓쳤을 때 서버를 다시 켤지 묻는 엉뚱한 안내를 붙인다.
+test('searches wait by the server\'s line: the status says it, a search held by the line waits once more on the same request, one hung up is passed over', async () => {
+  fresh();
+  assert.deepEqual([queueWaitMs(30_000, 0), queueWaitMs(30_000, 2), queueWaitMs(30_000, 9)], [30_000, 90_000, 150_000]);
+  const queue = new SearchQueue();
+  const ran: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const server = createSearchServer(async (q) => {
+    ran.push(q.query);
+    if (q.query === '먼저') await gate;
+    return { median: 0.1, hits: [{ id: 1, sim: 0.9 }] };
+  }, () => {}, queue);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  fs.writeFileSync(STATE, JSON.stringify({ pid: process.pid, port }));
+  try {
+    assert.deepEqual(await queueStatus(port), { busy: false, runningMs: 0, waiting: 0 });
+    // One search holds the server; the next callers find it busy.
+    const first = semanticClient(60_000, '시험(먼저)')('먼저', { limit: 5 });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal((await queueStatus(port))?.busy, true);
+    // Held past both waits (each cut to the caller's 1-second budget): a miss the line caused, recorded so, then hung up.
+    const misses: Array<{ why: string; queue: boolean }> = [];
+    const held = await semanticClient(500, '시험(줄)', (why, info) => misses.push({ why, queue: info.queue }), { budgetMs: () => 0 })('기다림', { limit: 5 });
+    assert.equal(held, null);
+    assert.match(misses[0]?.why ?? '', /^대기열 때문에 시간 초과\(2초 기다림, 대기 1개\)$/);
+    assert.equal(misses[0]?.queue, true);
+    const line = fs.readFileSync(missLogFile(), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).reverse().find((l) => l.feature === '시험(줄)');
+    assert.deepEqual([line?.queue, line?.waiting], [true, 1]);
+    // Another waits once more on the same request: let go during its second wait, it is answered, and searched once.
+    const again = semanticClient(500, '시험(다시)', undefined, { budgetMs: () => 0 })('다시', { limit: 5 });
+    setTimeout(release, 1300);
+    assert.deepEqual((await again)?.hits, [{ id: 1, sim: 0.9 }]);
+    assert.ok(await first);
+    assert.deepEqual(ran, ['먼저', '다시'], 'the hung-up search was passed over, the one waiting again ran once');
+    assert.equal(queue.skipped, 1);
+  } finally {
+    server.close();
+    fs.rmSync(STATE, { force: true });
+  }
+  // The prompt hook, its search missed for the line: it tells the secretary to recall again, not to restart the server.
+  const s = tempStore();
+  const byLine = (onMiss: (why: string, info: { queue: boolean; waiting?: number }) => void) =>
+    [async () => (onMiss('대기열 때문에 시간 초과(150초 기다림, 대기 4개)', { queue: true, waiting: 4 }), null), async () => null] as [SemanticSearch, SemanticSearch];
+  const told = await promptContext(s, '치과 예약', 'S3', undefined, byLine);
+  assert.match(told, /^<secretary-semantic-search-server>[^<]*대기열이 길어[^<]*recall[^<]*<\/secretary-semantic-search-server>/);
+  assert.doesNotMatch(told, /watch-semantic-search-server/);
 });

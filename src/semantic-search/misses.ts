@@ -60,9 +60,10 @@ function append(line: object): void {
  * One miss: a line in the record and the streak. Best effort: the prompt hook runs it, and a failed write must not cost
  * the memory injection.
  */
-export function noteMiss(feature: string, reason: string, now = Date.now()): void {
+export function noteMiss(feature: string, reason: string, now = Date.now(), info?: { queue: boolean; waiting?: number }): void {
   const at = new Date(now).toISOString();
-  append({ at, local: formatLocal(now, false, true), feature, reason, db: DB_PATH });
+  // Whether the server's line of searches caused it, and how many waited then (semantic-search/client.ts heldByQueue).
+  append({ at, local: formatLocal(now, false, true), feature, reason, ...(info ? { queue: info.queue, ...(info.waiting !== undefined ? { waiting: info.waiting } : {}) } : {}), db: DB_PATH });
   try {
     const s = readStreak();
     const next: MissStreak = s

@@ -99,9 +99,25 @@ test('start-worker -PromptFile: the brief reaches a new session word for word th
   assert.notEqual(blocked.code, 0, blocked.out);
   assert.match(blocked.out, /개인정보가 있어 멈췄어요[^]*#900126/);
   assert.equal(blocked.args, null, 'no session started');
+  // 없으면 놓치는 실수: 끌 대기 프로세스를 잃은 쉬는 세션 기록(PC 재시작, 스크립트 밖에서 적은 업무 끝 시각, 다시 쓰지 않는 공급자·뗀 계정)이
+  // 같은 공간·공급자로 다음 업무가 오지 않는 한 상태 파일에 영영 남는다. 지금 일하는 기록과 재사용 기준 안의 쉬는 기록은 남아야 한다.
+  const stateFile = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `$env:USERPROFILE = '${home}'; . '${lib}'; Get-WorkerStateFile`], { encoding: 'utf8' }).stdout.trim();
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const other = { folder: path.join(home, 'other-space'), provider: 'subscription-x', name: 'old', model: null, effort: null, chrome: false, lock_tests: false, started_at: ago(3000), tasks: 1 };
+  write(stateFile, JSON.stringify({
+    'stale-old': { ...other, id: 'stale-old', config_dir: path.join(home, 'gone-config'), done_at: ago(60 * 24 * 30) },
+    'stale-two': { ...other, id: 'stale-two', config_dir: home, done_at: ago(120) },
+    'idle-new': { ...other, id: 'idle-new', config_dir: home, done_at: ago(5) },
+    'busy-one': { ...other, id: 'busy-one', config_dir: home, done_at: null },
+  }));
   const brief = '제목은 "카페 소개"로 한다.\n  들여쓴 둘째 줄과 $env:X 글도 그대로.';
   const ok = start(brief);
   assert.equal(ok.code, 0, ok.out);
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^﻿/, ''));
+  assert.deepEqual(Object.keys(state).filter((k) => /^(stale|idle|busy)-/.test(k)).sort(), ['busy-one', 'idle-new'], 'only the idle records past the reuse window go');
+  const reuse = fs.readFileSync(path.join(path.dirname(stateFile), 'worker-reuse.jsonl'), 'utf8');
+  assert.match(reuse, /"event":"stale_stop"[^\n]*"id":"stale-old"/);
+  assert.match(reuse, /"event":"stale_stop"[^\n]*"id":"stale-two"/);
   const file = /비서 메시지: (.+?\.md) 파일을 Read/.exec(ok.args ?? '')?.[1] ?? '';
   assert.ok(file.startsWith(path.join(msgRoot, 'start-w-test-')), `${file}\n${ok.args}`);
   assert.equal(fs.readFileSync(file, 'utf8'), brief);

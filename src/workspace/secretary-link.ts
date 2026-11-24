@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ENTRY_DIR } from '../core/paths.ts';
+import { CLI } from '../core/names.ts';
 import { readSecretaryId } from '../core/secretary-id.ts';
 import { fixSkillLinks, skillLayout, skillLinkProblems } from './skill-links.ts';
 import { fixCharter } from './charter-blocks.ts';
@@ -94,6 +95,27 @@ export function skillProblem(folder: string, root: string): string | null {
   return out.length ? out.join('; ') : null;
 }
 
+/**
+ * The charter template's code files. A long-running process (the MCP server lives as long as its session) keeps the template
+ * it loaded; when these change after that, it would write the old sentences back into a workspace's AGENTS.md on every
+ * create_task, and the install check (which runs the new code) would flag that workspace again and again.
+ */
+const TEMPLATE_FILES = ['rules-text.ts', 'charter-blocks.ts'].map((f) => path.join(import.meta.dirname, f));
+const LOADED_AT = Date.now();
+
+/** Why this process must not write charters (its template code changed after it loaded it); null when it may. */
+export function staleTemplate(): string | null {
+  const changed = TEMPLATE_FILES.filter((f) => {
+    try {
+      return fs.statSync(f).mtimeMs > LOADED_AT;
+    } catch {
+      return false;
+    }
+  });
+  if (!changed.length) return null;
+  return `이 프로세스가 켜진 뒤 공간 규칙 템플릿(${changed.map((f) => path.basename(f)).join(', ')})이 바뀌어 공간 AGENTS.md를 옛 글로 쓰지 않았어요. 새 세션을 열어 비서 MCP 서버를 다시 켠 뒤 \`node src/cli.ts ${CLI.workspaceLinks}\`로 맞추세요.`;
+}
+
 /** The lines .gitignore gets: the reason, then the file. */
 export const GITIGNORE_LINES = ['# 이 공간을 맡은 비서의 진입점 폴더(비서가 써 둔다, PC마다 다르다)', LINK_FILE];
 
@@ -115,7 +137,7 @@ export function writeLink(folder: string, root: string): boolean {
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
   fixSkillLinks(folder);
   fixCommonSkills(folder, commonSkillsDirOf(root), WORKSPACE_COMMON_SKILLS);
-  const charter = charterFix(folder, root);
+  const charter = staleTemplate() ? null : charterFix(folder, root);
   if (charter && 'text' in charter) fs.writeFileSync(path.join(folder, 'AGENTS.md'), charter.text);
   return true;
 }

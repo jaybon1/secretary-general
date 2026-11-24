@@ -13,6 +13,15 @@ export const ACTION_COND_KINDS = ['date', 'task_done', 'commit_in_main', 'questi
 export type ActionCondKind = (typeof ACTION_COND_KINDS)[number];
 export const ACTION_STATES = ['waiting', 'met', 'maybe_met'] as const;
 export type ActionState = (typeof ACTION_STATES)[number];
+/** How a to-do memory was closed (action_closes, migration 24): done, dropped (stopped), merged into another memory, wrong (should not have been saved). */
+export const CLOSE_KINDS = ['done', 'dropped', 'merged', 'wrong'] as const;
+export type CloseKind = (typeof CLOSE_KINDS)[number];
+export const CLOSE_WORDS: Record<CloseKind, string> = { done: '완료', dropped: '중단', merged: '합침', wrong: '잘못 넣음' };
+/**
+ * Days after a to-do is made that the secretary looks at it again when nothing else brings it back and no date was given
+ * (the user's call, 2026-11-24: the secretary sets the date per to-do; one left without gets 14 days).
+ */
+export const REVIEW_DAYS = 14;
 
 export interface ActionCondition {
   kind: ActionCondKind;
@@ -32,6 +41,8 @@ export interface MemoryAction {
   marked_log_id: number | null;
   done_log_id: number | null;
   done_at: string | null;
+  /** The local date ("YYYY-MM-DD") the secretary looks at it again (reviewTarget only; null for the others). */
+  review_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -65,6 +76,34 @@ export function localToUtc(date: string, clock = '00:00'): number {
   const guess = Date.parse(`${date}T${clock}:00Z`);
   const shown = Date.parse(`${formatLocal(guess, false, true).replace(' ', 'T')}Z`);
   return guess - (shown - guess);
+}
+
+/** A local date `n` days after the local date `date` ("YYYY-MM-DD"). */
+export function addLocalDays(date: string, n: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** The review date a to-do made at `createdIso` gets when none is given: its local date plus REVIEW_DAYS. */
+export function defaultReview(createdIso: string): string {
+  return addLocalDays(formatLocal(createdIso, true), REVIEW_DAYS);
+}
+
+/**
+ * Whether a to-do gets a review date: the secretary's own without a due date (since 2026-11-24 a due date brings it back
+ * even beside a condition), with a condition only in words (no code checks it) or with
+ * neither a due date nor a condition. Nothing else brings those back (the 2026-11-24 to-do audit: they waited until the
+ * user asked); the others come back by their due date or their condition.
+ */
+export function reviewTarget(r: { owner: ActionOwner; due_at: string | null; cond_kind: ActionCondKind | null }): boolean {
+  return r.owner === 'secretary' && !r.due_at && (!r.cond_kind || r.cond_kind === 'text');
+}
+
+/** A review date as given (YYYY-MM-DD only, a real date); throws otherwise. */
+export function normalizeReview(text: string): string {
+  const t = text.trim();
+  const real = DATE.test(t) && !Number.isNaN(Date.parse(`${t}T00:00:00Z`)) && new Date(`${t}T00:00:00Z`).toISOString().slice(0, 10) === t;
+  if (!real) throw new Error(`다시 볼 날 형식이 아님: ${t} (YYYY-MM-DD)`);
+  return t;
 }
 
 /** The local date ("YYYY-MM-DD") a due value falls on. */
@@ -135,6 +174,7 @@ export function actionNote(r: MemoryAction): string {
   const bits = [r.owner === 'user' ? '사용자' : '비서'];
   if (r.due_at) bits.push(`기한 ${DATE.test(r.due_at) ? r.due_at : formatLocal(r.due_at)}`);
   if (r.cond_kind) bits.push(`조건 ${conditionText(r.cond_kind, r.cond_value)} (${STATE_WORDS[r.state]})`);
+  if (r.review_at) bits.push(`다시 볼 날 ${r.review_at}`);
   if (r.done_at) bits.push('끝난 듯 표시됨');
   return bits.join(' · ');
 }
@@ -152,6 +192,11 @@ export interface ActionInput {
   state?: ActionState;
   /** Clears the board model's "seems done" mark. */
   clearDone?: boolean;
+  /**
+   * The review date (normalizeReview), only for a reviewTarget to-do; left out (or null) keeps the one it has, or gives
+   * a new one REVIEW_DAYS after the memory was made. A to-do that stops being a target loses it.
+   */
+  review?: string | null;
   /** Who set it: secretary, board, consolidation, hook, cli. */
   by: string;
   logId?: number | null;
@@ -162,7 +207,7 @@ export interface ActionInput {
  * kind would never be read. A new row needs its owner.
  */
 export function setAction(db: DatabaseSync, memoryId: number, input: ActionInput): MemoryAction {
-  const m = db.prepare('SELECT kind FROM memories WHERE id = ?').get(memoryId) as { kind: string } | undefined;
+  const m = db.prepare('SELECT kind, created_at FROM memories WHERE id = ?').get(memoryId) as { kind: string; created_at: string } | undefined;
   if (!m) throw new Error(`기억 #${memoryId}이 없음`);
   if (m.kind !== 'action') throw new Error(`기억 #${memoryId}은 할 일(action)이 아님(${m.kind})`);
   const now = nowIso();
@@ -173,8 +218,12 @@ export function setAction(db: DatabaseSync, memoryId: number, input: ActionInput
   const condChanged = input.condition !== undefined && ((cond?.kind ?? null) !== (old?.cond_kind ?? null) || (cond?.value ?? null) !== (old?.cond_value ?? null));
   const state: ActionState = input.state ?? (condChanged ? 'waiting' : (old?.state ?? 'waiting'));
   const marked = input.state !== undefined || condChanged || !old;
+  const owner = input.owner ?? old!.owner;
+  const target = reviewTarget({ owner, due_at: due, cond_kind: cond?.kind ?? null });
+  if (input.review && !target) throw new Error(`다시 볼 날은 기한 없는 비서 할 일 가운데 글 조건이거나 조건이 없는 것에만 붙인다(#${memoryId})`);
+  const review = target ? (input.review ? normalizeReview(input.review) : (old?.review_at ?? defaultReview(m.created_at))) : null;
   const row = {
-    owner: input.owner ?? old!.owner,
+    owner,
     due_at: due,
     cond_kind: cond?.kind ?? null,
     cond_value: cond?.value ?? null,
@@ -186,12 +235,13 @@ export function setAction(db: DatabaseSync, memoryId: number, input: ActionInput
     done_at: input.clearDone ? null : (old?.done_at ?? null),
   };
   db.prepare(
-    `INSERT INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, review_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (memory_id) DO UPDATE SET owner = excluded.owner, due_at = excluded.due_at, cond_kind = excluded.cond_kind,
        cond_value = excluded.cond_value, state = excluded.state, marked_by = excluded.marked_by, marked_at = excluded.marked_at,
-       marked_log_id = excluded.marked_log_id, done_log_id = excluded.done_log_id, done_at = excluded.done_at, updated_at = excluded.updated_at`,
-  ).run(memoryId, row.owner, row.due_at, row.cond_kind, row.cond_value, row.state, row.marked_by, row.marked_at, row.marked_log_id, row.done_log_id, row.done_at, old?.created_at ?? now, now);
+       marked_log_id = excluded.marked_log_id, done_log_id = excluded.done_log_id, done_at = excluded.done_at,
+       review_at = excluded.review_at, updated_at = excluded.updated_at`,
+  ).run(memoryId, row.owner, row.due_at, row.cond_kind, row.cond_value, row.state, row.marked_by, row.marked_at, row.marked_log_id, row.done_log_id, row.done_at, review, old?.created_at ?? now, now);
   return getAction(db, memoryId)!;
 }
 
@@ -219,7 +269,54 @@ export function copyActionRow(db: DatabaseSync, fromId: number, toId: number): v
   const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_actions'").get();
   if (!exists) return;
   db.prepare(
-    `INSERT OR IGNORE INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, created_at, updated_at)
-     SELECT ?, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, NULL, NULL, created_at, ? FROM memory_actions WHERE memory_id = ?`,
+    `INSERT OR IGNORE INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, ${hasReview(db) ? 'review_at, ' : ''}created_at, updated_at)
+     SELECT ?, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, NULL, NULL, ${hasReview(db) ? 'review_at, ' : ''}created_at, ? FROM memory_actions WHERE memory_id = ?`,
   ).run(toId, nowIso(), fromId);
+}
+
+/** Whether this DB has memory_actions.review_at (a DB before migration 24, in a test of an old migration, has not). */
+function hasReview(db: DatabaseSync): boolean {
+  return db.prepare("SELECT 1 FROM pragma_table_info('memory_actions') WHERE name = 'review_at'").get() !== undefined;
+}
+
+/** Whether this DB has action_closes (migration 24). */
+function hasCloses(db: DatabaseSync): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'action_closes'").get() !== undefined;
+}
+
+/**
+ * Keeps how a to-do memory was closed (the user's call, 2026-11-24), the last word counting. False (nothing kept) for a
+ * memory that is not a to-do. Runs inside a caller's transaction or alone.
+ */
+export function setCloseKind(db: DatabaseSync, memoryId: number, kind: CloseKind, by: string): boolean {
+  if (!CLOSE_KINDS.includes(kind)) throw new Error(`닫는 갈래가 아님: ${kind} (${CLOSE_KINDS.join('|')})`);
+  if (!hasCloses(db)) return false;
+  const m = db.prepare('SELECT kind FROM memories WHERE id = ?').get(memoryId) as { kind: string } | undefined;
+  if (m?.kind !== 'action') return false;
+  db.prepare(
+    `INSERT INTO action_closes (memory_id, kind, closed_by, closed_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (memory_id) DO UPDATE SET kind = excluded.kind, closed_by = excluded.closed_by, closed_at = excluded.closed_at`,
+  ).run(memoryId, kind, by, nowIso());
+  return true;
+}
+
+export function getCloseKind(db: DatabaseSync, memoryId: number): CloseKind | undefined {
+  if (!hasCloses(db)) return undefined;
+  return (db.prepare('SELECT kind FROM action_closes WHERE memory_id = ?').get(memoryId) as { kind: CloseKind } | undefined)?.kind;
+}
+
+/** Closed to-do memories counted by how they were closed ('none': closed without one), and the ids of those without. */
+export function closedActionCounts(db: DatabaseSync): { counts: Record<CloseKind | 'none', number>; without: number[] } {
+  const counts: Record<CloseKind | 'none', number> = { done: 0, dropped: 0, merged: 0, wrong: 0, none: 0 };
+  const rows = (
+    hasCloses(db)
+      ? db.prepare(`SELECT m.id, c.kind FROM memories m LEFT JOIN action_closes c ON c.memory_id = m.id WHERE m.kind = 'action' AND m.valid_to IS NOT NULL ORDER BY m.id`).all()
+      : db.prepare(`SELECT id, NULL AS kind FROM memories WHERE kind = 'action' AND valid_to IS NOT NULL ORDER BY id`).all()
+  ) as Array<{ id: number; kind: CloseKind | null }>;
+  const without: number[] = [];
+  for (const r of rows) {
+    counts[r.kind ?? 'none']++;
+    if (!r.kind) without.push(r.id);
+  }
+  return { counts, without };
 }

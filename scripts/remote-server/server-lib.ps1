@@ -10,9 +10,9 @@ function Test-ServerScriptCommand([string]$commandLine) {
   $commandLine -match ([regex]::Escape("$ScriptsDir\") + '((remote-)?server\\)?remote-server\.ps1')
 }
 
-# 비서 서버의 계정 이름: -Provider 없음 → a, subscription-b → b.
+# 비서 서버의 계정 이름: -Provider 없음 → a, subscription-<x> → <x>.
 function Get-ServerAccount([string]$provider) { if ($provider) { $provider -replace '^subscription-', '' } else { 'a' } }
 
-# 비서 서버 기록 폴더. 이 비서의 기록 폴더(~/.secretary/<고유 번호>/logs, common.ps1 Get-SecretaryLogDir) 안에 계정마다 따로 둔다(server-a, server-b).
+# 비서 서버 기록 폴더. 이 비서의 기록 폴더(~/.secretary/<고유 번호>/logs, common.ps1 Get-SecretaryLogDir) 안에 계정마다 따로 둔다(server-a, server-<x>).
 function Get-ServerLogDir([string]$provider) { Join-Path (Get-SecretaryLogDir) "server-$(Get-ServerAccount $provider)" }
 

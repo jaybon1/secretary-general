@@ -16,7 +16,7 @@ import path from 'node:path';
 import { assertModelCallsAllowed } from '../core/no-model-calls.ts';
 import { scriptPath } from '../core/paths.ts';
 import { openQuestionLines } from '../store/open-questions.ts';
-import { applyTodoJudgements, parseTodoPart, splitTodoPart, TODO_MARK, TODO_RULES, todoListLines, withoutTodoSummary } from './board-todos.ts';
+import { applyTodoJudgements, noteUnparsedTodos, parseTodoPart, splitTodoPart, TODO_MARK, TODO_RULES, todoListLines, withoutTodoSummary } from './board-todos.ts';
 import { SEARCH_TIMEOUT_MS, semanticClient, semanticReady, type SemanticSearch } from '../semantic-search/client.ts';
 import { finishJob, jobRunning as recordRunning, readJob as readRecord, type JobRecord } from '../staff/job-record.ts';
 import { runJobScript, stripSessionLine } from '../staff/launch.ts';
@@ -43,8 +43,8 @@ const runTimeoutMs = () => boardWorker().timeoutMinutes * 60_000;
 const jobStaleMs = () => runTimeoutMs() + 60_000;
 /** The first prompt waits for the rewrite to finish; this only guards a stuck job (hook timeout 330 s). */
 export const BOARD_WAIT_MS = 5 * 60 * 1000;
-/** Conversation fed to one rewrite (roughly 100k tokens of Korean); a bigger backlog is read in chunks. */
-const INPUT_MAX_CHARS = 150_000;
+/** Conversation fed to one rewrite, kept so one Haiku request stays under 100k tokens (its price jumps above that); a bigger backlog is read in chunks, a longer message in parts, nothing is cut. */
+const INPUT_MAX_CHARS = 95_000;
 /** Raw conversation after the board that a first prompt gets as is; a longer tail waits for a rewrite. */
 export const BOARD_RAW_MAX_TOKENS = 8_000;
 const SUMMARY_LINE = /^\s*요약\s*[:：]\s*(.+)$/m;
@@ -53,8 +53,12 @@ const SUMMARY_LINE = /^\s*요약\s*[:：]\s*(.+)$/m;
  * here is enough: a board written with the old names gets the new ones by place (2026-11-12, Haiku copied the old heading).
  * Since 2026-11-14 (the user's call) the board only follows the talk: what the user or the secretary is to do, put off or
  * waiting on a condition is in the DB (board-todos.ts), so the user's, the put-off and the secretary's sections went.
+ * Since 2026-11-23 (the user's call) the board opens with where the talk stopped: what the secretary was doing, the next
+ * step and the user's request that started it, read first when a session goes on.
  */
-export const BOARD_HEADINGS = ['지금 주제', '진행 중인 사항', '정한 사항', '풀린 듯한 질문', '바뀐 듯한 안건'];
+export const BOARD_HEADINGS = ['지금 하던 일과 다음 한 단계', '지금 주제', '진행 중인 사항', '정한 사항', '풀린 듯한 질문', '바뀐 듯한 안건'];
+/** Sections added to the format later: a board written before one existed gets it, empty, in its place (checkHeadings). */
+const ADDED_HEADINGS = ['지금 하던 일과 다음 한 단계'];
 /** The sections a board had before the to-dos moved to the DB: a board that has one is kept once (BEFORE_TODO_KEY). */
 const TODO_HEADINGS = ['사용자의 실행·확인·결정이 필요한 사항', '보류한 사항', '비서가 확인할 사항'];
 /** The last board in the format with the to-do sections, kept once so its lines can still be moved to the DB by the secretary. */
@@ -85,18 +89,32 @@ export interface HeadingCheck {
  * Renames a board's headings that are not the format's, by place. Only when there are as many headings as the format has
  * and every heading the format knows stands in its own place: then an unknown one can only be the old name of the heading
  * that belongs there. Anything else (one missing, one added, two swapped) would put lines under the wrong heading, so the
- * text is left as it is and `problem` says why.
+ * text is left as it is and `problem` says why. A board from before the sections in ADDED_HEADINGS (none of them, every
+ * other heading there) first gets them, with "없음", in their places.
  */
 export function checkHeadings(text: string): HeadingCheck {
-  const lines = text.split('\n');
-  const at = lines.flatMap((l, i) => (HEADING_LINE.test(l) ? [i] : []));
-  const found = at.map((i) => lines[i].replace(/^##\s+/, '').trim());
-  if (found.length === BOARD_HEADINGS.length && found.every((h, i) => h === BOARD_HEADINGS[i])) return { text, renamed: [] };
+  const added: string[] = [];
+  let lines = text.split('\n');
+  const headingsOf = (ls: string[]) => ls.flatMap((l, i) => (HEADING_LINE.test(l) ? [i] : []));
+  const nameAt = (ls: string[], i: number) => ls[i].replace(/^##\s+/, '').trim();
+  const before = headingsOf(lines).map((i) => nameAt(lines, i));
+  if (before.length === BOARD_HEADINGS.length - ADDED_HEADINGS.length && !before.some((h) => ADDED_HEADINGS.includes(h))) {
+    for (const [k, h] of BOARD_HEADINGS.entries()) {
+      if (!ADDED_HEADINGS.includes(h)) continue;
+      const at = headingsOf(lines);
+      const line = k < at.length ? at[k] : lines.length;
+      lines = [...lines.slice(0, line), `## ${h}`, '없음', ...lines.slice(line)];
+      added.push(`칸 더함 ${h}`);
+    }
+  }
+  const at = headingsOf(lines);
+  const found = at.map((i) => nameAt(lines, i));
+  if (found.length === BOARD_HEADINGS.length && found.every((h, i) => h === BOARD_HEADINGS[i])) return { text: added.length ? lines.join('\n') : text, renamed: added };
   const misplaced = found.some((h, i) => h !== BOARD_HEADINGS[i] && BOARD_HEADINGS.includes(h));
   if (found.length !== BOARD_HEADINGS.length || misplaced) {
     return { text, renamed: [], problem: `제목이 형식과 달라 못 고침(${found.length}개, 형식은 ${BOARD_HEADINGS.length}개): ${found.join(' / ')}` };
   }
-  const renamed: string[] = [];
+  const renamed: string[] = [...added];
   at.forEach((line, k) => {
     if (found[k] === BOARD_HEADINGS[k]) return;
     renamed.push(`${found[k]} → ${BOARD_HEADINGS[k]}`);
@@ -245,7 +263,8 @@ export function boardPrompt(board: Board | undefined, rows: BoardRow[], openQues
     '',
     '규칙:',
     '- [직전 상황판]을 바탕으로 [새 대화]를 반영해 새 판을 쓴다. 아직 안 끝난 일은 남긴다.',
-    '- 상황판은 대화 흐름만 요약한다(지금 주제, 진행 중인 사항, 정한 사항, 풀린 듯한 질문, 바뀐 듯한 안건). 사용자나 비서가 할 일, 미룬 일, 조건을 기다리는 일은 상황판 섹션에 쓰지 않고 아래 할 일 판단으로만 낸다(할 일은 DB가 맡는다). [직전 상황판]에 형식에 없는 칸이 있으면 그 칸은 옮겨 쓰지 않는다.',
+    `- 상황판은 대화 흐름만 요약한다(${BOARD_HEADINGS.join(', ')}). 사용자나 비서가 할 일, 미룬 일, 조건을 기다리는 일은 상황판 섹션에 쓰지 않고 아래 할 일 판단으로만 낸다(할 일은 DB가 맡는다). [직전 상황판]에 형식에 없는 칸이 있으면 그 칸은 옮겨 쓰지 않는다.`,
+    '- "## 지금 하던 일과 다음 한 단계"에는 [새 대화]가 멈춘 순간의 대화 흐름상 위치만 세 줄로 쓴다: "- 하던 일: <비서가 하던 일 한두 줄> (#1234)", "- 다음 한 단계: <바로 다음에 할 한 단계> (#1234)", "- 부른 요청: \\"<그 일을 부른 사용자의 마지막 요청 원문 그대로>\\" (#1234)". 새 비서 세션이 이어 갈 때 가장 먼저 읽는 칸이다. 할 일 목록을 대신하지 않는다(할 일·미룬 일·조건을 기다리는 일은 할 일 판단으로만 낸다). 대화가 한 일을 끝내고 멈췄으면 "- 하던 일: 없음(<끝낸 일> 끝남) (#1234)", "- 다음 한 단계: 없음"처럼 쓴다.',
     '- "진행 중인 사항"의 줄은 모두 남긴다. [새 대화]에서 끝났다고(비서가 했다고) 보이면 그 줄 끝에 "(끝난 듯, #1234)"처럼 근거 번호를 붙인다. 빼는 일은 비서가 확인해서 한다.',
     '- [직전 상황판]에서 이미 "(끝난 듯, …)"이 붙은 줄은, [새 대화]에서 비서가 아직 안 끝났다고 한 것이 아니면 지운다(오래 남을 결정이면 "정한 사항"으로 짧게 옮긴다).',
     '- 대화에 나온 것만 쓴다. 각 줄 끝에 근거 대화 번호를 (#1234)처럼 단다.',
@@ -371,9 +390,11 @@ export async function runBoardUpdate(store: Store, notes: string[] = [], deps: B
       const check = checkHeadings(part.board);
       headings.push(...headingNotes(check, `${i + 1}/${chunks.length}번째 부분`));
       // The to-do part goes to the DB (board-todos.ts), each line with the row it cites; what was left out is recorded.
-      const { judgements, skipped } = parseTodoPart(part.todo);
+      const { judgements, skipped, unparsedNew } = parseTodoPart(part.todo);
       const did = await applyTodoJudgements(store, judgements, rows, todoSearch);
-      if (did.length || skipped.length) todos.push(`${i + 1}/${chunks.length}번째 부분: ${[...did, ...skipped.map((l) => `형식 밖이라 뺌: ${l}`)].join(' / ')}`);
+      // A "new to-do" line still not in the form is kept for the secretary's next notice, not only recorded.
+      const told = noteUnparsedTodos(store, unparsedNew, rows);
+      if (did.length || skipped.length) todos.push(`${i + 1}/${chunks.length}번째 부분: ${[...did, ...skipped.map((l) => `형식 밖이라 뺌(${l.why}): ${l.line}`), ...told].join(' / ')}`);
       // The last board with the to-do sections is kept once, for the secretary to move its lines to the DB.
       if (board?.text && TODO_HEADINGS.some((h) => board!.text.includes(`## ${h}`)) && !store.getMeta(BEFORE_TODO_KEY)) store.setJson(BEFORE_TODO_KEY, board);
       board = { text: check.text, lastLogId: coveredLogId(rows), updatedAt: nowIso() };

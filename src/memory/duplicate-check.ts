@@ -16,6 +16,14 @@ import type { SemanticSearch } from '../semantic-search/client.ts';
 import { MemoryRaceError, normalizeTags, type Memory, type NewMemory, type Store } from '../store/store.ts';
 
 export const DUP_MIN_SIM = 0.85;
+/**
+ * A new to-do against the to-dos still open (any age: an open one is live however old): a lower bar (the user's call,
+ * 2026-11-24). Two wordings of one to-do, saved by the board and by the secretary within the hour, both stayed open,
+ * likely below 0.85 because one was much longer. Distinct memories scored up to 0.885 in the 2026-11-05 measurement, so
+ * 0.80 stops more distinct to-dos too; a stop is no loss: the writer sees the similar ones (the board's go to the secretary's
+ * notice) and saves anyway when it is another to-do.
+ */
+export const DUP_MIN_SIM_OPEN_ACTION = 0.8;
 /** Background consolidation reads conversation up to a day or two old; three days covers its lag. */
 export const DUP_WINDOW_MS = 3 * 24 * 3600 * 1000;
 const SEARCH_LIMIT = 10;
@@ -31,7 +39,7 @@ export interface DuplicateCheck {
 export async function checkDuplicates(
   store: Store,
   search: SemanticSearch,
-  input: { content: string; tags?: string[]; supersedes?: number[] },
+  input: { content: string; tags?: string[]; supersedes?: number[]; kind?: string },
   now = Date.now(),
 ): Promise<DuplicateCheck> {
   // Read before the search: the server backfills vectors for everything saved up to that moment.
@@ -43,10 +51,17 @@ export async function checkDuplicates(
   const replaced = new Set(input.supersedes ?? []);
   const sims = new Map(hits.hits.filter((h) => h.sim >= DUP_MIN_SIM && !replaced.has(h.id)).map((h) => [h.id, h.sim]));
   const since = new Date(now - DUP_WINDOW_MS).toISOString();
-  const similar = store
-    .recentMemories([...sims.keys()], since)
-    .map((memory) => ({ memory, sim: sims.get(memory.id)! }))
-    .sort((a, b) => b.sim - a.sim);
+  const found = store.recentMemories([...sims.keys()], since).map((memory) => ({ memory, sim: sims.get(memory.id)! }));
+  // A new to-do: open to-dos close in meaning count from the lower bar, whenever they were saved.
+  if (input.kind === 'action') {
+    const open = new Set(store.liveActions().map((a) => a.id));
+    const near = hits.hits.filter((h) => h.sim >= DUP_MIN_SIM_OPEN_ACTION && open.has(h.id) && !replaced.has(h.id) && !found.some((f) => f.memory.id === h.id));
+    for (const h of near) {
+      const memory = store.getMemory(h.id);
+      if (memory) found.push({ memory, sim: h.sim });
+    }
+  }
+  const similar = found.sort((a, b) => b.sim - a.sim);
   return { maxId, similar, skipped: false };
 }
 
@@ -60,7 +75,7 @@ export type CheckedRemember = { similar: DuplicateCheck['similar'] } | { saved: 
  */
 export async function rememberChecked(store: Store, search: SemanticSearch | null, input: NewMemory): Promise<CheckedRemember> {
   for (let attempt = 1; ; attempt++) {
-    const dup = search ? await checkDuplicates(store, search, { content: input.content, tags: input.tags, supersedes: input.supersedes }) : null;
+    const dup = search ? await checkDuplicates(store, search, { content: input.content, tags: input.tags, supersedes: input.supersedes, kind: input.kind }) : null;
     if (dup?.similar.length) return { similar: dup.similar };
     try {
       const saved = store.remember({ ...input, expectMaxId: dup && !dup.skipped && attempt < 3 ? dup.maxId : undefined });
@@ -73,7 +88,7 @@ export async function rememberChecked(store: Store, search: SemanticSearch | nul
 
 export function duplicateMessage(similar: DuplicateCheck['similar'], formatDate: (iso: string) => string): string {
   return [
-    `비슷한 기억이 최근 ${DUP_WINDOW_MS / 86_400_000}일 안에 있어 저장하지 않았어요(뜻 점수 ${DUP_MIN_SIM} 이상):`,
+    `비슷한 기억이 최근 ${DUP_WINDOW_MS / 86_400_000}일 안에 있거나(뜻 점수 ${DUP_MIN_SIM} 이상) 비슷한 열린 할 일이 있어(할 일끼리는 ${DUP_MIN_SIM_OPEN_ACTION} 이상) 저장하지 않았어요:`,
     ...similar.map(({ memory: m, sim }) => `#${m.id} ${m.kind} ${formatDate(m.created_at)} (점수 ${sim.toFixed(3)}): ${m.content}`),
     '같은 내용이면 그대로 두세요(이미 저장돼 있어요). 내용이 바뀌었으면 supersedes에 그 번호를 넣어 다시 저장하고, 정말 다른 사실이면 allow_similar: true로 다시 저장하세요.',
   ].join('\n');

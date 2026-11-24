@@ -12,7 +12,7 @@
  * it stays up as long as the server does and stops with it. Without the server, the
  * first caller on the secretary's side (allowServerStart) starts it in the background, and
  * it exits after SECRETARY_SEMANTIC_SEARCH_IDLE_MIN minutes without requests. Callers wait
- * for it (semanticClient: START_WAIT_MS to come up, SEARCH_TIMEOUT_MS to answer) rather
+ * for it (semanticClient: START_WAIT_MS to come up, SEARCH_TIMEOUT_MS and more for each search ahead in its line to answer: queueWaitMs) rather
  * than fall back to word search at once.
  *
  * The server owns the vectors: before each search it embeds any memory that has
@@ -38,7 +38,9 @@
  * it waits for the user (retryServer) and stops again if memory runs out again.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import { scriptPath } from '../core/paths.ts';
 import { disabled, readState, STATE_FILE } from './config.ts';
 import { isModelCause, logLine, modelFingerprint, noteFailure, readDown, writeDown } from './outage.ts';
@@ -76,13 +78,24 @@ export {
   retryServer,
   type DownState,
 } from './outage.ts';
-export { runServer, searchWith } from './semantic-search-server.ts';
+export { createSearchServer, runServer, searchWith, SearchQueue, type SearchRequest } from './semantic-search-server.ts';
 export { missLogFile, missNotice, MISS_LOG_ENV, noteMiss } from './misses.ts';
 
 export interface SemanticHits {
   /** Median similarity over all memories searched: the baseline a real match must clear. */
   median: number;
   hits: Array<{ id: number; sim: number }>;
+}
+
+/** What GET /status answers: the search running now (how long), how many wait behind it, and where `id` stands. */
+export interface QueueStatus {
+  busy: boolean;
+  /** How long the running search has run, ms (0 when none). */
+  runningMs: number;
+  /** Searches waiting their turn (not the running one). */
+  waiting: number;
+  /** The asked request: running, waiting with `ahead` searches before it (the running one counted), or unknown (done, gone, never seen). */
+  me?: { state: 'running' | 'waiting' | 'unknown'; ahead: number };
 }
 
 export type SemanticSearch = (query: string, opts: { includeInvalid?: boolean; limit: number }) => Promise<SemanticHits | null>;
@@ -147,7 +160,7 @@ export function allowServerStart(on = true): void {
   startAllowed = on;
 }
 export const serverStartAllowed = () => startAllowed;
-
+/** The base wait for an answer from a server that is up, before the searches ahead of it in its line add theirs (queueWaitMs). */
 /** How long one search waits for a server that is up (every feature but the consolidation's, which waits on its own). */
 export const SEARCH_TIMEOUT_MS = 30_000;
 /** How long a feature waits for a server that is gone or still loading (the secretary's side starts it at once). */
@@ -228,18 +241,111 @@ export interface WaitOptions {
   waitMs?: number;
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * What the caller may still spend, ms, asked when a wait for the answer starts (the prompt hook: what its budget has
+   * left). Every wait is cut to it; a second wait (queueWaitMs) comes only when at least the base wait is left.
+   */
+  budgetMs?: () => number;
+}
+
+/** Why a search got nothing, beyond the reason's words: whether the server's line of searches was the cause, and how long it was. */
+export interface MissInfo {
+  queue: boolean;
+  /** Searches waiting in the server's line when the wait ended (when the server said). */
+  waiting?: number;
+}
+
+/**
+ * How long one search waits for its answer (the user's calls, 2026-11-24): the base (SEARCH_TIMEOUT_MS) plus
+ * QUEUE_STEP_MS for each search ahead of it in the server's line, at most QUEUE_MAX_MS. Several agents share one server,
+ * and a 30-second limit that counted the time in line left later callers with word search only.
+ */
+export const QUEUE_STEP_MS = 30_000;
+export const QUEUE_MAX_MS = 150_000;
+/** How long the line's status may take (it is answered at once, outside the line; an older server without it is passed over). */
+const STATUS_TIMEOUT_MS = 2_000;
+
+/** The wait for an answer with `ahead` searches before it: base + QUEUE_STEP_MS each, at most QUEUE_MAX_MS. */
+export function queueWaitMs(baseMs: number, ahead: number): number {
+  return Math.min(QUEUE_MAX_MS, baseMs + QUEUE_STEP_MS * Math.max(0, ahead));
+}
+
+/** The server's line (GET /status), or null when it does not say (an older server, no answer in time). */
+export function queueStatus(port: number, id?: string): Promise<QueueStatus | null> {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: `/status${id ? `?id=${encodeURIComponent(id)}` : ''}`, agent: false, timeout: STATUS_TIMEOUT_MS }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('end', () => {
+        try {
+          const s = JSON.parse(text) as QueueStatus;
+          resolve(res.statusCode === 200 && typeof s.busy === 'boolean' && typeof s.waiting === 'number' ? s : null);
+        } catch {
+          resolve(null);
+        }
+      });
+      res.on('error', () => resolve(null));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
+
+/**
+ * Whether a search that ran out of time was held back by the line: still waiting its turn, or running for less than the
+ * base wait (it spent the rest in line). One the server is slow on by itself, or a server that does not say, is not.
+ */
+export function heldByQueue(s: QueueStatus | null, baseMs: number): boolean {
+  if (!s?.me) return false;
+  return s.me.state === 'waiting' || (s.me.state === 'running' && s.runningMs < baseMs);
+}
+
+/** One POST /search over node:http (no fetch: its own header timeout would cut a long wait in line). `abort` hangs up. */
+function postSearch(port: number, body: object): { done: Promise<{ status: number; text: string }>; abort: () => void } {
+  let request: http.ClientRequest | undefined;
+  const done = new Promise<{ status: number; text: string }>((resolve, reject) => {
+    request = http.request({ host: '127.0.0.1', port, path: '/search', method: 'POST', agent: false, headers: { 'content-type': 'application/json' } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+      res.on('error', reject);
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify(body));
+  });
+  return {
+    done,
+    abort: () => {
+      done.catch(() => {});
+      request?.destroy();
+    },
+  };
+}
+
+const TIMED_OUT = Symbol('timed out');
+/** `p`, or TIMED_OUT after `ms`. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<typeof TIMED_OUT>((r) => (timer = setTimeout(() => r(TIMED_OUT), ms)))]).finally(() => clearTimeout(timer));
 }
 
 /**
  * Client side. Waits up to `wait.waitMs` for a server that is gone (started at once when this process may: allowServerStart)
- * or still loading, then up to `timeoutMs` for its answer. Returns null (callers fall back to word search) when it never
+ * or still loading, then for its answer: `timeoutMs` plus QUEUE_STEP_MS for each search ahead of it in the server's line,
+ * at most QUEUE_MAX_MS (queueWaitMs), and never past `wait.budgetMs`. When that runs out with the line still holding the
+ * search back (heldByQueue), it waits once more by the same rule, on the same request, so it keeps its place in the
+ * line instead of going to the back (the user's call, 2026-11-24: a search past 150 s for the line can be tried again);
+ * then it hangs up, and the server passes the request over. Returns null (callers fall back to word search) when it never
  * answers: stopped for the user (no wait), still not up, too slow, an error. Each such miss is recorded with `feature`, the
- * caller's name (misses.ts), and told to `onMiss`; semantic search turned off by setting is no miss.
+ * caller's name, whether the line caused it and how long it was (misses.ts), and told to `onMiss`; semantic search turned
+ * off by setting is no miss.
  */
-export function semanticClient(timeoutMs: number, feature: string, onMiss?: (reason: string) => void, wait: WaitOptions = {}): SemanticSearch {
-  const miss = (reason: string) => {
-    noteMiss(feature, reason);
-    onMiss?.(reason);
+export function semanticClient(timeoutMs: number, feature: string, onMiss?: (reason: string, info: MissInfo) => void, wait: WaitOptions = {}): SemanticSearch {
+  const miss = (reason: string, info: MissInfo = { queue: false }) => {
+    noteMiss(feature, reason, Date.now(), info);
+    onMiss?.(reason, info);
     return null;
   };
   const sleep = wait.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -264,19 +370,39 @@ export function semanticClient(timeoutMs: number, feature: string, onMiss?: (rea
       const waited = Date.now() - started;
       return miss(`${STATUS_MISS[status]}${waited >= 1000 ? `, ${Math.round(waited / 1000)}초 기다림` : ''}`);
     }
+    const budget = () => (wait.budgetMs ? Math.max(1000, wait.budgetMs()) : Infinity);
+    const before = await queueStatus(port!);
+    const id = crypto.randomUUID();
+    const req = postSearch(port!, { query, ...opts, id });
+    let windowMs = Math.min(queueWaitMs(timeoutMs, before ? before.waiting + (before.busy ? 1 : 0) : 0), budget());
+    let waitedMs = 0;
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/search`, {
-        method: 'POST',
-        body: JSON.stringify({ query, ...opts }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) return miss(`오류(HTTP ${res.status})`);
-      const hits = (await res.json()) as SemanticHits;
-      noteAnswered(feature);
-      return hits;
+      for (let attempt = 1; ; attempt++) {
+        const r = await within(req.done, windowMs);
+        if (r !== TIMED_OUT) {
+          if (r.status !== 200) return miss(`오류(HTTP ${r.status})`);
+          const hits = JSON.parse(r.text) as SemanticHits;
+          noteAnswered(feature);
+          return hits;
+        }
+        waitedMs += windowMs;
+        const now = await queueStatus(port!, id);
+        const queued = heldByQueue(now, timeoutMs);
+        if (queued && attempt === 1) {
+          // Once more on the same request (its place in the line kept), by the same rule, if the caller has the time.
+          const again = Math.min(queueWaitMs(timeoutMs, now!.me!.ahead), budget());
+          if (again >= Math.min(timeoutMs, QUEUE_MAX_MS)) {
+            windowMs = again;
+            continue;
+          }
+        }
+        req.abort();
+        const info: MissInfo = { queue: queued, ...(now ? { waiting: now.waiting } : {}) };
+        return miss(queued ? `대기열 때문에 시간 초과(${Math.round(waitedMs / 1000)}초 기다림, 대기 ${now!.waiting}개)` : `시간 초과(${waitedMs}ms)`, info);
+      }
     } catch (err) {
-      const e = err as Error;
-      return miss(e.name === 'TimeoutError' || e.name === 'AbortError' ? `시간 초과(${timeoutMs}ms)` : `오류(${firstLine(e.message)})`);
+      req.abort();
+      return miss(`오류(${firstLine((err as Error).message)})`);
     }
   };
 }

@@ -226,6 +226,41 @@ function Add-WorkerReuseLog($Entry) {
   } catch { [Console]::Error.WriteLine("업무 세션 재사용 기록을 못 남겼어요: $_") }
 }
 
+# 쉬는 세션 기록(업무 끝난 시각 done_at이 있는 항목)은 worker-done -StopAfter 대기 프로세스가 재사용 기준이 지나면 끄고 지운다.
+# 그 대기 프로세스가 없어지면(PC 재시작, done_at을 스크립트 밖에서 적음) 기록이 영영 남는다: 같은 공간·공급자로 다음 업무가 와야만
+# Start-Worker가 치웠는데, 그 공급자를 다시 쓰지 않거나 계정을 뗀 뒤에는 오지 않는다. 그래서 모든 Start-Worker가 공간·공급자와 상관없이,
+# 업무 끝난 지 재사용 기준 + $WorkerStaleGraceMinutes분이 지난 쉬는 기록(맡았다는 표시가 살아 있는 것은 빼고)을 상태 파일에서 지우고 그 세션을 끈다.
+# 그 기록은 재사용 기준이 지나 다시 쓰일 일이 없다. 끄기는 그 기록의 설정 폴더(config_dir)에서 하고, 폴더가 없으면(계정을 뗌) 지우기만 한다.
+$WorkerStaleGraceMinutes = 10
+function Clear-StaleWorkerEntries([string]$Claude, [DateTime]$Now = [DateTime]::UtcNow) {
+  $limit = $SessionReuseMinutes + $WorkerStaleGraceMinutes
+  $stale = @(Update-JsonStateFile (Get-WorkerStateFile) {
+      param($s)
+      $old = @($s.PSObject.Properties | Where-Object {
+          $e = $_.Value
+          $at = [DateTime]::MinValue
+          $e -and $e.done_at -and -not (Test-WorkerClaimed $e $Now) -and
+            [DateTime]::TryParse("$($e.done_at)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$at) -and
+            ($Now - $at.ToUniversalTime()).TotalMinutes -ge $limit
+        })
+      foreach ($o in $old) { $s.PSObject.Properties.Remove($o.Name) }
+      , @($old | ForEach-Object { $_.Value })
+    } | ForEach-Object { $_ } | Where-Object { $_ })
+  if (-not $stale.Count) { return }
+  $savedConfig = $env:CLAUDE_CONFIG_DIR
+  try {
+    foreach ($e in $stale) {
+      if (-not $e.config_dir -or (Test-Path -LiteralPath $e.config_dir -PathType Container)) {
+        Use-ConfigDir $e.config_dir
+        try { & $Claude stop $e.id *> $null } catch {}
+      }
+      Add-WorkerReuseLog ([ordered]@{ at = $Now.ToString('o'); event = 'stale_stop'; folder = $e.folder; provider = $e.provider; name = $e.name; id = $e.id; done_at = $e.done_at })
+    }
+  } finally {
+    if ($savedConfig) { $env:CLAUDE_CONFIG_DIR = $savedConfig } else { Remove-Item env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
+  }
+}
+
 # ---- start-worker.ps1 ------------------------------------------------------------------------
 
 function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$PromptFile, [string]$Provider, [string]$Effort, [switch]$Chrome, [switch]$LockTests, [switch]$New, [switch]$DryRun) {
@@ -283,6 +318,8 @@ function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$
   # 표시한 세션은 이 실행이 재사용하거나 끄고(아래 $idle 끄기), 재사용했으면 남은 것의 표시를 푼다(Clear-WorkerClaim).
   $config = Get-ClaudeConfigDir
   $now = [DateTime]::UtcNow
+  # 끌 대기 프로세스를 잃은 오래된 쉬는 기록(다른 공간·공급자 것도)을 먼저 치운다(Clear-StaleWorkerEntries).
+  try { Clear-StaleWorkerEntries $claude $now } catch { [Console]::Error.WriteLine("오래된 업무 세션 기록을 못 치웠어요: $_") }
   $claim = "$PID@$($now.ToString('o'))"
   $idle = @(Update-JsonStateFile (Get-WorkerStateFile) {
       param($s)

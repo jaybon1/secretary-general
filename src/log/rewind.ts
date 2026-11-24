@@ -265,5 +265,5 @@ export function rewindNotice(store: Store, transcriptPath?: string): string {
   if (!pending?.length) return '';
   store.setJson(NOTICE_KEY, []);
   const ids = pending.map((i) => `#${i}`).join(', ');
-  return `<${TAG.rewind}>되감기로 버려진 대화에서 저장된 기억 ${ids}를 무효 처리했다(그 대화 기록은 지웠다). 답 끝("다음 행동" 위)에 "되감기로 버려진 대화의 기억 ${ids}를 무효 처리했어요." 한 줄만 붙인다(버린 대화라 내용은 다시 꺼내지 않는다).</${TAG.rewind}>`;
+  return `<${TAG.rewind}>되감기로 버려진 대화에서 저장된 기억 ${ids}를 무효 처리했다(그 대화 기록은 지웠다). 답변 마지막("다음 행동" 위)에 "되감기로 버려진 대화의 기억 ${ids}를 무효 처리했어요." 한 줄만 붙인다(버린 대화라 내용은 다시 꺼내지 않는다).</${TAG.rewind}>`;
 }

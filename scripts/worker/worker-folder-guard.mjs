@@ -228,7 +228,7 @@ function pathWords(cmd) {
 /**
  * Why a shell command in a --limit-reads session may not run: it names a private place, the keys folder (--private, its
  * variable SECRETARY_KEYS_DIR), ~/.secretary, the notes and inbox beside the secretary, a Claude config folder in the home
- * folder (~/.claude, ~/.claude-b: every conversation's transcript) or secretary.db. Paths are read from the command's words
+ * folder (~/.claude, ~/.claude-<x>: every conversation's transcript) or secretary.db. Paths are read from the command's words
  * (relative ones from cwd); a path built inside a script is not seen (a speed bump against mistakes and injected
  * instructions, like the rest of this guard). The session's own files (tool results under its config folder) pass.
  */

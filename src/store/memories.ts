@@ -11,7 +11,7 @@ import { estimateTokens } from '../core/token-estimate.ts';
 import { ftsQuery, indexText, queryTerms } from './search-terms.ts';
 import { nowIso } from '../core/kst-time.ts';
 import { redactSecrets } from '../core/secret-mask.ts';
-import { copyActionRow } from './memory-actions.ts';
+import { copyActionRow, setCloseKind, type CloseKind } from './memory-actions.ts';
 import { cleanTag, tagList, TAGS_SHOWN_SQL, TAGS_SQL, TOPIC_SQL, TOPIC_TAG_SQL, trailingTagBracket } from './tag-names.ts';
 
 export const MEMORY_KINDS = ['fact', 'preference', 'decision', 'event', 'action', 'person', 'note', 'summary'] as const;
@@ -60,6 +60,8 @@ export interface NewMemory {
   supersedes?: number[];
   sourceSession?: string;
   sourceLogId?: number;
+  /** How the to-do memories among `supersedes` are closed (action_closes); other kinds are left as they are. */
+  closeAs?: { kind: CloseKind; by: string };
   /**
    * The highest memory id the caller's duplicate check saw. If another writer saved a memory
    * since, the insert is refused with MemoryRaceError so the caller checks again (optimistic lock).
@@ -235,6 +237,31 @@ export function memoriesFromRows(db: DatabaseSync, logIds: number[]): Map<number
   return out;
 }
 
+/** Why the consolidation left an answer to a labelled question without a memory (memory/missed-answers.ts). */
+export const ANSWER_REASON_KINDS = ['question_back', 'one_off', 'already_saved', 'changed_later'] as const;
+export type AnswerReasonKind = (typeof ANSWER_REASON_KINDS)[number];
+export interface AnswerReason {
+  log_id: number;
+  reason: AnswerReasonKind;
+  /** already_saved: the memory that has it; changed_later: the memory of the later decision. */
+  memory_id: number | null;
+  set_at: string;
+}
+
+/** The reason left for an answer row (the last one counts: a run that looks again replaces it). */
+export function setAnswerReason(db: DatabaseSync, logId: number, reason: AnswerReasonKind, memoryId: number | null): void {
+  db.prepare('INSERT OR REPLACE INTO missed_answer_reasons (log_id, reason, memory_id, set_at) VALUES (?, ?, ?, ?)').run(logId, reason, memoryId, nowIso());
+}
+
+/** The reasons left for these answer rows, by row. */
+export function answerReasons(db: DatabaseSync, logIds: number[]): Map<number, AnswerReason> {
+  if (!logIds.length) return new Map();
+  const rows = db
+    .prepare('SELECT log_id, reason, memory_id, set_at FROM missed_answer_reasons WHERE log_id IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(logIds)) as unknown as AnswerReason[];
+  return new Map(rows.map((r) => [r.log_id, r]));
+}
+
 /** Live memories whose tag boundaries the migration split by spaces and no one has checked yet: most tags first, newest first. */
 export function tagChecksDue(db: DatabaseSync, limit: number): { due: Memory[]; left: number } {
   const due = db
@@ -296,7 +323,10 @@ function rememberInTx(db: DatabaseSync, input: NewMemory): { id: number; superse
   const superseded: number[] = [];
   for (const oldId of input.supersedes ?? []) {
     if (oldId === id) continue;
-    if (invalidateInTx(db, oldId, `superseded by #${id}`, id, now)) superseded.push(oldId);
+    if (invalidateInTx(db, oldId, `superseded by #${id}`, id, now)) {
+      superseded.push(oldId);
+      if (input.closeAs) setCloseKind(db, oldId, input.closeAs.kind, input.closeAs.by);
+    }
   }
   return { id, superseded };
 }
@@ -374,8 +404,12 @@ export function recentMemories(db: DatabaseSync, ids: number[], sinceIso: string
 }
 
 /** Marks a memory as no longer true. History is kept; it just stops being recalled. */
-export function forget(db: DatabaseSync, id: number, reason: string): boolean {
-  return transaction(db, () => invalidateInTx(db, id, reason, null, nowIso()));
+export function forget(db: DatabaseSync, id: number, reason: string, closeAs?: { kind: CloseKind; by: string }): boolean {
+  return transaction(db, () => {
+    const done = invalidateInTx(db, id, reason, null, nowIso());
+    if (done && closeAs) setCloseKind(db, id, closeAs.kind, closeAs.by);
+    return done;
+  });
 }
 
 /**

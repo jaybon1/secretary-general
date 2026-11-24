@@ -5,6 +5,7 @@ import { DB_PATH } from '../core/config.ts';
 import { formatLocal, nowIso } from '../core/kst-time.ts';
 import { indexText } from './search-terms.ts';
 import { tagList } from './tag-names.ts';
+import { defaultReview } from './memory-actions.ts';
 
 /**
  * Schema migrations, applied in order. PRAGMA user_version records how many ran.
@@ -456,7 +457,49 @@ const MIGRATIONS: Migration[] = [
     ) THEN 0 ELSE 1 END
     WHERE group_name IN ('영어 답', '경로 표기');
   `,
+  // 2026-11-22 (the user's call): the consolidation model leaves, for an answer to a labelled question it saves no memory
+  // from, one reason (memory/missed-answers.ts): a question asked back, a one-off go-ahead, already in a live memory, or
+  // changed by a later decision (the last two name that memory). An answer with a reason that holds leaves the report
+  // and the CLI's list. One row per answer row, the last reason counting; it goes when the row is deleted.
+  `
+  CREATE TABLE IF NOT EXISTS missed_answer_reasons (
+    log_id    INTEGER PRIMARY KEY REFERENCES raw_log (id),
+    reason    TEXT NOT NULL CHECK (reason IN ('question_back', 'one_off', 'already_saved', 'changed_later')),
+    memory_id INTEGER REFERENCES memories (id),
+    set_at    TEXT NOT NULL
+  );
+  `,
+  // 2026-11-24 (the user's calls): to-dos end closed, and the secretary does not forget them (migrateActionReviewAndCloses).
+  (db) => migrateActionReviewAndCloses(db),
 ];
+
+/**
+ * Migration 24. (1) memory_actions.review_at: the local date ("YYYY-MM-DD") the secretary looks at one of its own to-dos
+ * again, for the ones nothing else brings back (a condition only in words, or neither a due date nor a condition:
+ * store/memory-actions.ts reviewTarget). Such to-dos already open get the date their memory was made plus REVIEW_DAYS,
+ * as a new one without a date gets. (2) action_closes: how a to-do memory was closed (done, dropped, merged into another
+ * memory, wrong), one row per memory, so the ways to-dos end can be counted (only a reason text was kept before).
+ */
+function migrateActionReviewAndCloses(db: DatabaseSync): void {
+  db.exec(`
+    ALTER TABLE memory_actions ADD COLUMN review_at TEXT;
+    CREATE TABLE action_closes (
+      memory_id  INTEGER PRIMARY KEY REFERENCES memories (id),
+      kind       TEXT NOT NULL CHECK (kind IN ('done', 'dropped', 'merged', 'wrong')),
+      closed_by  TEXT NOT NULL,
+      closed_at  TEXT NOT NULL
+    );
+  `);
+  const open = db
+    .prepare(
+      `SELECT a.memory_id AS id, m.created_at FROM memory_actions a JOIN memories m ON m.id = a.memory_id
+       WHERE m.valid_to IS NULL AND m.superseded_by IS NULL AND a.owner = 'secretary'
+         AND a.due_at IS NULL AND (a.cond_kind IS NULL OR a.cond_kind = 'text')`,
+    )
+    .all() as Array<{ id: number; created_at: string }>;
+  const set = db.prepare('UPDATE memory_actions SET review_at = ? WHERE memory_id = ?');
+  for (const r of open) set.run(defaultReview(r.created_at), r.id);
+}
 
 /**
  * Migration 21. (1) A memory's tags move from one space-joined string (memories.tags) to the tag tables: `tags` (each name

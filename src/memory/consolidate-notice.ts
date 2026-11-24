@@ -72,7 +72,7 @@ const REPORT_LINE_END = "'기억 정리 확인'을 보내 주세요.";
 const NUDGE_LINE_END = '/consolidate 하세요.';
 /** Where the line goes and when: only in an answer whose closing list is "없음" (the user's call, 2026-11-14). */
 const LINE_PLACE =
-  '"다음 행동 및 순서"가 "없음"인 답에만, 답 끝("다음 행동 및 순서: 없음" 위, /compact·/clear 안내가 있으면 그 윗줄)에 "{line}" 한 줄을 앞뒤 줄과 빈 줄로 띄운 따로 된 문단으로 붙인다. 할 일이 있는 답에는 붙이지 않는다(그 줄을 붙인 답이 나올 때까지 이 안내가 다시 온다).';
+  '"다음 행동 및 순서"가 "없음"인 답에만, 답변 마지막("다음 행동 및 순서: 없음" 위, /compact·/clear 안내가 있으면 그 윗줄)에 "{line}" 한 줄을 앞뒤 줄과 빈 줄로 띄운 따로 된 문단으로 붙인다. 할 일이 있는 답에는 붙이지 않는다(그 줄을 붙인 답이 나올 때까지 이 안내가 다시 온다).';
 
 /**
  * Prompt hook. With reports waiting: a "기억 정리 확인" prompt gets them (and clears them); any other prompt gets the one

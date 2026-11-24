@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { SCHEMA_VERSION } from '../src/store/schema.ts';
-import { ACTION_COND_KINDS, ACTION_OWNERS, ACTION_STATES, MAIN_AGENDA_STATES, MEMORY_KINDS, MISTAKE_CAUSES, MISTAKE_FINDERS, Store, TASK_STATUSES, WORKSPACE_KINDS } from '../src/store/store.ts';
+import { ACTION_COND_KINDS, ACTION_OWNERS, ACTION_STATES, CLOSE_KINDS, MAIN_AGENDA_STATES, MEMORY_KINDS, MISTAKE_CAUSES, MISTAKE_FINDERS, Store, TASK_STATUSES, WORKSPACE_KINDS } from '../src/store/store.ts';
 import { STATUSES as DASHBOARD_STATUSES } from '../src/dashboard/collect.ts';
 import { PAIR_VERDICTS } from '../src/memory/memory-pairs.ts';
 import { tempDir, tempStore, testDb, testStore } from './helpers.ts';
@@ -308,6 +308,38 @@ test('migration 19: the action and calendar tables come after a backup, memories
   assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
+// [늘 남김] 없으면 놓치는 실수: 다시 볼 날·닫는 갈래를 더하는 옮기기(24)가 백업 없이 돌거나, 할 일 값을 잃거나, 이미 열린 비서 할 일 가운데
+// 다시 떠오를 길이 없는 것(글 조건, 기한·조건 없음)에 다시 볼 날을 붙이지 않아 계속 묻히거나, 닫힌 할 일·사용자 할 일·기한 있는 할 일에까지 붙인다.
+test('migration 24: open secretary to-dos nothing brings back get a review date 14 days after they were made, after a backup; the rest keep theirs', () => {
+  const file = path.join(tempDir(), 'm24.db');
+  const old = testStore(file, 23);
+  const add = (content: string, values: { owner: 'user' | 'secretary'; due_at?: string; cond_kind?: string; cond_value?: string }, created: string) => {
+    const id = old.remember({ kind: 'action', content }).id;
+    old.db.prepare('UPDATE memories SET created_at = ? WHERE id = ?').run(created, id);
+    old.db
+      .prepare("INSERT INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?)")
+      .run(id, values.owner, values.due_at ?? null, values.cond_kind ?? null, values.cond_value ?? null, created, created);
+    return id;
+  };
+  // 2026-11-10 20:00 UTC is 11-11 in Korea: the date counted is the local one.
+  const text = add('로고를 받으면 넣는다', { owner: 'secretary', cond_kind: 'text', cond_value: '로고 받음' }, '2026-11-10T20:00:00.000Z');
+  const bare = add('폴더를 정리한다', { owner: 'secretary' }, '2026-11-12T01:00:00.000Z');
+  const dated = add('보고서를 낸다', { owner: 'secretary', due_at: '2026-11-30' }, '2026-11-12T01:00:00.000Z');
+  const users = add('사진을 보낸다', { owner: 'user', cond_kind: 'text', cond_value: '가게 열림' }, '2026-11-12T01:00:00.000Z');
+  const closed = add('닫힌 일', { owner: 'secretary', cond_kind: 'text', cond_value: 'x' }, '2026-11-12T01:00:00.000Z');
+  old.forget(closed, '끝남');
+  const before = old.db.prepare('SELECT memory_id, owner, due_at, cond_kind, cond_value, state FROM memory_actions ORDER BY memory_id').all();
+  old.db.close();
+  const s = testStore(file);
+  assert.equal(version(s.db), SCHEMA_VERSION);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT memory_id, owner, due_at, cond_kind, cond_value, state FROM memory_actions ORDER BY memory_id').all(), before);
+  const review = (id: number) => s.getAction(id)?.review_at ?? null;
+  assert.deepEqual([review(text), review(bare), review(dated), review(users), review(closed)], ['2026-11-25', '2026-11-26', null, null, null]);
+  assert.throws(() => s.db.prepare("INSERT INTO action_closes (memory_id, kind, closed_by, closed_at) VALUES (?, 'later', 'x', 'y')").run(closed), /CHECK constraint/);
+  assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
 // [늘 남김] 없으면 놓치는 실수: 질문 대기 상태를 더하려 tasks를 다시 만드는 옮기기(20)에서 업무 번호·기록·상태가 바뀌거나, 색인을 잃거나, 백업 없이 옮기거나,
 // 새 상태가 CHECK에 걸려 업무 세션의 [질문]을 기록하지 못한다.
 test('migration 20: tasks keep their ids, records and statuses, after a backup; asking is a status, anything else still refused', () => {
@@ -422,4 +454,5 @@ test('every CHECK list in the schema matches the code constant it stands for, an
   assert.deepEqual(check('mistakes', 'found_by'), sorted(MISTAKE_FINDERS));
   assert.deepEqual(check('mistakes', 'cause'), sorted(MISTAKE_CAUSES));
   assert.deepEqual(check('memory_pair_checks', 'verdict'), sorted(PAIR_VERDICTS));
+  assert.deepEqual(check('action_closes', 'kind'), sorted(CLOSE_KINDS));
 });

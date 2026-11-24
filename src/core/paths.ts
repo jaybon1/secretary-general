@@ -66,6 +66,8 @@ export const SCRIPTS = {
   /** Reads providers' usage without tokens into ~/.secretary/usage/subscription-<account>.json (usage/usage-files.ts names it; usage/provider-usage.ts says how each is read). */
   usageQuery: 'scripts/usage/usage-query.ps1',
   providers: 'scripts/lib/providers.json',
+  /** The AI kinds (a CLI used on a subscription): how each starts, its config-folder variable, login, usage (usage/cli-types.ts). */
+  cliTypes: 'scripts/lib/cli-types.json',
   /** The dashboard (feature 'dashboard'): the web view, the "상태" text and read-only result folders (/share). */
   dashboard: 'src/dashboard/dashboard.ts',
   /** Prepares the ntfy server: server.yml in the user folder and its log-on task (no admin). */

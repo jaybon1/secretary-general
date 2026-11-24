@@ -2,7 +2,7 @@
  * Which providers' usage is read (the usage reader, usage-poller.ts) and shown (the dashboard): this PC's choice in the
  * usage-poll section of this-secretary.local.json (not committed; the dashboard's /settings page writes it, or the secretary
  * directly where the dashboard is off; core/this-secretary.ts):
- *   "usage-poll": { "providers": ["subscription", "subscription-b"] }
+ *   "usage-poll": { "providers": ["subscription", "subscription-<x>"] }
  * Read while the usage reader or the dashboard is on. Only names in scripts/lib/providers.json are kept. Without it:
  * every provider whose usage can be read (usage/provider-usage.ts) and that is set up on this PC. A checked provider that
  * cannot be read shows as 조회 안 됨.

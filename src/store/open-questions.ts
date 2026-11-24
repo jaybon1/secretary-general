@@ -153,6 +153,28 @@ export function parseAnswers(text: string): string[] {
   return [...text.matchAll(/(?<![A-Za-z])([A-Za-z]{1,2})(\d{1,2})(?![\dA-Za-z])/g)].map((x) => x[1].toUpperCase());
 }
 
+/**
+ * Labels a line of the user's starts with, followed by a mark: "zz - 이건 …", "zz: …", "zz) …" (also "–", "—", "："). Not
+ * an answer by itself (it may ask back, parseAnswers keeps it out of the closed list), but words said about the question:
+ * the missed-decision check (memory/missed-answers.ts) reads them along with the picks.
+ */
+export function parseLabelReplies(text: string): string[] {
+  return [...text.matchAll(/^[ \t]*(?:[-*][ \t]+)?([A-Za-z]{1,2})[ \t]*[-–—:：)]/gm)].map((x) => x[1].toUpperCase());
+}
+
+/**
+ * The open labels after one assistant answer, from those open before it (the Stop hook's rule, updateOpenQuestions): its
+ * remaining-questions step and its new question lines; a closing list without the step leaves only its new ones; no
+ * closing list keeps the earlier ones, less those the user answered by label since (`answered`).
+ */
+export function openAfterAnswer(before: string[], answer: string, answered: (label: string) => boolean): string[] {
+  const newLabels = Object.keys(parseQuestions(answer));
+  const remaining = parseRemaining(answer);
+  if (remaining) return [...new Set([...remaining, ...newLabels])];
+  if (NEXT_ACTION_LINE.test(answer)) return newLabels;
+  return [...new Set([...before.filter((l) => !answered(l)), ...newLabels])];
+}
+
 function readState(store: Store): OpenState {
   return store.getJson<OpenState>(META_KEY) ?? { lastLogId: 0, open: [], defs: {} };
 }
@@ -171,19 +193,13 @@ function updateInTx(store: Store, sessionId: string, now: number): void {
   const state = readState(store);
   if (!last || last.id <= state.lastLogId) return;
   const defs = parseQuestions(last.content);
-  const remaining = parseRemaining(last.content);
   const newLabels = Object.keys(defs);
   // Which user row answered which label since the last reply (the latest answer wins): the closed record's evidence.
   const answeredAt = new Map<string, number>();
   for (const u of store.sessionBetween(sessionId, state.lastLogId, last.id, 'user')) for (const l of parseAnswers(u.content)) answeredAt.set(l, u.id);
-  let open = state.open;
-  if (remaining) open = [...new Set([...remaining, ...newLabels])];
-  // A closing list without the remaining step: everything asked before is settled (questions asked in this answer stay).
-  else if (NEXT_ACTION_LINE.test(last.content)) open = newLabels;
-  else {
-    // No closing list (a short explanation, say): the list stays, less what the user answered by label since the last reply.
-    open = [...new Set([...state.open.filter((l) => !answeredAt.has(l)), ...newLabels])];
-  }
+  // A closing list without the remaining step settles everything asked before; no closing list (a short explanation, say)
+  // keeps the list, less what the user answered by label since the last reply.
+  let open = openAfterAnswer(state.open, last.content, (l) => answeredAt.has(l));
   const closed = { ...state.closed };
   const close = (l: string, reason: CloseReason, evidence?: number) => {
     const def = state.defs[l];
@@ -363,7 +379,7 @@ function carryInTx(store: Store, sessionId: string | undefined, keepLabels: bool
   const open = state.open.map((_, i) => labelAt(i));
   store.setJson(META_KEY, { ...state, open, defs } satisfies OpenState);
   return [
-    `남은 질문(이 세션에서 질문 알파벳을 A부터 다시 붙였다. 처음 물은 대화는 search_log(log_id)로 조회한다. 이 세션의 새 질문은 ${labelAt(open.length)}부터. 첫 답 끝("다음 행동" 위)에 이 질문들을 "A(옛 G, #1234). 질문?" 형식으로 선택지까지 한 줄에 하나씩 다시 보여 주고, "다음 행동 및 순서:"의 번호 단계 하나로 "N. 남은 질문에 답해 주세요: A(뜻), B(뜻)"를 쓴다):`,
+    `남은 질문(이 세션에서 질문 알파벳을 A부터 다시 붙였다. 처음 물은 대화는 search_log(log_id)로 조회한다. 이 세션의 새 질문은 ${labelAt(open.length)}부터. 첫 답변 마지막("다음 행동" 위)에 이 질문들을 "A(옛 G, #1234). 질문?" 형식으로 선택지까지 한 줄에 하나씩 다시 보여 주고, "다음 행동 및 순서:"의 번호 단계 하나로 "N. 남은 질문에 답해 주세요: A(뜻), B(뜻)"를 쓴다):`,
     ...lines,
   ];
 }

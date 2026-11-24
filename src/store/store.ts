@@ -8,24 +8,27 @@ import type { MainAgenda, MainAgendaState } from './main-agenda.ts';
 import * as logDb from './conversation-log.ts';
 import type { LogEntry, LogRowInfo } from './conversation-log.ts';
 import * as memoryDb from './memories.ts';
-import type { Memory, MemoryKind, NewMemory, Profile } from './memories.ts';
+import type { AnswerReason, AnswerReasonKind, Memory, MemoryKind, NewMemory, Profile } from './memories.ts';
 import * as metaDb from './meta-usage.ts';
 import * as titleDb from './user-title.ts';
 import * as workDb from './workspaces-tasks.ts';
 import type { Task, TaskStatus, TaskWithWorkspace, Workspace, WorkspaceKind } from './workspaces-tasks.ts';
 import * as guardDb from './mistake-guards.ts';
 import * as actionDb from './memory-actions.ts';
-import type { ActionInput, LiveAction, MemoryAction } from './memory-actions.ts';
+import type { ActionInput, CloseKind, LiveAction, MemoryAction } from './memory-actions.ts';
 import * as calendarDb from './calendar-events.ts';
 import type { CalendarEvent } from './calendar-events.ts';
 import type { GuardHit, Mistake, MistakeCause, NewMistake, TurnTools } from './mistake-guards.ts';
 
 export {
+  ANSWER_REASON_KINDS,
   MEMORY_KINDS,
   MemoryRaceError,
   SUMMARY_MIN_MEMORIES,
   normalizeTags,
   writeMemoryTags,
+  type AnswerReason,
+  type AnswerReasonKind,
   type Memory,
   type MemoryKind,
   type NewMemory,
@@ -48,7 +51,13 @@ export {
   ACTION_COND_KINDS,
   ACTION_OWNERS,
   ACTION_STATES,
+  CLOSE_KINDS,
+  CLOSE_WORDS,
+  REVIEW_DAYS,
   actionNote,
+  addLocalDays,
+  normalizeReview,
+  reviewTarget,
   checkCondition,
   conditionText,
   dueDate,
@@ -60,6 +69,7 @@ export {
   type ActionInput,
   type ActionOwner,
   type ActionState,
+  type CloseKind,
   type LiveAction,
   type MemoryAction,
 } from './memory-actions.ts';
@@ -100,8 +110,8 @@ export class Store {
   }
 
   /** Marks a memory as no longer true. History is kept; it just stops being recalled. */
-  forget(id: number, reason: string): boolean {
-    return memoryDb.forget(this.db, id, reason);
+  forget(id: number, reason: string, closeAs?: { kind: CloseKind; by: string }): boolean {
+    return memoryDb.forget(this.db, id, reason, closeAs);
   }
   /** The consolidation judge's writes in one transaction (memories.ts rememberJudged). */
   rememberJudged(w: memoryDb.JudgedWrite): ReturnType<typeof memoryDb.rememberJudged> {
@@ -221,6 +231,15 @@ export class Store {
     return memoryDb.memoriesFromRows(this.db, logIds);
   }
 
+  /** Why the consolidation left an answer row without a memory (memory/missed-answers.ts checks it first). */
+  setAnswerReason(logId: number, reason: AnswerReasonKind, memoryId: number | null): void {
+    memoryDb.setAnswerReason(this.db, logId, reason, memoryId);
+  }
+
+  answerReasons(logIds: number[]): Map<number, AnswerReason> {
+    return memoryDb.answerReasons(this.db, logIds);
+  }
+
   // ---- action values (store/memory-actions.ts) --------------------------------
 
   /** An action memory's owner, due date, condition and state; only the given fields change (a new row needs its owner). */
@@ -240,6 +259,20 @@ export class Store {
   /** Every live action memory, oldest first, with its row if it has one. */
   liveActions(): LiveAction[] {
     return actionDb.liveActions(this.db);
+  }
+
+  /** Keeps how a to-do memory was closed; false for a memory that is not a to-do. */
+  setCloseKind(memoryId: number, kind: CloseKind, by: string): boolean {
+    return actionDb.setCloseKind(this.db, memoryId, kind, by);
+  }
+
+  getCloseKind(memoryId: number): CloseKind | undefined {
+    return actionDb.getCloseKind(this.db, memoryId);
+  }
+
+  /** Closed to-do memories counted by how they were closed. */
+  closedActionCounts(): ReturnType<typeof actionDb.closedActionCounts> {
+    return actionDb.closedActionCounts(this.db);
   }
 
   // ---- calendar (store/calendar-events.ts) ------------------------------------
@@ -347,6 +380,16 @@ export class Store {
   /** Every log entry after `logId`, across sessions, oldest first. */
   logAfter(logId: number): LogEntry[] {
     return logDb.logAfter(this.db, logId);
+  }
+
+  /** Log entries with id in (afterId, throughId], across sessions, oldest first. */
+  logRange(afterId: number, throughId: number): LogEntry[] {
+    return logDb.logRange(this.db, afterId, throughId);
+  }
+
+  /** The last log id written before `iso` (0 when none was). */
+  lastLogIdBefore(iso: string): number {
+    return logDb.lastLogIdBefore(this.db, iso);
   }
 
   /** Log entries after the consolidation watermark, oldest first. */

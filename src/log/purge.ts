@@ -34,7 +34,7 @@ import { dropQuestionsFrom } from '../store/open-questions.ts';
 import { deleteLogRows, type PurgeResult } from './log-delete.ts';
 import { ingestTranscript } from './ingest-transcript.ts';
 import type { LogRowInfo, Store } from '../store/store.ts';
-import { QUEUED_PREFIX } from '../store/conversation-log.ts';
+import { COMPACT_SUMMARY_PREFIX, QUEUED_PREFIX } from '../store/conversation-log.ts';
 import { formatLocal, nowIso } from '../core/kst-time.ts';
 import { catchUpTranscripts, transcriptDirs } from './catch-up.ts';
 import { CLI, TAG } from '../core/names.ts';
@@ -63,7 +63,7 @@ const WINDOW_AFTER_MS = 5 * 60 * 1000;
 /** Other sessions' transcripts written in the last minute may be mid-turn; older ones are caught up first. */
 const CATCH_UP_IDLE_MS = 60 * 1000;
 /** A compaction summary is logged as a user row; it is not a turn the user started. */
-const SUMMARY_PREFIX = 'This session is being continued from a previous conversation';
+const SUMMARY_PREFIX = COMPACT_SUMMARY_PREFIX;
 const CMD_MAX_CHARS = 60;
 
 export type PurgeSpec = { kind: 'turns'; n: number } | { kind: 'turn'; id: number } | { kind: 'range'; from: number; to: number };
@@ -601,5 +601,5 @@ export function purgeNotice(store: Store): string {
   const what = pending.map((p) => `#${p.from}~#${p.to}(${p.rows}줄)`).join(', ');
   const ids = [...new Set(pending.flatMap((p) => p.forgotten))].map((i) => `#${i}`).join(', ');
   const mem = ids ? `, 그 턴의 기억 ${ids}를 무효 처리` : '';
-  return `<${TAG.purge}>사용자가 "비서 대화 삭제" 명령으로 대화 기록 ${what}를 지웠다${mem}. 지운 대화는 따로 보관됐고 비서는 읽지 않는다. 그 내용을 짐작하거나 되묻지 않는다(지운 대화를 다시 찾아 읽으면 오류를 부르던 내용을 다시 불러올 수 있기 때문이다). 답 끝("다음 행동" 위)에 "대화 ${what}를 지웠어요${ids ? `(기억 ${ids} 무효 처리)` : ''}." 한 줄을 붙인다.</${TAG.purge}>`;
+  return `<${TAG.purge}>사용자가 "비서 대화 삭제" 명령으로 대화 기록 ${what}를 지웠다${mem}. 지운 대화는 따로 보관됐고 비서는 읽지 않는다. 그 내용을 짐작하거나 되묻지 않는다(지운 대화를 다시 찾아 읽으면 오류를 부르던 내용을 다시 불러올 수 있기 때문이다). 답변 마지막("다음 행동" 위)에 "대화 ${what}를 지웠어요${ids ? `(기억 ${ids} 무효 처리)` : ''}." 한 줄을 붙인다.</${TAG.purge}>`;
 }

@@ -17,16 +17,16 @@
  *
  * The secretary's own actions are not in the summary: when code finds one's condition met (conditions.ts), or the board
  * model thinks any action's condition met (the user's too) or an action done, the secretary is told in its own notice
- * (dueNotice), once per context.
+ * (dueNotice): in full once per context, then in one line on each prompt until it is taken up.
  */
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { NOTICE, TAG } from '../core/names.ts';
 import { openQuestionItems } from '../store/open-questions.ts';
-import { markDroppedTold, untoldDropped } from '../session-continuity/board-todos.ts';
+import { markDroppedTold, markUnparsedTold, untoldDropped, untoldUnparsed } from '../session-continuity/board-todos.ts';
 import { conditionText, dueDate, localToUtc, type LiveAction, type Store } from '../store/store.ts';
-import { markMetConditions, type ConditionDeps } from './conditions.ts';
+import { markMetConditions, reviewCame, type ConditionDeps } from './conditions.ts';
 import { staleNote } from './calendar.ts';
 
 const SHOWN_PREFIX = 'todo_shown:';
@@ -69,7 +69,8 @@ export function questionSentence(text: string): string {
   const start = ends.length ? ends[ends.length - 1].index! + ends[ends.length - 1][0].length : 0;
   return upTo.slice(start).trim() || upTo;
 }
-const md = (date: string) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+// A date as YYYY-MM-DD like the stored due dates (one form wherever a date is written down).
+const md = (date: string) => date.slice(0, 10);
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
@@ -167,7 +168,7 @@ export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps 
     ? `<${TAG.todoSummary}>할 일 요약: 앞과 같음. ${hookNoticeText(NOTICE.todoSummary, 'same')}</${TAG.todoSummary}>`
     : [`<${TAG.todoSummary}>`, hookNoticeText(NOTICE.todoSummary, 'summary'), '', text, '', ...ids, `</${TAG.todoSummary}>`].join('\n');
   store.logUsage('todo_summary', estimateTokens(block), { session: sessionId, same, parts: summary.parts.length, marked: marked.map((a) => a.id) });
-  return [block, dueNotice(store, sessionId, reset)].filter(Boolean).join('\n');
+  return [block, dueNotice(store, sessionId, reset, deps.now)].filter(Boolean).join('\n');
 }
 
 interface Told {
@@ -175,49 +176,72 @@ interface Told {
   told: string[];
 }
 
+/** What code checked for the secretary's met to-do: its condition, its due date come, or either. */
+function metWhy(r: NonNullable<LiveAction['action']>, now: number): string {
+  const came = !!r.due_at && dueDate(r.due_at) <= formatLocal(now, true);
+  const due = r.due_at ? `기한 ${dueDate(r.due_at)} 됨` : '';
+  const cond = r.cond_kind && r.cond_kind !== 'text' ? conditionText(r.cond_kind, r.cond_value) : '';
+  // A condition only in words is never checked by code: a met mark on it came from its due date.
+  if (came && cond) return `${due} 또는 ${cond}`;
+  return (came ? due : cond) || due || '조건 채워짐';
+}
+
 /**
- * The secretary's own actions to take up now: its conditions met (code, or the board model thinks so) or its due date
- * come, and any action the board model thinks done. Each once per context. Then the board's new to-dos code left out as
- * duplicates, each once in all (the first conversation that gets a prompt). '' when there is none.
+ * The secretary's own actions to take up now: its conditions met (code, or the board model thinks so), its due date
+ * come or its review date come, and any action the board model thinks done. Each is told in full once per context; one
+ * still not taken up (the to-do not closed, the mark not turned back, the review date not set later) is said again on
+ * every prompt in one line, "미처리 N개(#…)", until it is (the user's call, 2026-11-24: a mark passed over in its turn
+ * never came back before the next /clear). Then the board's new to-dos code left out as duplicates, and the new to-do
+ * lines it wrote out of the form, each once in all (the first conversation that gets a prompt). '' when there is none.
  */
-export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId)): string {
+export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId), now = Date.now()): string {
   const key = TOLD_PREFIX + sessionId;
   const saved = store.getJson<Told>(key);
   const told = new Set(saved && saved.reset === reset ? saved.told : []);
   const lines: string[] = [];
   const marks: string[] = [];
+  const pending = new Set<number>();
+  const tell = (a: LiveAction, mark: string, why: string) => {
+    if (told.has(mark)) {
+      pending.add(a.id);
+      return;
+    }
+    lines.push(`- #${a.id} ${clip(a.content, 80)} (${why})`);
+    marks.push(mark);
+  };
   for (const a of store.liveActions()) {
     const r = a.action;
     if (!r) continue;
     const why =
       r.owner === 'secretary' && r.state === 'met'
-        ? `프로그램 확인: ${conditionText(r.cond_kind, r.cond_value) || (r.due_at ? `기한 ${dueDate(r.due_at)} 됨` : '조건 채워짐')}`
+        ? `프로그램 확인: ${metWhy(r, now)}`
         : r.state === 'maybe_met'
           ? `상황판이 본 듯: ${conditionText(r.cond_kind, r.cond_value)}${r.marked_log_id ? ` #${r.marked_log_id}` : ''}${r.owner === 'user' ? ', 사용자 할 일' : ''}`
           : '';
-    const mark = `${a.id}:${r.state}:${r.marked_at ?? ''}`;
-    if (why && !told.has(mark)) {
-      lines.push(`- #${a.id} ${clip(a.content, 80)} (${why})`);
-      marks.push(mark);
-    }
-    if (r.done_at) {
-      const doneMark = `${a.id}:done:${r.done_at}`;
-      if (!told.has(doneMark)) {
-        lines.push(`- #${a.id} ${clip(a.content, 80)} (끝난 듯${r.done_log_id ? ` #${r.done_log_id}` : ''}, ${r.owner === 'user' ? '사용자' : '비서'} 할 일)`);
-        marks.push(doneMark);
-      }
-    }
+    if (why) tell(a, `${a.id}:${r.state}:${r.marked_at ?? ''}`, why);
+    // A review date come, for a to-do nothing else is bringing up now (store/memory-actions.ts reviewTarget).
+    else if (reviewCame(a, now)) tell(a, `${a.id}:review:${r.review_at}`, `다시 볼 날 ${r.review_at} 됨${r.cond_kind === 'text' ? `, 조건: ${r.cond_value}` : ''} — 점검: 채워진 듯 / 그대로 / 쓸모없음`);
+    if (r.done_at) tell(a, `${a.id}:done:${r.done_at}`, `끝난 듯${r.done_log_id ? ` #${r.done_log_id}` : ''}, ${r.owner === 'user' ? '사용자' : '비서'} 할 일`);
   }
+  for (const a of lines) pending.delete(Number(/^- #(\d+)/.exec(a)?.[1]));
   // New to-dos the board found but left out as like a memory already there (board-todos.ts): once, in the first conversation.
   const dropped = untoldDropped(store);
   const droppedLines = dropped.map((d) => `- "${clip(d.content, 80)}" (${d.owner === 'user' ? '사용자' : '비서'}${d.due ? `, 기한 ${d.due}` : ''}, #${d.logId}) → 비슷한 기억 ${d.similar.map((i) => `#${i}`).join(' ')}`);
   if (dropped.length) markDroppedTold(store, dropped.map((d) => d.n), sessionId);
-  if (!lines.length && !droppedLines.length) return '';
+  // New to-do lines the board wrote out of the form (board-todos.ts noteUnparsedTodos): once, the same way.
+  const unparsed = untoldUnparsed(store);
+  const unparsedLines = unparsed.map((d) => `- ${clip(d.line.replace(/^[-*]\s*/, ''), 300)}${d.logId ? ` (근거 #${d.logId})` : ''}`);
+  if (unparsed.length) markUnparsedTold(store, unparsed.map((d) => d.n), sessionId);
+  const left = [...pending];
+  const pendingLine = left.length ? `미처리 ${left.length}개(${left.map((i) => `#${i}`).join(' ')}): ${hookNoticeText(NOTICE.todoSummary, 'pending')}` : '';
+  if (!lines.length && !droppedLines.length && !unparsedLines.length && !pendingLine) return '';
   if (lines.length) store.setJson(key, { reset, told: [...told, ...marks].slice(-200) } satisfies Told);
   return [
     `<${TAG.todoDue}>`,
     ...(lines.length ? [hookNoticeText(NOTICE.todoSummary, 'due'), ...lines] : []),
+    ...(pendingLine ? [pendingLine] : []),
     ...(droppedLines.length ? [hookNoticeText(NOTICE.todoSummary, 'dropped'), ...droppedLines] : []),
+    ...(unparsedLines.length ? [hookNoticeText(NOTICE.todoSummary, 'unparsed'), ...unparsedLines] : []),
     `</${TAG.todoDue}>`,
   ].join('\n');
 }

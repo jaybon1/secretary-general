@@ -1,6 +1,6 @@
 ---
 name: common-web-unblock
-description: 막힌 웹 페이지를 읽어 내는 방법 모음. WebFetch가 막히거나(403·429·타임아웃) 200인데 비어 나올 때, Ego Lite에서 차단·사용권한 없음·빈 화면·캡차가 나올 때 먼저 읽는다. 막힘 판별, 브라우저 없이 쓰는 공개 API·피드·주소 바꾸기·메타정보, Ego Lite에서 사람처럼 들어가기, 막힘 종류별 순서표를 담았다. 캡차·로그인·유료벽 우회는 하지 않는다.
+description: 막힌 웹 페이지를 읽어 내는 방법 모음. WebFetch가 막히거나(403·429·타임아웃) 200인데 비어 나올 때, Ego Lite에서 차단·사용권한 없음·빈 화면·캡차가 나오거나 선택자를 못 찾을 때 먼저 읽는다. 막힘 판별, 브라우저 없이 쓰는 공개 API·피드·주소 바꾸기·메타정보, Ego Lite에서 사람처럼 들어가기, 막힘 종류별 순서표를 담았다. 캡차·로그인·유료벽 우회는 하지 않는다.
 ---
 
 # web-unblock
@@ -43,7 +43,7 @@ WebFetch는 요약만 돌려주므로 "내용이 없다", "로그인하라", "Ja
 
 순서: **공개 API·피드 → 주소 바꾸기 → 메타정보 건지기 → 지문 흉내로 다시 받기.** 각각 1~2번만.
 
-- **공개 경로**(`references/public-routes.md`): X 트윗은 `cdn.syndication.twimg.com/tweet-result?id=<ID>&token=a`, oEmbed. Reddit은 주소 뒤에 `.rss`(`.json`은 자주 403). 유튜브는 oEmbed와 `python -m yt_dlp`로 자막. GitHub은 `api.github.com`·`raw.githubusercontent.com`(또는 `gh`). HN은 Firebase·Algolia, arXiv는 `export.arxiv.org/api/query`, 위키백과는 REST 요약.
+- **공개 경로**(`references/public-routes.md`): X 트윗은 `cdn.syndication.twimg.com/tweet-result?id=<ID>&token=a`, oEmbed. Reddit은 본 사이트가 거의 막혀(2026-11-23) 공개 아카이브 Arctic Shift(`arctic-shift.photon-reddit.com/api`)로 글을 찾고 본문을 받는다. 지금의 추천 수와 댓글이 필요하면 Ego Lite로 그 글만 연다(아카이브 값은 수집 때 값). 유튜브는 oEmbed와 `python -m yt_dlp`로 자막·검색(`ytsearch`, 업로드 날짜 필터). GitHub은 `api.github.com`·`raw.githubusercontent.com`(또는 `gh`). HN은 Firebase·Algolia, arXiv는 `export.arxiv.org/api/query`, 위키백과는 REST 요약.
 - **주소 바꾸기**(`references/url-rewrite.md`): `www.`→`m.`, `blog.naver.com`→`m.blog.naver.com`, 네이버 계열은 `m.` 붙이기, `<link rel="amphtml">`의 AMP 주소, `<link rel="alternate" type="application/rss+xml">` 피드, 아카이브(`archive.org/wayback/available?url=`).
 - **메타정보**: 본문이 막혀도 `og:title`·`og:description`·JSON-LD(`NewsArticle`, `Product`의 `offers.price` 등)는 남아 있을 때가 많다. 보고서에는 "메타정보만 확인"이라고 적는다.
 - **지문 흉내**: curl_cffi로 크롬처럼 다시 받는다(`fetch --as chrome`). 약관 위험이 있으니 공개 페이지 몇 번만. CHALLENGE가 나오면 더 바꿔 가며 두드리지 말고 Ego Lite로 간다.
@@ -58,6 +58,7 @@ WebFetch는 요약만 돌려주므로 "내용이 없다", "로그인하라", "Ja
 - **판별**: `page.evaluate(() => document.documentElement.outerHTML)`를 작업 폴더에 저장해 `judge`로 판정하거나 화면 제목·문구를 본다.
 - **팝업·알림 권한·기기 선택 창은 사용자 몫이다.** 닫거나 눌러 피해 가지 않는다. 알림 권한 창이 뜨는 사이트는 조사 순서 맨 뒤에 연다. 그 창 때문에 멈추면 handOff하거나, 공개 페이지면 WebFetch로 대신 읽고 보고서에 "원문 미저장(WebFetch 요약)"으로 표시한다.
 - **자동화 흔적은 확인만**: `navigator.webdriver`, `navigator.userAgent`, `navigator.languages` 등을 `page.evaluate`로 읽어서 기록만 한다. 값을 덮어쓰지 않는다. `egoAutomated.disable`은 디버깅 때만 쓴다(켜 두면 사이트가 CDP를 알아챈다).
+- **선택자를 못 찾으면**(화면 구조가 바뀜): 역할·이름 선택자(`loc=role:…`)를 먼저 쓰고, 단계마다 `waitForSelector`에 10~20초 `timeout`을 준다. 실패하면 같은 선택자로 다시 시도하지 않고 그 자리에서 `page.snapshot()`을 출력해 실행을 끝낸 뒤, 다음 차례에 snapshot에서 새 대상을 고른다. 시간 제한 없는 대기 반복문은 끝없이 헛돌기 때문이다(`references/ego-lite.md` 8절).
 - **캡차가 뜨면** 0절대로 `task.handOff()`. 네이버 쇼핑은 사용자가 한 번 풀면 홈·검색 주소가 한동안 통과했다.
 - 새 TaskSpace를 만들어 막힘을 피하지 않는다(ego-browser 규칙). 같은 사이트를 새 공간으로 다시 두드리면 사이트가 자동 접근으로 보고 더 막을 수 있기 때문이다.
 
@@ -85,12 +86,13 @@ $wu = "<스킬폴더>\scripts\run.ps1"            # <스킬폴더> = 이 SKILL.m
 | 막힘 | 1순위 | 2순위 | 3순위 | 멈춤 |
 |---|---|---|---|---|
 | WebFetch 403·차단 문구 | 공개 경로(`alt`) | `fetch --as chrome` | Ego Lite | Ego Lite에서도 CHALLENGE면 handOff |
-| 200인데 빈 JS 껍데기·EMPTY | 공개 경로(`next`에 나온 것, Reddit은 `.rss`) | `meta`로 OGP·JSON-LD | Ego Lite(렌더링) | — |
+| 200인데 빈 JS 껍데기·EMPTY | 공개 경로(`next`에 나온 것, Reddit은 Arctic Shift, 지금의 추천·댓글은 Ego Lite로 그 글만) | `meta`로 OGP·JSON-LD | Ego Lite(렌더링) | — |
 | frame 껍데기(네이버 블로그 등) | `m.` 주소 | frame `src` 직접 | Ego Lite subtree snapshot | — |
 | X·Reddit·유튜브·GitHub·HN·arXiv | 공개 경로 | WebFetch로 그 경로 | Ego Lite | — |
 | TikTok·X·인스타 검색·목록이 로그인·캡차로 막힘 | 공개 경로 | 제3자 보기 사이트(WebFetch → Ego Lite) | Ego Lite(사용자 로그인 상태) | 보기 사이트도 캡차면 그 사이트는 멈춤 |
 | 로그인 필요 | Ego Lite(사용자 로그인 상태) | 사용자에게 로그인 부탁 | — | 우회 안 함 |
 | 캡차·보안 확인 | `task.handOff()` | 사용자가 풀면 같은 공간 재개 | — | 풀지 않음 |
+| Ego Lite 선택자를 못 찾음(시간 초과) | 그 자리에서 `page.snapshot()` 출력 뒤 실행 끝냄 | 다음 차례에 역할·이름 선택자로 다시 | 화면 사진 한 장 | 같은 선택자 재시도·제한 없는 대기 금지 |
 | Ego Lite '사용권한 없음' | 홈 → 검색창 입력 | 천천히 다시 1번 | handOff | 반복 두드림 금지 |
 | 429 | 멈춤, 간격 벌림 | 공개 API·피드 | 아카이브 | 같은 주소 연타 금지 |
 | 404·삭제된 글 | 아카이브(Wayback) | 검색 캐시 대신 WebSearch | — | — |
@@ -123,5 +125,5 @@ $wu = "<스킬폴더>\scripts\run.ps1"            # <스킬폴더> = 이 SKILL.m
 - `references/detect.md` — 판정 기준 상세, Ego Lite 화면 판정 코드
 - `references/public-routes.md` — 사이트별 공개 API·피드·oEmbed·자막
 - `references/url-rewrite.md` — 주소 바꾸기, 네이버 계열, AMP, 아카이브, 메타정보, 지문 흉내
-- `references/ego-lite.md` — Ego Lite 예시(홈 검색, iframe, 판정, 흔적 확인, handOff)
+- `references/ego-lite.md` — Ego Lite 예시(홈 검색, iframe, 판정, 흔적 확인, handOff, 선택자를 못 찾을 때)
 - `references/cases.md` — 우리가 겪은 사례

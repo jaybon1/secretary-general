@@ -8,7 +8,7 @@ import { PROJECT_ROOT, WORKSPACE_ROOT } from '../core/config.ts';
 import { clip, fail, ok, type ToolContext } from './tool-common.ts';
 import { MAIN_AGENDA_CHECK, TASK_STATUSES, type TaskWithWorkspace, type Workspace } from '../store/store.ts';
 import { formatLocal } from '../core/kst-time.ts';
-import { LINK_FILE, QUICK_SPEC, REPORT_FILE, SLUG, TASK_FILE, createTaskFolder, createWorkspaceFolder, locateWorkspaceFolder, readReport, writeLink } from '../workspace/workspace-create.ts';
+import { LINK_FILE, QUICK_SPEC, REPORT_FILE, SLUG, TASK_FILE, createTaskFolder, createWorkspaceFolder, locateWorkspaceFolder, readReport, staleTemplate, writeLink } from '../workspace/workspace-create.ts';
 
 const slug = z.string().regex(SLUG, '영문 소문자·숫자·하이픈만').max(40);
 
@@ -73,6 +73,8 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
       },
     },
     async ({ kind, name, title, purpose, context, code, scale, verify, agents, parent_dir }) => {
+      const stale = staleTemplate();
+      if (stale) throw new Error(stale.replace('공간 AGENTS.md를 옛 글로 쓰지 않았어요', '새 공간을 옛 규칙으로 만들지 않았어요'));
       const spec = { kind, name, title, purpose, context, code, scale, verify, agents, parentDir: parent_dir };
       const ws = createWorkspaceFolder(spec);
       const w = store.createWorkspace({ kind, name, title, purpose, folder: ws.folder, agents: (agents ?? []).map((a) => a.name) });
@@ -132,7 +134,8 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
           `공간 폴더(세션 cwd): ${w.folder}`,
           `업무 폴더: ${tf.outputDir}/ (지시서 ${TASK_FILE})`,
           ...(product ? [`제품 폴더: output/products/${product}/`] : []),
-          ...(linked ? [`비서 위치 파일: ${LINK_FILE}을 이 비서로 새로 썼다(공간 도구가 비서의 진입점 폴더(bin)를 찾는 파일, .gitignore에 넣음).`] : []),
+          ...(staleTemplate() ? [`주의: ${staleTemplate()}`] : []),
+          ...(linked ? [`비서 위치 파일:${LINK_FILE}을 이 비서로 새로 썼다(공간 도구가 비서의 진입점 폴더(bin)를 찾는 파일, .gitignore에 넣음).`] : []),
           `세션 지시 예: "${tf.outputDir}/${TASK_FILE}의 업무를 이 폴더의 AGENTS.md 규칙대로 수행하고, 끝나면 같은 폴더에 ${REPORT_FILE}를 써라."`,
           '다음: 업무 세션을 시작하고, update_task로 status=running과 session_ref를 기록한다.',
           ...(lock_tests ? ['테스트 잠금: start-worker.ps1에 -LockTests를 준다.'] : []),

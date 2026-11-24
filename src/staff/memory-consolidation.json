@@ -9,6 +9,9 @@
   "mcpTools": [
     "get_unconsolidated_log",
     "mark_consolidated",
+    "get_missed_answers",
+    "set_missed_answer_reason",
+    "search_log",
     "recall",
     "propose_memory",
     "judge_memory",
@@ -23,7 +26,9 @@
     "judge_memory_pair",
     "get_tag_checks",
     "set_memory_tags",
-    "merge_tags"
+    "merge_tags",
+    "get_text_todos",
+    "judge_text_todo"
   ],
   "deniedTools": ["Bash", "PowerShell", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Monitor"],
   "timeoutMinutes": 45,

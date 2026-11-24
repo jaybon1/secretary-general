@@ -38,6 +38,13 @@ const OTHER_MEANING = new Set([
   "src/phone-push/ntfy.ts|'phone-push'", // the folder src/phone-push, the same word as the feature
 ]);
 
+/**
+ * A quoted word that is also another kind of name in many files: the cli command `subscription` (attach and detach a
+ * subscription) is the same word as account a's provider name in providers.json, which code compares against everywhere.
+ * Its `cli.ts subscription` form is still checked.
+ */
+const SAME_WORD = new Set(["'subscription'"]);
+
 // [늘 남김] 다시 깨진 곳: 새 cli 명령·알림 id·점검 id를 names.ts에 넣지 않고 코드에 글자로 쓴 작업이 여러 번 있었다.
 // 없으면 놓치는 실수: 이름을 names.ts에서 바꿨는데 코드 어딘가에 옛 글자 그대로 남아(알림 id·점검 id·cli 명령·주입 태그) 한쪽만 바뀐다.
 test('names.ts: no cli command, notice id, check id, task id or tag written out again in src/', () => {
@@ -52,7 +59,7 @@ test('names.ts: no cli command, notice id, check id, task id or tag written out 
       if (!c) return;
       const at = `${file}:${i + 1}`;
       for (const v of plain) {
-        for (const q of [`'${v}'`, `"${v}"`, `\`${v}\``]) if (c.includes(q) && !OTHER_MEANING.has(`${file}|${q.startsWith("'") ? q : `'${q}'`}`)) found.push(`${at} ${q}`);
+        for (const q of [`'${v}'`, `"${v}"`, `\`${v}\``]) if (c.includes(q) && !SAME_WORD.has(q) && !OTHER_MEANING.has(`${file}|${q.startsWith("'") ? q : `'${q}'`}`)) found.push(`${at} ${q}`);
       }
       for (const v of cmds) if (new RegExp(`cli\\.ts ${v}(?![\\w-])`).test(c) && !file.endsWith('common-skills.ts')) found.push(`${at} cli.ts ${v}`);
       for (const v of tags) if (c.includes(`<${v}>`) || c.includes(`</${v}>`)) found.push(`${at} <${v}>`);

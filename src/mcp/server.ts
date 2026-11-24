@@ -22,7 +22,7 @@ import { registerConsolidateTools } from './consolidate-tools.ts';
 import { Store } from '../store/store.ts';
 import { addToTally } from '../memory/consolidate-tally.ts';
 import { CandidateBook, nearbySearch, SEMANTIC_WAIT_MS } from '../memory/consolidate-verdicts.ts';
-import { allowServerStart, noteMiss, semanticClient, semanticReady } from '../semantic-search/client.ts';
+import { allowServerStart, noteMiss, SEARCH_TIMEOUT_MS, semanticClient, semanticReady } from '../semantic-search/client.ts';
 import { STAFF } from '../core/names.ts';
 
 /**
@@ -77,7 +77,7 @@ const ctx: ToolContext = {
   readonly: READONLY,
   // The close memories wait for the semantic-search server; never answering, the run stops (C9, memory/consolidate-verdicts.ts).
   candidates: consolidation
-    ? new CandidateBook(store, nearbySearch((onMiss) => semanticClient(5000, '정리 담당 가까운 기억 찾기', onMiss)), {
+    ? new CandidateBook(store, nearbySearch((onMiss) => semanticClient(SEARCH_TIMEOUT_MS, '정리 담당 가까운 기억 찾기', onMiss)), {
         ms: SEMANTIC_WAIT_MS,
         pollMs: 5_000,
         ready: semanticReady,

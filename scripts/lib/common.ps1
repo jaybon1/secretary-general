@@ -21,6 +21,10 @@ function Use-Utf8Console {
   try { [Console]::OutputEncoding = $utf8 } catch {}
   $utf8
 }
+# 이 파일을 불러오는 순간 맞춘다. [Console]::OutputEncoding은 PowerShell이 내보내는 글(throw 오류 글 포함)과, & node처럼 잡아 읽는
+# 네이티브 명령 출력을 풀 때 함께 쓰는 값인데, 처음 값은 띄운 쪽 콘솔의 코드 페이지(이 PC는 949)다. 그 콘솔을 같이 쓰는 다른 프로세스가 먼저
+# UTF-8로 바꿔 두었을 때만 맞게 나와서, 스크립트마다 따로 부르면 부르기 전의 출력·잡은 node 출력이 띄운 순서에 따라 깨졌다.
+$null = Use-Utf8Console
 
 function Get-ClaudeExe {
   # 테스트 중 표시(test/env.ts가 넣는 SECRETARY_NO_MODEL_CALLS)가 있으면 claude를 띄우지 않고 멈춘다(모델 호출·사용량·기록이 생기므로). TS 쪽 짝: src/core/no-model-calls.ts.

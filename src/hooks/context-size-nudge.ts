@@ -29,7 +29,7 @@ export function contextNudge(store: Store, sessionId: string, tokens: number): s
   const compact = '/compact(같은 이야기를 이어 갈 때: 앞 대화를 요약해 남겨요)';
   const clear = '/clear(다른 이야기로 넘어갈 때: 앞 대화를 비워요)';
   return [
-    `<${TAG.contextSize}>이 세션 컨텍스트가 약 ${man}만 토큰이다. 답 끝("다음 행동" 위)에 아래 글을 앞뒤 빈 줄로 띄운 따로 된 문단으로, 줄마다 따로(그냥 줄바꿈) 그대로 붙인다.`,
+    `<${TAG.contextSize}>이 세션 컨텍스트가 약 ${man}만 토큰이다. 답변 마지막("다음 행동" 위)에 아래 글을 앞뒤 빈 줄로 띄운 따로 된 문단으로, 줄마다 따로(그냥 줄바꿈) 그대로 붙인다.`,
     `"다음 행동 및 순서"가 "없음"이면:`,
     head,
     compact,

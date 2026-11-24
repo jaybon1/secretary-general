@@ -227,7 +227,7 @@ export const CHECKS: Check[] = [
   {
     id: CHECK.semanticSearchModel,
     label: '의미 검색 모델 파일',
-    fix: '처음 쓰는 PC면 정상: 첫 질문 때 의미 검색 서버가 `models/`에 자동으로 받는다(약 570MB, 1분 남짓, 그동안 질문은 받기가 끝나기를 기다린다). 받은 뒤에도 그대로면 인터넷 연결을 확인하고 `node scripts/semantic-search/watch-semantic-search-server.mjs --retry`로 다시 띄운다(README "의미 검색")',
+    fix: '처음 쓰는 PC면 정상: 첫 질문 때 의미 검색 서버가 `models/`에 자동으로 받는다(약 570MB, 1분 남짓, 그동안 질문은 받기가 끝나기를 기다린다). 받은 뒤에도 그대로면 인터넷 연결을 확인하고 `node scripts/semantic-search/watch-semantic-search-server.mjs --retry`로 다시 띄운다(`docs/structure.md`의 "의미 검색")',
     applies: () => !semanticSearchOff(),
     run: ({ o }) => missingOf(LOADED_MODEL_FILES.filter((f) => !fs.existsSync(path.join(o.modelPath, f)))),
   },
@@ -335,7 +335,7 @@ export const CHECKS: Check[] = [
   {
     id: CHECK.serverTask,
     label: '비서 서버 자동 시작 예약 작업',
-    fix: `README "다른 기기에서 쓰기"(선택): 처음 한 번 \`claude auth login\` 후 비서 폴더에서 \`claude remote-control\`을 직접 실행해 \`y\`로 답하고, 관리자 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.server}\`. 다른 기기에서 쓰지 않으면 빼 둔다. 없으면 로그인할 때 서버가 안 떠 다른 기기에서 새 비서 세션을 못 열고, 열린 세션만 Remote Control로 쓰면 자주 끊긴다`,
+    fix: `\`docs/usage.md\`의 "다른 기기에서 쓰기"(선택): 처음 한 번 \`claude auth login\` 후 비서 폴더에서 \`claude remote-control\`을 직접 실행해 \`y\`로 답하고, 관리자 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.server}\`. 다른 기기에서 쓰지 않으면 빼 둔다. 없으면 로그인할 때 서버가 안 떠 다른 기기에서 새 비서 세션을 못 열고, 열린 세션만 Remote Control로 쓰면 자주 끊긴다`,
     windows: true,
     probe: taskProbe(TASK.server),
     run: (c) => taskOutcome(c, TASK.server),
@@ -360,7 +360,7 @@ export const CHECKS: Check[] = [
   {
     id: CHECK.backupTask,
     label: '매일 DB 백업 예약 작업',
-    fix: `비서 폴더의 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.backup}\` (매일 22:30 \`${SCRIPTS.backupDb}\`가 이 PC의 \`backups/\`에 백업하고 14일 지난 것을 지움, 관리자 권한 필요 없음, README "기억 DB 매일 백업"). 안 쓰면 빼 둔다`,
+    fix: `비서 폴더의 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.backup}\` (매일 22:30 \`${SCRIPTS.backupDb}\`가 이 PC의 \`backups/\`에 백업하고 14일 지난 것을 지움, 관리자 권한 필요 없음, \`docs/usage.md\`의 "기억 DB 매일 백업"). 안 쓰면 빼 둔다`,
     windows: true,
     probe: taskProbe(TASK.backup),
     run: (c) => taskOutcome(c, TASK.backup),
@@ -376,7 +376,7 @@ export const CHECKS: Check[] = [
   {
     id: CHECK.usageHooks,
     label: '사용량 정지 훅·상태줄(사용자 설정)',
-    fix: `비서 폴더에서 \`node ${SCRIPTS.installUsageGuard}\` (옛 경로로 등록된 것도 \`${ENTRY_DIR}/\` 진입점으로 고친다). 안 쓰면 빼 둔다. 두 번째 구독처럼 다른 설정 폴더는 \`$env:CLAUDE_CONFIG_DIR='<그 폴더>'; node ${SCRIPTS.installUsageGuard}; Remove-Item env:CLAUDE_CONFIG_DIR\`. "다른 상태줄"이면 그 상태줄을 그대로 둘지 사용자에게 묻는다(사용량 기록이 안 돼 정지 장치가 동작하지 않는다). 이 PC의 다른 비서가 등록한 훅·상태줄은 옛 경로로 보지 않고 스크립트도 그대로 둔다(사용량 기록은 PC에 하나라 함께 쓴다)`,
+    fix: `비서 폴더에서 \`node ${SCRIPTS.installUsageGuard}\` (옛 경로로 등록된 것도 \`${ENTRY_DIR}/\` 진입점으로 고친다). 안 쓰면 빼 둔다. 다른 구독 계정의 설정 폴더는(\`node src/cli.ts ${CLI.subscription} add\`가 붙일 때 설치한다) \`$env:CLAUDE_CONFIG_DIR='<그 폴더>'; node ${SCRIPTS.installUsageGuard}; Remove-Item env:CLAUDE_CONFIG_DIR\`. "다른 상태줄"이면 그 상태줄을 그대로 둘지 사용자에게 묻는다(사용량 기록이 안 돼 정지 장치가 동작하지 않는다). 이 PC의 다른 비서가 등록한 훅·상태줄은 옛 경로로 보지 않고 스크립트도 그대로 둔다(사용량 기록은 PC에 하나라 함께 쓴다)`,
     run: ({ o }) => {
       const states = o.configDirs.filter((d) => fs.existsSync(d)).map((d) => ({ d, ...usageHookState(d, o.root) }));
       const problems = states.flatMap((s) => (s.problems.length ? [`${s.d}: ${s.problems.join(', ')}`] : []));

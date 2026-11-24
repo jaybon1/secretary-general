@@ -43,6 +43,10 @@ test('the script’s recommendation: the merge when clean, the user’s side of 
   assert.equal(recommend('ask-missing', 'src/x.ts'), 'new');
   assert.equal(recommend('ask-add', 'src/new.ts'), 'new');
   assert.equal(recommend('ask-add', 'CHANGES.md'), 'keep');
+  // The per-version notes and the reference docs split out of CHANGES.md and README go as those two do.
+  assert.equal(recommend('ask-add', 'changes/v0.13.0.md'), 'keep');
+  assert.equal(recommend('ask-add', 'docs/structure.md'), 'keep');
+  assert.equal(recommend('merge', 'docs/usage.md', 1), recommend('merge', 'README.md', 1));
   // A settings JSON: the key-by-key merge, or the user's side of the clash when it does not read as JSON; npm's files the new version's.
   assert.equal(recommend('merge', 'common-skills.json', 1, true), 'merge');
   assert.equal(recommend('merge', '.claude/settings.json', 1), 'merge-mine');

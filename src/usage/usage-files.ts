@@ -2,7 +2,7 @@
  * Where subscription usage is kept, one file per Claude account: ~/.secretary/usage/subscription-<account>.json
  * (e.g. subscription-hong.json, subscription-kim2.json). The account is the provider's login (its .claude.json,
  * core/provider-accounts.ts) before the @, and only the account names the file: whatever the provider is called
- * (subscription, subscription-b or another name), the same login is the same file, and two secretaries on one PC that
+ * (subscription, subscription-<x> or another name), the same login is the same file, and two secretaries on one PC that
  * log in as different accounts never read or write each other's usage. A provider with no login (another company's CLI,
  * an API key) or one whose login can't be read keeps its plain name (antigravity.json). Its "keep going past 90%" lift
  * (usage-guard-override-<same>.json), the refresh mark (<same>.refresh) and the failed readings (<same>.fail) go by the same name.

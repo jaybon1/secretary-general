@@ -1,6 +1,6 @@
 # 할 일 요약
 
-질문마다 질문 훅이 `<secretary-todo>`에 할 일 요약(DB의 남은 질문, 도는 업무, 사용자 차례 안건, 사용자 할 일, 일정)을 붙이고, 비서 할 일의 조건이 채워졌거나 상황판이 찾은 새 할 일을 중복 같아 저장하지 않았으면 `<secretary-todo-due>`를 붙인다. 훅이 연결되지 않은 도구로 비서를 열었으면 `node src/cli.ts todo-summary`로 요약을 보고 아래대로 쓴다.
+질문마다 질문 훅이 `<secretary-todo>`에 할 일 요약(DB의 남은 질문, 도는 업무, 사용자 차례 안건, 사용자 할 일, 일정)을 붙이고, 비서 할 일의 조건이 채워졌거나 기한·다시 볼 날이 됐거나 상황판이 찾은 새 할 일을 중복 같아(또는 형식이 맞지 않아) 저장하지 않았으면 `<secretary-todo-due>`를 붙인다. 훅이 연결되지 않은 도구로 비서를 열었으면 `node src/cli.ts todo-summary`로 요약을 보고 아래대로 쓴다.
 
 ## summary
 
@@ -12,8 +12,16 @@
 
 ## due
 
-아래 비서 할 일을 이번 답에서 먼저 꺼낸다(바로 할 수 있으면 하고, 사용자 승인이 필요한 일이면 묻는다). "프로그램 확인" 줄은 조건이 채워진 것이고, "상황판이 본 듯"·"끝난 듯" 줄은 근거 번호를 search_log(log_id)로 확인한 뒤 처리한다. 끝난 할 일은 그 기억을 forget(또는 새 기억의 supersedes)으로 닫고, 잘못 본 표시는 `node src/cli.ts action-set <기억 번호> --state waiting --clear-done`으로 되돌린다. 닫거나 되돌린 뒤 이 답에 할 일 요약을 붙이면, 앞서 붙은 요약 대신 `node src/cli.ts todo-summary`로 다시 뽑은 요약을 붙인다(앞서 붙은 요약은 확인 전 상태라서).
+아래 비서 할 일을 이번 답에서 먼저 꺼낸다(바로 할 수 있으면 하고, 사용자 승인이 필요한 일이면 묻는다). "프로그램 확인" 줄은 조건이 채워진 것이고, "상황판이 본 듯"·"끝난 듯" 줄은 근거 번호를 search_log(log_id)로 확인한 뒤 처리한다. "다시 볼 날" 줄은 그 할 일을 recall·search_log로 기억과 대화에 견주어 채워진 듯 / 그대로 / 쓸모없음 가운데 하나로 보고, 채워졌으면 확인해 닫고, 쓸모없으면 닫고, 그대로면 `node src/cli.ts action-set <기억 번호> --review <YYYY-MM-DD>`로 다시 볼 날을 그 일에 맞게 새로 정한다. 끝난 할 일은 그 기억을 forget(또는 새 기억의 supersedes)으로 닫으며 `close_as`에 갈래(done 완료 · dropped 중단 · merged 합침 · wrong 잘못 넣음)를 넣고, 잘못 본 표시는 `node src/cli.ts action-set <기억 번호> --state waiting --clear-done`으로 되돌린다. 닫거나 되돌린 뒤 이 답에 할 일 요약을 붙이면, 앞서 붙은 요약 대신 `node src/cli.ts todo-summary`로 다시 뽑은 요약을 붙인다(앞서 붙은 요약은 확인 전 상태라서).
+
+## pending
+
+앞서 자세히 알린 비서 할 일 표시인데 아직 닫히거나 되돌려지거나 다시 볼 날이 새로 정해지지 않았다. 이번 답에서 처리하거나, 지금 못 하면 그 까닭을 한 줄로 적는다(처리 방법은 앞서 알린 `<secretary-todo-due>`와 같다. 앞 알림이 보이지 않으면 `node src/cli.ts action-list`로 그 번호를 본다).
 
 ## dropped
 
 아래 줄은 상황판 담당이 대화에서 찾은 새 할 일인데, 뜻이 비슷한 기억이 최근에 있어 프로그램이 저장하지 않은 것이다(이 알림은 한 번만 온다). 이번 답에서 비슷하다는 기억을 recall(ids)로 열어 견준다. 같은 일이면 그대로 두고, 다른 일이면 근거 번호를 search_log(log_id)로 확인한 뒤 remember(kind=action, owner·due·condition, allow_similar: true)로 저장하고 저장했다고 짧게 알린다.
+
+## unparsed
+
+아래 줄은 상황판 담당이 대화에서 찾았다고 쓴 새 할 일인데, 정해진 형식에 맞지 않아 프로그램이 저장하지 않은 것이다(이 알림은 한 번만 온다). 이번 답에서 근거 번호를 search_log(log_id)로 열어 확인한다. 실제 할 일이고 recall로 찾아 같은 할 일 기억이 없으면 remember(kind=action, owner·due·condition)로 저장하고 저장했다고 짧게 알린다. 사용자 할 일은 사용자가 직접 하겠다고 말한 일만 저장한다. 할 일이 아니면 그대로 둔다.

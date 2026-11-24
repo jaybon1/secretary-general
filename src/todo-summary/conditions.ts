@@ -25,14 +25,31 @@ export interface ConditionDeps {
   commitInMain?: (hash: string) => boolean;
 }
 
+/** Whether the secretary's own action has come to its due date (a user's due date goes to the summary instead). */
+export function secretaryDueCame(a: LiveAction, now = Date.now()): boolean {
+  const row = a.action;
+  return !!row && row.owner === 'secretary' && !!row.due_at && dueDate(row.due_at) <= formatLocal(now, true);
+}
+
+/**
+ * Whether one of the secretary's own to-dos has come to its review date (store/memory-actions.ts reviewTarget): one
+ * nothing else brings back. Setting a later date turns it off.
+ */
+export function reviewCame(a: LiveAction, now = Date.now()): boolean {
+  const row = a.action;
+  return !!row?.review_at && row.owner === 'secretary' && row.review_at <= formatLocal(now, true);
+}
+
 /**
  * Whether one action's condition is met now (undefined: code cannot tell, a text condition or none). The secretary's own
- * action with a due date and no condition counts as a date condition: the secretary is told when it comes.
+ * action with a due date counts as met once that date comes, with a condition or without (the user's call, 2026-11-24:
+ * a condition beside a due date had the due date passed over): the secretary is told when it comes.
  */
 export function conditionMet(store: Store, a: LiveAction, deps: ConditionDeps = {}): boolean | undefined {
   const row = a.action;
   const today = formatLocal(deps.now ?? Date.now(), true);
-  if (row && !row.cond_kind && row.owner === 'secretary' && row.due_at) return dueDate(row.due_at) <= today;
+  if (secretaryDueCame(a, deps.now)) return true;
+  if (row && !row.cond_kind && row.owner === 'secretary' && row.due_at) return false;
   if (!row?.cond_kind || !row.cond_value) return undefined;
   switch (row.cond_kind) {
     case 'date':

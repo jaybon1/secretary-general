@@ -8,6 +8,11 @@ function Get-ProviderConfig {
   Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'providers.json') | ConvertFrom-Json
 }
 
+# AI 종류 정의(scripts/lib/cli-types.json의 types): 종류마다 실행 명령·지시 넘기는 법·설정 폴더 환경변수·로그인 명령·사용량 조회.
+# TS 쪽 짝: src/usage/cli-types.ts. 없는 종류면 Get-CliType은 $null.
+function Get-CliTypes { (Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'cli-types.json') | ConvertFrom-Json).types }
+function Get-CliType([string]$Type) { if ($Type) { (Get-CliTypes).$Type } }
+
 function Get-KeysDir {
   if ($env:SECRETARY_KEYS_DIR) { return $env:SECRETARY_KEYS_DIR }
   Join-Path (Get-SecretaryHome) 'keys'
@@ -40,7 +45,8 @@ function Resolve-AutoProvider($config) {
   $r = Invoke-SecretaryCli @('subscription-pick', '--root', $SecretaryRoot)
   $picked = ($r.out -join ' ').Trim()
   if ($picked -and $picked -ne 'auto' -and $config.providers.$picked) { return $picked }
-  $first = $config.providers.PSObject.Properties | Where-Object { $_.Value.type -eq 'claude-subscription' -and $_.Name -ne 'subscription' } | Select-Object -First 1
+  # 넘길 구독: AI 종류 정의(cli-types.json)에서 auto가 고를 수 있는 종류(autoPick, 사용량을 조회할 수 있는 Claude Code 구독)인 것(src/usage/subscription-routing.ts routingTargets와 같다).
+  $first = $config.providers.PSObject.Properties | Where-Object { $_.Name -ne 'subscription' -and (Get-CliType $_.Value.type).autoPick } | Select-Object -First 1
   if ($first) { $first.Name } else { 'subscription' }
 }
 
@@ -54,7 +60,8 @@ function Use-Provider([string]$Name) {
   # 사용량 기록(~/.secretary/usage/subscription-<계정>.json, Get-UsageKey)을 어느 공급자 것으로 볼지 상태줄·정지 훅에 알려 준다.
   $env:SECRETARY_PROVIDER = $Name
   switch ($p.type) {
-    # 두 번째부터의 구독 계정(b, c, …)은 키 폴더의 <공급자이름>.env에 CLAUDE_CONFIG_DIR=<그 계정으로 /login한 설정 폴더>를 둔다. 없으면 이 PC 기본 로그인.
+    # 두 번째부터의 구독 계정은 키 폴더의 <공급자이름>.env에 CLAUDE_CONFIG_DIR=<그 계정으로 /login한 설정 폴더>를 둔다
+    # (node src/cli.ts subscription add가 만든다). 없으면 이 PC 기본 로그인.
     'claude-subscription' { if (Test-Path (Join-Path (Get-KeysDir) "$Name.env")) { Set-KeyEnv $Name } }
     'claude-bedrock' {
       $env:CLAUDE_CODE_USE_BEDROCK = '1'
@@ -69,10 +76,13 @@ function Use-Provider([string]$Name) {
       $env:CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1'
       Set-KeyEnv $Name
     }
-    # 로그인은 copilot이 자기 저장소에 둔다. Claude Code가 아니라 run-job.ps1에서만 따로 실행한다.
-    'copilot-cli' { }
-    'antigravity-cli' { }
-    default { throw "'$Name'($($p.type))는 아직 연결되지 않았어요. 설치하고 시험한 뒤 scripts/lib/providers.ps1에 연결해야 해요." }
+    # 다른 회사 CLI(AI 종류 정의 cli-types.json의 runner other-cli): Claude Code가 아니라 run-job.ps1에서만 따로 실행한다(run-job-other-cli.ps1).
+    # 로그인은 그 CLI가 자기 저장소에 둔다. 종류에 설정 폴더 환경변수(configDirEnv, 예: Codex CODEX_HOME)가 있고 키 파일이 있으면 그 줄을 넣는다.
+    default {
+      $def = Get-CliType $p.type
+      if (-not $def -or $def.runner -ne 'other-cli') { throw "'$Name'($($p.type))는 아직 연결되지 않았어요. 설치하고 시험한 뒤 scripts/lib/cli-types.json(다른 회사 CLI)이나 scripts/lib/providers.ps1에 연결해야 해요." }
+      if ($def.configDirEnv -and (Test-Path (Join-Path (Get-KeysDir) "$Name.env"))) { Set-KeyEnv $Name }
+    }
   }
   # 역할 정의의 model: opus|sonnet|haiku가 이 공급자의 모델 이름으로 풀리게 한다.
   $models = $p.models
@@ -202,7 +212,7 @@ function Resolve-ProviderModel($Info, [string]$Model) {
 }
 
 # 이 PC의 Claude 계정 설정 폴더(전체 경로): 지금 프로세스의 CLAUDE_CONFIG_DIR(있으면), 기본 ~/.claude, 구독 공급자 키 파일의
-# CLAUDE_CONFIG_DIR(계정 b: ~/.claude-b, 파일마다 첫 줄만) 순서로, 같은 글자의 경로는 한 번만. TS 쪽 짝(같은 결과):
+# CLAUDE_CONFIG_DIR(예: subscription-<x>는 ~/.claude-<x>, 파일마다 첫 줄만) 순서로, 같은 글자의 경로는 한 번만. TS 쪽 짝(같은 결과):
 # src/core/provider-accounts.ts accountConfigDirs(대화 기록 폴더 찾기). 예전에는 맨 앞에 ''(기본)만 넣어 지금 CLAUDE_CONFIG_DIR을 빠뜨렸다.
 # 기본 ~/.claude는 그 경로로 나오므로, 그 폴더로 claude를 부를 때는 CLAUDE_CONFIG_DIR을 지운다(worker-lib.ps1 Use-ConfigDir: 넣으면
 # 로그인 파일을 ~/.claude.json 대신 그 폴더 안에서 찾는다).
@@ -223,7 +233,7 @@ function Get-AccountConfigDirs {
 
 # 사용량 기록 이름(~/.secretary/usage/<이름>.json, <이름>.refresh, usage-guard-override-<이름>.json): Claude 구독 공급자는 "subscription-<로그인 계정>"
 # (로그인 폴더 .claude.json의 oauthAccount.emailAddress에서 @ 앞, 예: subscription-kim2), 계정을 못 읽거나 계정이 없는 공급자는 공급자 이름.
-# 공급자 이름(subscription, subscription-b 등)은 넣지 않는다: 계정이 같으면 같은 파일이다.
+# 공급자 이름(subscription, subscription-<x> 등)은 넣지 않는다: 계정이 같으면 같은 파일이다.
 # 한 PC의 두 비서가 다른 계정으로 로그인해도 서로의 사용량·정지 해제를 읽거나 덮어쓰지 않게 한다.
 # TS 쪽 짝(같은 규칙): src/usage/usage-files.ts usageKey, src/core/provider-accounts.ts providerLoginFile·loginAccount.
 

@@ -63,6 +63,18 @@ test('MCP server: remember → recall → supersede → stats over stdio', async
     assert.match(text(noQuote), /quote/);
     const pending = text(await client.callTool({ name: 'remember', arguments: { kind: 'decision', content: '회의는 화요일로 정했다.', quote: '화요일로 하자' } }));
     assert.match(pending, /#3 저장/);
+    // 없으면 놓치는 실수(2026-11-24 사용자 결정): 비서가 건마다 정한 다시 볼 날이 안 남거나 기한 있는 할 일에도 받거나, 값을 빼면 프로그램이 붙인 날을
+    // 말하지 않거나, 할 일을 닫을 때 갈래가 안 남고 빠져도 말이 없다.
+    const later = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const todo = text(await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '로고를 받으면 소개 페이지에 넣는다.', owner: 'secretary', condition: { kind: 'text', value: '로고 받음' }, review: later } }));
+    assert.match(todo, /#4 저장/);
+    assert.doesNotMatch(todo, /프로그램이 붙인/);
+    assert.equal((await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '보고서를 낸다.', owner: 'secretary', due: '2099-01-01', review: later } })).isError, true);
+    assert.equal((await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '보고서를 낸다.', owner: 'secretary', review: '2000-01-01' } })).isError, true);
+    assert.match(text(await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '사진 폴더를 정리한다.', owner: 'secretary' } })), /#5 저장 · 다시 볼 날 \d{4}-\d{2}-\d{2}\(프로그램이 붙인 14일 뒤/);
+    assert.match(text(await client.callTool({ name: 'forget', arguments: { id: 4, reason: '로고 넣음', close_as: 'done' } })), /#4 무효 처리됨 \(할 일 완료\)/);
+    assert.match(text(await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '사진 폴더를 날짜별로 정리한다.', owner: 'secretary', supersedes: [5] } })), /닫은 할 일 #5의 갈래가 빠짐/);
+    assert.doesNotMatch(text(await client.callTool({ name: 'remember', arguments: { kind: 'action', content: '사진 폴더를 연도별로 정리한다.', owner: 'secretary', supersedes: [6], close_as: 'merged' } })), /갈래가 빠짐/);
 
     // Simple job → shared quick folder, created on first use.
     const quick = text(
@@ -221,9 +233,22 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
   const wrong = s.remember({ kind: 'fact', content: '틀린 사실: 고양이 이름은 나비다' }).id;
   // Saved by the secretary from row 1 during the chat, with tags the migration split by spaces.
   const fromChat = s.remember({ kind: 'action', content: '대화 중 저장: 화분을 산다', tags: ['화분', '할', '일'], sourceLogId: 1 }).id;
+  // A to-do only words can tell, and one the run ends (its close kept as done).
+  const textTodo = s.remember({ kind: 'action', content: '로고 파일을 받으면 소개 페이지에 넣는다' }).id;
+  s.setAction(textTodo, { owner: 'secretary', condition: { kind: 'text', value: '로고 파일 받음' }, by: 't' });
+  const bulbs = s.remember({ kind: 'action', content: '칸나구근 심기' }).id;
+  s.setAction(bulbs, { owner: 'user', due: '2099-01-01', by: 't' });
   try {
     // 없으면 놓치는 실수: 정리 담당이 끝 번호를 잘못 적어, 넘겨받지 않은(읽지 않은) 대화까지 정리 끝으로 표시되고 거기서 나올 기억이 영영 빠진다.
     await refused('mark_consolidated', { through_log_id: 0 });
+    // The look back at answers without a memory covers the run's own rows: none handed out yet, nothing to look at.
+    await refused('get_missed_answers', {});
+    await refused('set_missed_answer_reason', { log_id: 1, reason: 'question_back' });
+    // 없으면 놓치는 실수: 긴 비서 답의 뒷부분을 못 읽어 답 대화 판정이 틀린다(search_log가 연 대화도 1,500자로 자름). 앞뒤 대화까지 전문이면 출력이 불어난다.
+    assert.ok(text(await client.callTool({ name: 'search_log', arguments: { log_id: 3, full: true } })).includes(long), 'the row asked for comes whole');
+    const next4 = text(await client.callTool({ name: 'search_log', arguments: { log_id: 4, full: true } }));
+    assert.ok(next4.includes('다음 말') && !next4.includes('끝'), 'a neighbour is still cut');
+    assert.ok(!text(await client.callTool({ name: 'search_log', arguments: { log_id: 3 } })).includes('끝'), 'cut without full');
     let r = await next();
     assert.ok(r.includes('가'.repeat(1500)), 'a 1,500-char reply comes whole');
     // 없으면 놓치는 실수: 정리 담당이 대화 중 이미 저장한 내용을 다시 후보로 냈다가 버린다(정리 한 번마다 되풀이).
@@ -265,6 +290,14 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
       const c3 = await propose('판정하지 않고 둔 후보');
       await refused('mark_consolidated', { through_log_id: 4 });
       await call('judge_memory', { candidate: c3.key, about: '후보', duration: 'lasting', verdicts: [], withdraw_reason: '시험' });
+      // 없으면 놓치는 실수(2026-11-24 사용자 결정): 정리가 끝낸 할 일의 갈래가 남지 않는다. 글 조건 할 일을 기억·대화와 견준 판단이 보고에 안 붙거나,
+      // 판단 안 한 것이 말없이 빠진다.
+      const c5 = await propose('칸나구근 심기 끝남');
+      assert.ok(c5.near.includes(bulbs), 'the to-do is listed as close');
+      await call('judge_memory', { candidate: c5.key, about: '칸나구근', duration: 'lasting', verdicts: c5.near.map((id) => ({ id, observation_about: '기억', verdict: id === bulbs ? 'ends' : 'unrelated' })) });
+      assert.match(text(await client.callTool({ name: 'get_text_todos', arguments: {} })), new RegExp(`열린 글 조건 할 일 1개:\\n- #${textTodo} \\[비서 · 조건 로고 파일 받음 \\(기다림\\)`));
+      await refused('judge_text_todo', { id: fromChat, verdict: 'met', reason: 'x' });
+      await call('judge_text_todo', { id: textTodo, verdict: 'met', reason: '로고를 넣었다는 대화 #4' });
       // The upkeep after the batches: close pairs (none without vectors) and the tag boundaries, words kept.
       assert.match(text(await client.callTool({ name: 'get_memory_pairs', arguments: {} })), /짝 없음/);
       assert.match(text(await client.callTool({ name: 'get_tag_checks', arguments: {} })), /태그 경계를 확인할/);
@@ -273,6 +306,7 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
       await call('set_main_agenda', { name: '이사 준비', state: '진행 중' });
       await call('update_profile', { content: '# 프로필', reason: '시험' });
       await mark('4');
+      assert.match(text(await client.callTool({ name: 'get_missed_answers', arguments: {} })), /기억 없는 답 대화 없음 \(대화 #1~#4\)/);
       return '정리 보고';
     })).report!;
     assert.equal(report.ok, true);
@@ -280,7 +314,10 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
     assert.ok(s.getMemory(old)!.superseded_by, 'the changed memory is replaced');
     assert.equal(s.getMemory(wrong)!.valid_to, null, 'forget was refused');
     // A candidate dropped without a verdict is counted with its reason (C10).
-    assert.match(report.text, /\[프로그램이 센 이번 정리 결과\] 새 기억 3개 · 대체 1개 · 무효 0개 · 판정 없이 버린 후보 1개 · 주제 요약 1개 · 주요 현안 고친 줄 1개 · 프로필 갱신함\(v\d+\)\n새 기억 번호: #\d+, #\d+, #\d+\n버린 후보: C4: 시험\n가까운 기억 짝 다시 판정 0개\(대체한 짝 0개\) · 태그 경계 고친 기억 1개$/);
+    assert.match(report.text, /\[프로그램이 센 이번 정리 결과\] 새 기억 4개 · 대체 2개 · 무효 0개 · 판정 없이 버린 후보 1개 · 주제 요약 1개 · 주요 현안 고친 줄 1개 · 프로필 갱신함\(v\d+\)\n새 기억 번호: #\d+, #\d+, #\d+, #\d+\n버린 후보: C4: 시험\n가까운 기억 짝 다시 판정 0개\(대체한 짝 0개\) · 태그 경계 고친 기억 1개\n\n/);
+    assert.match(report.text, new RegExp(`글 조건 할 일 훑기\\(정리 담당 판단, 닫지 않음\\): 채워졌을 듯 1 · 그대로 0 · 쓸모없을 듯 0\\n- #${textTodo} 채워졌을 듯: 로고 파일을 받으면[^\\n]* — 로고를 넣었다는 대화 #4$`));
+    assert.equal(s.getCloseKind(bulbs), 'done', 'a to-do the run ended is closed as done');
+    assert.equal(s.getMemory(textTodo)?.valid_to, null, 'the run only judges a to-do with a condition in words');
     assert.deepEqual(s.tagsOf(fromChat), ['화분', '할 일']);
     const saved = s.liveActions().find((a) => a.content === 'B 답을 받으면 색을 바꾼다');
     assert.equal(saved?.action?.cond_value, '2:B', 'kept as the row that asked and its label there');

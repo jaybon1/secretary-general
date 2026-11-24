@@ -5,17 +5,18 @@
 import { z } from 'zod';
 import { BUDGET } from '../core/config.ts';
 import { duplicateMessage, rememberChecked } from '../memory/duplicate-check.ts';
-import { ACTION_FIELDS, actionValues, clip, fail, formatLog, logHead, ok, type ToolContext } from './tool-common.ts';
+import { ACTION_FIELDS, actionValues, clip, CLOSE_FIELD, closeKindMissing, fail, formatLog, logHead, ok, REVIEW_FIELD, reviewProblem, type ToolContext } from './tool-common.ts';
 import { formatMemory, recall } from '../memory/recall.ts';
 import { findQuote, quoteNote, QUOTE_DESCRIBE, QUOTE_MISSING, quoteFormProblem, saveQuote } from '../memory/source-quote.ts';
 import { missLogFile, SEARCH_TIMEOUT_MS, semanticClient, START_WAIT_MS } from '../semantic-search/client.ts';
-import { MEMORY_KINDS, SUMMARY_MIN_MEMORIES, SUMMARY_SPLIT_TOPICS, TOPIC_SPLIT, type Store } from '../store/store.ts';
+import { ANSWER_REASON_KINDS, CLOSE_WORDS, MEMORY_KINDS, REVIEW_DAYS, reviewTarget, SUMMARY_MIN_MEMORIES, SUMMARY_SPLIT_TOPICS, TOPIC_SPLIT, type Store } from '../store/store.ts';
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { rememberedText } from '../log/turn-memories.ts';
 import { PAIR_VERDICTS, PairBook, PAIRS_PER_RUN, TAG_CHECKS_PER_RUN } from '../memory/memory-pairs.ts';
 import { resolveQuestionCondition } from '../store/open-questions.ts';
 import { sameTagWords } from '../store/tag-names.ts';
+import { labelAnswers, missedAnswers, reasonProblem, REASON_WORDS } from '../memory/missed-answers.ts';
 
 /** Topic summaries list_topics asks one consolidation run to write new at most (a topic without one; rewrites are not counted). */
 export const NEW_SUMMARIES_PER_RUN = 5;
@@ -58,7 +59,7 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
         '사용자에 대한 오래 남길 정보를 기억에 저장한다. 한 기억에는 하나의 사실만, 나중에 혼자 읽어도 이해되는 완결된 문장으로 쓴다. ' +
         '기존 기억이 바뀐 경우(이사, 취향 변화, 결정 번복)엔 supersedes에 옛 기억 id를 넣는다 — 옛 기억은 삭제되지 않고 무효 처리된다. ' +
         'decision에는 사용자가 고르거나 말한 것만 넣고, 비서의 추천·제안은 "비서가 ~를 권함"으로 적어 note로 둔다(추천을 결정으로 적으면 나중에 사용자가 정한 것으로 읽힌다). ' +
-        'action(할 일)에는 owner(누가 할 일인지)를 넣고, 기한이 있으면 due, 무엇이 된 뒤에 할 일이면 condition을 넣는다(할 일 요약과 조건 알림이 이 값을 읽는다). 끝난 할 일은 forget이나 새 기억의 supersedes로 닫는다.',
+        'action(할 일)에는 owner(누가 할 일인지)를 넣고, 기한이 있으면 due, 무엇이 된 뒤에 할 일이면 condition을 넣는다(할 일 요약과 조건 알림이 이 값을 읽는다). 비서 할 일 가운데 조건이 text이거나 기한·조건이 없는 것은 review(다시 볼 날)를 건마다 정한다. 끝난 할 일은 forget이나 새 기억의 supersedes로 닫고 close_as에 갈래를 넣는다.',
       inputSchema: {
         kind: z.enum(MEMORY_KINDS).describe('fact 사실 · preference 선호 · decision 결정 · event 일어난 일 · action 할 일(약속·해야 할 일) · person 인물 · note 기타 · summary 주제 요약(/consolidate 전용)'),
         content: z.string().min(1).describe('기억할 내용 (한두 문장)'),
@@ -70,14 +71,24 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
         allow_similar: z.boolean().optional().describe('최근 기억과 뜻이 비슷해 저장이 멈춘 뒤 정말 다른 사실일 때만 true로 다시 저장한다'),
         quote: z.string().optional().describe(QUOTE_DESCRIBE),
         ...ACTION_FIELDS,
+        ...REVIEW_FIELD,
+        ...CLOSE_FIELD,
       },
     },
-    async ({ kind, content, importance, tags, supersedes, valid_from, source_log_id, allow_similar, quote, owner, due, condition }) => {
+    async ({ kind, content, importance, tags, supersedes, valid_from, source_log_id, allow_similar, quote, owner, due, condition, review, close_as }) => {
       if (candidates && kind !== 'summary') return fail(STAFF_REMEMBER);
       // An action carries who is to do it, and when or after what (store/memory-actions.ts): the to-do summary reads them.
       const action = kind === 'action' ? actionValues({ owner, due, condition }) : null;
       if (action && 'error' in action) return fail(action.error);
-      if (kind !== 'action' && (owner || due || condition)) return fail('owner·due·condition은 kind=action(할 일)에만 넣는다.');
+      if (kind !== 'action' && (owner || due || condition || review)) return fail('owner·due·condition·review는 kind=action(할 일)에만 넣는다.');
+      // The review date only for a to-do nothing else brings back (store/memory-actions.ts reviewTarget), after today.
+      if (action && review !== undefined) {
+        const problem = reviewProblem(review, formatLocal(Date.now(), true));
+        if (problem) return fail(problem);
+        if (!reviewTarget({ owner: action.owner, due_at: action.due, cond_kind: action.condition?.kind ?? null })) {
+          return fail('review(다시 볼 날)는 owner=secretary, due 없음, condition이 text이거나 없는 할 일에만 넣는다(나머지는 기한·조건이 알림을 띄운다).');
+        }
+      }
       // A decision carries the user's own words (memory/source-quote.ts). With its row given they are looked up now and
       // refused when missing; saved during a chat, the Stop hook checks them once the turn is logged and linked.
       let found: ReturnType<typeof findQuote> | 'pending' = 'pending';
@@ -89,7 +100,7 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
           if (!found) return fail(QUOTE_MISSING(quote!, `대화 #${source_log_id}와 그 앞`));
         }
       }
-      const input = { kind, content, importance, tags, supersedes, validFrom: valid_from, sourceLogId: source_log_id };
+      const input = { kind, content, importance, tags, supersedes, validFrom: valid_from, sourceLogId: source_log_id, ...(close_as ? { closeAs: { kind: close_as, by: 'secretary' } } : {}) };
       // Summaries replace the topic's old summary and are left out of the check; allow_similar skips it.
       const check = kind !== 'summary' && !allow_similar;
       let missed = '';
@@ -100,10 +111,12 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
       tally?.({ [kind === 'summary' ? 'summaries' : 'memories']: [r.id], superseded: r.superseded });
       if (kind === 'decision') saveQuote(store, r.id, quote!, found);
       // A question's label is kept as the row that asked it (labels are given again in a new session).
-      if (action && !('error' in action)) store.setAction(r.id, { ...action, condition: action.condition && resolveQuestionCondition(store, action.condition), by: 'secretary', logId: source_log_id ?? null });
+      const set = action && !('error' in action) ? store.setAction(r.id, { ...action, review, condition: action.condition && resolveQuestionCondition(store, action.condition), by: 'secretary', logId: source_log_id ?? null }) : null;
       const note = res.skipped ? ` (의미 검색 서버가 응답하지 않아 중복 확인은 못 함: ${missed || '이유 모름'}, 기록 ${missLogFile()})` : '';
+      // A review date the program gave (none was passed) is said, so the secretary sees it and can set one that fits.
+      const reviewNote = set?.review_at && review === undefined ? ` · 다시 볼 날 ${set.review_at}(프로그램이 붙인 ${REVIEW_DAYS}일 뒤, 바꾸려면 action-set --review)` : '';
       // The Stop hook finds this turn's memories by these words in the transcript (log/turn-memories.ts).
-      return ok(`${rememberedText(r.id)}${r.superseded.length ? ` · 무효 처리: ${r.superseded.map((i) => `#${i}`).join(', ')}` : ''}${note}`);
+      return ok(`${rememberedText(r.id)}${r.superseded.length ? ` · 무효 처리: ${r.superseded.map((i) => `#${i}`).join(', ')}` : ''}${reviewNote}${closeKindMissing(store, r.superseded, close_as)}${note}`);
     },
   );
 
@@ -152,18 +165,20 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
   server.registerTool(
     'forget',
     {
-      description: '더 이상 사실이 아닌 기억을 무효 처리한다 (삭제가 아니라 이력으로 남음). 새 사실로 바뀐 경우엔 remember의 supersedes를 쓴다.',
+      description: '더 이상 사실이 아닌 기억을 무효 처리한다 (삭제가 아니라 이력으로 남음). 새 사실로 바뀐 경우엔 remember의 supersedes를 쓴다. 할 일(action) 기억을 닫을 때는 close_as에 갈래를 넣는다.',
       inputSchema: {
         id: z.number().int(),
         reason: z.string().min(1).describe('무효 처리 이유'),
+        ...CLOSE_FIELD,
       },
     },
-    async ({ id, reason }) => {
+    async ({ id, reason, close_as }) => {
       // The consolidation ends an old memory with a judged candidate (judge_memory "ends"), so the reason is a memory.
       if (candidates) return fail('정리 담당 서버에서는 forget을 쓰지 않는다. 옛 기억이 끝났으면 그 일을 후보로 내고(propose_memory) judge_memory에서 ends로 판정한다.');
-      if (!store.forget(id, reason)) return fail(`#${id}: 없거나 이미 무효 처리된 기억`);
+      if (!store.forget(id, reason, close_as && { kind: close_as, by: 'secretary' })) return fail(`#${id}: 없거나 이미 무효 처리된 기억`);
       tally?.({ forgotten: [id] });
-      return ok(`#${id} 무효 처리됨`);
+      const closed = close_as && store.getMemory(id)?.kind === 'action' ? ` (할 일 ${CLOSE_WORDS[close_as]})` : '';
+      return ok(`#${id} 무효 처리됨${closed}${closeKindMissing(store, [id], close_as)}`);
     },
   );
 
@@ -262,6 +277,8 @@ function registerConsolidationUpkeep({ server, store, tally }: ToolContext): voi
       const r = pairs.judge(store, key, { verdict, olderAbout: older_about, newerAbout: newer_about, rest });
       if (!r.ok) return fail(r.text);
       tally?.({ pairs: [`${key} ${verdict}`], superseded: r.superseded ?? [], memories: r.rests ?? [], rests: r.rests ?? [] });
+      // A to-do replaced by its close pair is merged into it (action_closes; other kinds are left as they are).
+      for (const id of r.superseded ?? []) store.setCloseKind(id, 'merged', 'consolidation');
       return ok(r.text);
     },
   );
@@ -316,7 +333,7 @@ function registerConsolidationUpkeep({ server, store, tally }: ToolContext): voi
   );
 }
 
-/** search_log, get_unconsolidated_log, mark_consolidated. */
+/** search_log, get_unconsolidated_log, get_missed_answers, set_missed_answer_reason, mark_consolidated. */
 export function registerLogTools({ server, store, candidates }: ToolContext): void {
   /**
    * The last through_log_id this server handed out with get_unconsolidated_log (null: none yet). mark_consolidated takes
@@ -325,6 +342,11 @@ export function registerLogTools({ server, store, candidates }: ToolContext): vo
    * batch it may close is the one this very server handed it (a restarted server hands the batch out again).
    */
   let handedThrough: number | null = null;
+  /**
+   * Where this run started (the watermark when this server first handed out talk): get_missed_answers looks at the rows
+   * the run has marked since. Kept like handedThrough: the consolidation runs its own server for one run.
+   */
+  let runFrom: number | null = null;
   server.registerTool(
     'search_log',
     {
@@ -335,16 +357,19 @@ export function registerLogTools({ server, store, candidates }: ToolContext): vo
         query: z.string().min(1).optional(),
         memory_id: z.number().int().optional().describe('이 기억이 나온 대화 앞뒤를 조회 (query 대신)'),
         log_id: z.number().int().optional().describe('이 대화 번호(상황판의 #1234) 앞뒤를 조회 (query 대신)'),
+        full: z.boolean().optional().describe('log_id와 함께: 그 대화 하나는 자르지 않고 전문을 보여 줌(앞뒤 대화는 그대로 잘림). 긴 답의 뒷부분까지 읽어야 할 때'),
         limit: z.number().int().min(1).max(30).optional(),
         session_id: z.string().optional().describe('이 세션(8자리 앞부분도 됨)만. query 없이 주면 그 세션의 마지막 대화를 보여 줌'),
       },
     },
-    async ({ query, memory_id, log_id, limit, session_id }) => {
+    async ({ query, memory_id, log_id, limit, session_id, full }) => {
       if (log_id !== undefined) {
         const n = limit ?? 4;
         const around = store.logAround(log_id, Math.floor(n / 2), Math.ceil(n / 2));
         if (around.length === 0) return fail(`대화 #${log_id}이 없어요.`);
-        return ok(formatLog(around, 1500));
+        // Whole only for the row asked for: a long reply's end was cut, and a verdict read from its first part went wrong.
+        if (!full) return ok(formatLog(around, 1500));
+        return ok(around.map((r) => `${logHead(r)}\n${r.id === log_id ? r.content : clip(r.content, 1500)}`).join('\n\n'));
       }
       if (memory_id !== undefined) {
         const m = store.getMemory(memory_id);
@@ -378,6 +403,7 @@ export function registerLogTools({ server, store, candidates }: ToolContext): vo
     },
     async ({ budget_tokens }) => {
       const budget = budget_tokens ?? 6000;
+      runFrom ??= store.consolidatedThrough();
       const rows = store.unconsolidatedLog(500);
       if (rows.length === 0) return ok('정리할 대화가 없습니다.');
       const out: string[] = [];
@@ -419,6 +445,58 @@ export function registerLogTools({ server, store, candidates }: ToolContext): vo
       return ok(`${out.join('\n\n')}\n\nthrough_log_id=${through} · 남은 미정리 ${remaining}건${partNote}`);
     },
   );
+
+  // Only in the consolidation's own server: the secretary's own server has no run to look back over.
+  if (candidates)
+    server.registerTool(
+      'get_missed_answers',
+      {
+        description:
+          '기억 정리 담당 전용: 이번 정리가 정리 완료로 기록한 대화 가운데, 사용자가 비서의 알파벳 질문에 답한 말(번호 답 "zz1"이나 "zz - …"처럼 알파벳으로 시작한 말)인데 그 줄을 근거로 단 기억이 하나도 없는 줄을 프로그램이 찾아 돌려준다. ' +
+          '줄마다 사용자 말과 그 알파벳의 질문이 붙는다. 배치를 모두 정리한 뒤(남은 미정리 0건) 부른다.',
+        inputSchema: {},
+      },
+      async () => {
+        if (runFrom === null) return fail('이 서버가 아직 대화를 넘겨주지 않았다. get_unconsolidated_log로 배치를 모두 정리한 뒤 부른다.');
+        const through = store.consolidatedThrough();
+        const items = missedAnswers(store, runFrom, through);
+        if (!items.length) return ok(`기억 없는 답 대화 없음 (대화 #${runFrom + 1}~#${through})`);
+        const blocks = items.map((a) => {
+          const qs = a.labels.map((l) => `  - ${l}: ${a.questions[l] ? clip(a.questions[l], 300) : '(질문 글을 이 세션에서 못 찾음, search_log(log_id)로 앞 대화를 본다)'}`);
+          return [`[log #${a.logId} ${formatLocal(a.createdAt)} user] (답한 질문: ${a.labels.join(', ')}, 앞 비서 답 #${a.answerLogId})`, clip(a.text, 1500), '  질문:', ...qs].join('\n');
+        });
+        return ok(
+          `기억 없는 답 대화 ${items.length}개 (대화 #${runFrom + 1}~#${through}):\n\n${blocks.join('\n\n')}\n\n` +
+            '줄마다 결정을 기억으로 저장하거나, 저장하지 않으면 set_missed_answer_reason으로 이유를 남긴다. 앞 비서 답이 길면 search_log(log_id=앞 비서 답 번호, full=true)로 전문을 읽는다.',
+        );
+      },
+    );
+
+  if (candidates)
+    server.registerTool(
+      'set_missed_answer_reason',
+      {
+        description:
+          '기억 정리 담당 전용: get_missed_answers로 받은 답 대화를 기억으로 저장하지 않을 때 그 이유 하나를 대화 번호별로 남긴다. 이유가 남은 답은 정리 보고의 "비서가 확인할 답 대화"에서 빠진다. ' +
+          'question_back: 되묻기·설명 요청 · one_off: 그 일 한 번뿐인 승인·진행 · already_saved: 이미 살아 있는 기억에 있음(그 기억 번호를 memory_id에 필수) · changed_later: 뒤 대화의 결정으로 바뀜(바꾼 결정의 기억 번호를 memory_id에 필수). 기억 번호는 프로그램이 살아 있는 기억인지 확인한다.',
+        inputSchema: {
+          log_id: z.number().int().describe('get_missed_answers의 [log #N]의 N'),
+          reason: z.enum(ANSWER_REASON_KINDS),
+          memory_id: z.number().int().optional().describe('already_saved·changed_later: 그 결정이 든 살아 있는 기억 번호'),
+        },
+      },
+      async ({ log_id, reason, memory_id }) => {
+        if (runFrom === null) return fail('이 서버가 아직 대화를 넘겨주지 않았다. get_unconsolidated_log로 배치를 모두 정리하고 get_missed_answers를 부른 뒤, 받은 줄에 쓴다.');
+        // Only an answer this run looks back at: a wrong number would take another answer off the report.
+        const a = labelAnswers(store, runFrom, store.consolidatedThrough()).find((x) => x.logId === log_id);
+        if (!a) return fail(`대화 #${log_id}은 이번 정리의 알파벳 답 대화가 아니다. get_missed_answers의 [log #N] 번호를 넣는다.`);
+        const named = reason === 'already_saved' || reason === 'changed_later' ? (memory_id ?? null) : null;
+        const problem = reasonProblem(store, a, reason, named);
+        if (problem) return fail(`이유를 남기지 않았다: ${problem}. 맞는 기억 번호로 다시 부르거나, 그 결정을 propose_memory로 저장한다.`);
+        store.setAnswerReason(log_id, reason, named);
+        return ok(`대화 #${log_id}: ${REASON_WORDS[reason]}${named ? ` (기억 #${named})` : ''}로 남김`);
+      },
+    );
 
   server.registerTool(
     'mark_consolidated',

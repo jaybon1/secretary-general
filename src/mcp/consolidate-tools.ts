@@ -8,6 +8,7 @@ import { ACTION_FIELDS, actionValues, fail, ok, type ToolContext } from './tool-
 import { CANDIDATE_KINDS, DURATIONS, VERDICTS } from '../memory/consolidate-verdicts.ts';
 import { QUOTE_DESCRIBE } from '../memory/source-quote.ts';
 import { resolveQuestionCondition } from '../store/open-questions.ts';
+import { TEXT_TODO_VERDICTS, textTodoLines, textTodos } from '../memory/consolidate-tally.ts';
 
 export function registerConsolidateTools({ server, store, candidates, tally }: ToolContext): void {
   if (!candidates) return;
@@ -86,8 +87,47 @@ export function registerConsolidateTools({ server, store, candidates, tally }: T
       if (r.applied) {
         const saved = [...(r.applied.saved ? [r.applied.saved] : []), ...r.applied.rests.map((x) => x.id)];
         tally?.({ memories: saved, superseded: r.applied.superseded, rests: r.applied.rests.map((x) => x.id) });
+        // How a replaced to-do ended (action_closes): ended is done; changed or already said by another memory is merged.
+        const verdictOf = new Map(verdicts.map((v) => [v.id, v.verdict]));
+        for (const id of r.applied.superseded) store.setCloseKind(id, verdictOf.get(id) === 'ends' ? 'done' : 'merged', 'consolidation');
       }
       return ok(r.text);
+    },
+  );
+
+  // The to-dos whose condition only words can tell (the user's call, 2026-11-24): the run compares each with the memories
+  // and the talk and says whether it seems met, still waits, or seems of no use any more. Only judged and put in the
+  // report (memory/consolidate-tally.ts); the secretary closes them.
+  server.registerTool(
+    'get_text_todos',
+    {
+      description:
+        '기억 정리 담당 전용: 열린 할 일 가운데 조건이 글(text)이라 프로그램이 확인하지 못하는 것의 목록을 준다. ' +
+        '하나마다 recall(기억)과 search_log(대화)로 조건이 채워졌는지 견주어 judge_text_todo로 판단을 남긴다. 닫지는 않는다(비서가 정리 보고를 보고 닫는다).',
+      inputSchema: {},
+    },
+    async () => {
+      const list = textTodos(store);
+      return ok(list.length ? [`열린 글 조건 할 일 ${list.length}개:`, ...textTodoLines(list)].join('\n') : '열린 글 조건 할 일 없음');
+    },
+  );
+
+  server.registerTool(
+    'judge_text_todo',
+    {
+      description:
+        '기억 정리 담당 전용: get_text_todos의 할 일 하나에 판단을 남긴다. met 채워졌을 듯 · waiting 그대로 · useless 쓸모없을 듯(일이 사라졌거나 다른 할 일·결정으로 바뀜). ' +
+        'reason에 그렇게 본 근거를 짧게 쓰고 근거 기억 번호(#…)나 대화 번호([log #N]의 N)를 넣는다. 프로그램이 정리 보고 끝에 붙인다. 같은 할 일을 다시 판단하면 마지막 것이 남는다.',
+      inputSchema: {
+        id: z.number().int().describe('할 일 기억 번호'),
+        verdict: z.enum(TEXT_TODO_VERDICTS),
+        reason: z.string().min(1).describe('그렇게 본 근거(짧게, 근거 기억·대화 번호 포함)'),
+      },
+    },
+    async ({ id, verdict, reason }) => {
+      if (!textTodos(store).some((a) => a.id === id)) return fail(`#${id}은 열린 글 조건 할 일이 아님(get_text_todos의 번호로 판단한다)`);
+      tally?.({ textTodos: [{ id, verdict, reason: reason.trim().slice(0, 200) }] });
+      return ok(`#${id} 판단 남김: ${verdict}`);
     },
   );
 }

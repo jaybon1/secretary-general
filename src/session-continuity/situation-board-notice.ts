@@ -147,7 +147,7 @@ export function continuityContext(store: Store, currentSessionId?: string, compa
     for (const u of store.sessionTail(prev.session_id, LAST_USER_LINES, 'user')) lines.push(`- "${clipLine(u.content, LAST_USER_CHARS)}"`);
     // The secretary's closing words usually say what it asked the user to do next.
     const [reply] = store.sessionTail(prev.session_id, 1, 'assistant');
-    if (reply) lines.push(`비서의 마지막 답 끝: "…${clipTail(reply.content, LAST_REPLY_TAIL_CHARS)}"`);
+    if (reply) lines.push(`비서의 마지막 답변 끝부분: "…${clipTail(reply.content, LAST_REPLY_TAIL_CHARS)}"`);
     const ids = store.sessionMemoryIds(prev.session_id).slice(-LAST_MEMORY_IDS);
     if (ids.length) lines.push(`그 세션에서 저장한 기억: ${ids.map((i) => `#${i}`).join(' ')}`);
     lines.push(

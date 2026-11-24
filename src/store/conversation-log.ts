@@ -23,6 +23,9 @@ export interface LogEntry {
  */
 export const QUEUED_PREFIX = '[끼어든 말] ';
 
+/** Front of the user row a compaction leaves (the summary of the earlier talk): not something the person said. */
+export const COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation';
+
 const CONSOLIDATED_KEY = 'consolidated_through_log_id';
 
 /** Idempotent: entries already archived (same message_uuid) are skipped, and so are entries the user deleted (purged_log_ids). */
@@ -129,6 +132,9 @@ export function dropLogEntries(db: DatabaseSync, logIds: number[], forgetIds: nu
     const unlinkActions = actions
       ? db.prepare('UPDATE memory_actions SET marked_log_id = CASE WHEN marked_log_id = ?1 THEN NULL ELSE marked_log_id END, done_log_id = CASE WHEN done_log_id = ?1 THEN NULL ELSE done_log_id END WHERE marked_log_id = ?1 OR done_log_id = ?1')
       : null;
+    // The reason left for an answer without a memory (migration 23) goes with its row.
+    const reasons = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'missed_answer_reasons'").get();
+    const dropReason = reasons ? db.prepare('DELETE FROM missed_answer_reasons WHERE log_id = ?') : null;
     const unindex = db.prepare('DELETE FROM raw_log_fts WHERE rowid = ?');
     const remove = db.prepare('DELETE FROM raw_log WHERE id = ?');
     for (const id of logIds) {
@@ -137,6 +143,7 @@ export function dropLogEntries(db: DatabaseSync, logIds: number[], forgetIds: nu
       unlinkMainAgenda.run(id);
       dropQuote?.run(id);
       unlinkActions?.run(id);
+      dropReason?.run(id);
       unindex.run(id);
       remove.run(id);
     }
@@ -187,6 +194,16 @@ export function lastLogAt(db: DatabaseSync): string | undefined {
 /** Every log entry after `logId`, across sessions, oldest first. */
 export function logAfter(db: DatabaseSync, logId: number): LogEntry[] {
   return db.prepare('SELECT * FROM raw_log WHERE id > ? ORDER BY id').all(logId) as unknown as LogEntry[];
+}
+
+/** Log entries with id in (afterId, throughId], across sessions, oldest first. */
+export function logRange(db: DatabaseSync, afterId: number, throughId: number): LogEntry[] {
+  return db.prepare('SELECT * FROM raw_log WHERE id > ? AND id <= ? ORDER BY id').all(afterId, throughId) as unknown as LogEntry[];
+}
+
+/** The last log id written before `iso` (0 when none was). */
+export function lastLogIdBefore(db: DatabaseSync, iso: string): number {
+  return Number((db.prepare('SELECT coalesce(max(id), 0) AS n FROM raw_log WHERE created_at < ?').get(iso) as { n: number }).n);
 }
 
 // ---- consolidation watermark ----------------------------------------------

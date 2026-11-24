@@ -197,5 +197,5 @@ export function staleNote(store: Store): string {
   if (!last || last.ok) return '';
   if (!last.lastOkAt) return '일정을 아직 못 받음';
   const t = formatLocal(last.lastOkAt);
-  return `일정은 ${t.slice(5, 7)}/${t.slice(8, 10)} ${t.slice(11, 13)}시 기준(그 뒤 받기 실패)`;
+  return `일정은 ${t.slice(0, 10)} ${t.slice(11, 13)}시 기준(그 뒤 받기 실패)`;
 }

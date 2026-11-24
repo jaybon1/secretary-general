@@ -27,22 +27,23 @@ const clip = (s: string, n: number) => {
 };
 
 /** One live action as the rewrite reads it (its values as store/memory-actions.ts actionNote writes them). */
-function actionLine(a: LiveAction): string {
-  return `- #${a.id} [${a.action ? actionNote(a.action) : '값 없음'}] ${clip(a.content, 120)}`;
+function actionLine(a: LiveAction, withReview: boolean): string {
+  // The review date is the secretary's own reminder, nothing the board judges from the talk: left out of its prompt.
+  return `- #${a.id} [${a.action ? actionNote(withReview ? a.action : { ...a.action, review_at: null }) : '값 없음'}] ${clip(a.content, 120)}`;
 }
 
-/** The DB's live actions for the prompt ("(없음)" when there are none). */
-export function todoListLines(store: Store): string[] {
+/** The DB's live actions for the prompt ("(없음)" when there are none); `withReview` for the secretary's own list (action-list). */
+export function todoListLines(store: Store, withReview = false): string[] {
   const all = store.liveActions();
-  return all.length ? all.map(actionLine) : ['(없음)'];
+  return all.length ? all.map((a) => actionLine(a, withReview)) : ['(없음)'];
 }
 
 /** The rules the rewrite gets for the to-do part. */
 export const TODO_RULES = [
   `- 상황판 글 다음 줄에 "${TODO_MARK}"를 쓰고, 그 아래에 [DB 할 일 목록]과 [새 대화]를 견주어 아래 세 가지 줄만 쓴다. 해당이 없으면 "없음" 한 줄만 쓴다. 줄 끝 근거 번호는 [새 대화]의 번호만 쓴다.`,
-  '  - [새 대화]에서 끝났다고 보이는 목록의 할 일: "- 끝남 #기억번호 (#대화번호)"',
+  '  - [새 대화]에서 끝났다고 보이는 목록의 할 일: "- 끝남 #기억번호 | 인용: \"끝났다고 보여 주는 구절\" (#대화번호)". 인용에는 그 할 일이 끝났다고 보여 주는 [새 대화]의 그 번호 대화 구절을 글자 그대로 옮긴다(프로그램이 그 대화에 그대로 있는지 확인하고, 없거나 인용이 빠지면 뺀다). 그 할 일과 상관없는 대화를 근거로 쓰지 않는다.',
   '  - 조건이 "기다림"인 목록의 할 일 가운데 [새 대화]에서 그 조건이 채워졌다고 보이는 것: "- 조건 채워짐 #기억번호 (#대화번호)"',
-  '  - [새 대화]에서 새로 생긴 할 일 가운데 목록에 없는 것(사용자가 하기로 한 일, 비서가 하기로 한 일, 무엇이 끝난 뒤로 미룬 일): "- 새 할 일 | 주인: 사용자 | 기한: 2026-11-20 | 조건: 없음 | 주제: 텃밭 | 내용: 토마토 모종을 산다 | 인용: \"모종은 내가 사 올게\" (#대화번호)". 주인은 사용자 또는 비서, 기한은 YYYY-MM-DD(시각이 있으면 YYYY-MM-DD HH:MM) 또는 없음, 조건은 없음 · 날짜 YYYY-MM-DD · 업무 <번호> 끝남 · 커밋 <해시> main에 들어감 · 질문 B 답함 · 글 <기계가 확인 못 하는 조건> 가운데 하나, 내용은 맥락 없이 읽어도 되는 한 문장으로 무엇을 가리키는지 대상 이름을 넣어 쓴다(예: "AGENTS.md 섹션을 스킬로 옮길 목록 표를 확인한다"). 한 글자 낱말이나 줄임말을 이어 쓰지 않는다.',
+  '  - [새 대화]에서 새로 생긴 할 일 가운데 목록에 없는 것(사용자가 하기로 한 일, 비서가 하기로 한 일, 무엇이 끝난 뒤로 미룬 일): "- 새 할 일 | 주인: 사용자 | 기한: 2026-11-20 | 조건: 없음 | 주제: 텃밭 | 내용: 토마토 모종을 산다 | 인용: \"모종은 내가 사 올게\" (#대화번호)". 주인은 사용자 또는 비서, 기한은 YYYY-MM-DD(시각이 있으면 YYYY-MM-DD HH:MM) 또는 없음, 조건은 없음 · 날짜 YYYY-MM-DD · 업무 <번호> 끝남 · 커밋 <해시> main에 들어감 · 질문 B 답함(프로그램이 채워졌는지 확인하는 조건) 가운데 하나로 쓰고, 그 밖의 조건은 "글 사용자가 영상을 공개로 바꾼 뒤"처럼 글 뒤에 조건을 그대로 쓴다(프로그램이 확인하지 못해 [새 대화]를 보고 조건 채워짐 줄로 알린다), 내용은 맥락 없이 읽어도 되는 한 문장으로 무엇을 가리키는지 대상 이름을 넣어 쓴다(예: "AGENTS.md 섹션을 스킬로 옮길 목록 표를 확인한다"). 한 글자 낱말이나 줄임말을 이어 쓰지 않는다.',
   '  - 사용자 할 일은 사용자가 직접 하겠다고 말한 일만 쓴다. 비서가 제안하거나 물은 선택지, 사용자가 고르지 않은 안은 할 일이 아니다. 인용에는 그렇게 말한 [새 대화]의 사용자 말 구절을 글자 그대로 옮긴다(프로그램이 사용자 말에 그대로 있는지 확인한다). 비서 할 일에는 인용을 쓰지 않아도 된다.',
   '- 확실한 것만 쓴다. 할 일을 지우거나 고치는 일은 비서가 확인해서 한다. 상황판 섹션에는 할 일 목록을 쓰지 않는다.',
 ];
@@ -55,13 +56,18 @@ export function splitTodoPart(answer: string): { board: string; todo: string } {
 }
 
 export type TodoJudgement =
-  | { type: 'done'; id: number; logId: number }
+  | { type: 'done'; id: number; logId: number; quote?: string }
   | { type: 'met'; id: number; logId: number }
   | { type: 'new'; owner: ActionOwner; due: string | null; condition: ActionCondition | null; topic: string; content: string; logId: number; quote?: string };
 
-/** A condition as the to-do part words it; undefined when it is not one of the forms. */
+/**
+ * A condition as the to-do part words it; undefined only when it is empty. Words in none of the forms are taken as a
+ * condition code cannot check, as if written "글 <words>" (the user's call, 2026-11-22: "조건: 사용자 답 후" and the like
+ * left a real to-do out, or sent it to the secretary's notice). The to-do still goes through the checks after it.
+ */
 export function parseConditionWords(text: string): ActionCondition | null | undefined {
   const t = text.trim();
+  if (!t) return undefined;
   if (/^없음$/.test(t)) return null;
   let m: RegExpExecArray | null;
   if ((m = /^날짜\s+(\d{4}-\d{2}-\d{2})$/.exec(t))) return { kind: 'date', value: m[1] };
@@ -69,7 +75,7 @@ export function parseConditionWords(text: string): ActionCondition | null | unde
   if ((m = /^커밋\s+([0-9a-f]{7,40})\b/i.exec(t))) return { kind: 'commit_in_main', value: m[1] };
   if ((m = /^질문\s+([A-Z]{1,2})\s*답함$/.exec(t))) return { kind: 'question_answered', value: m[1] };
   if ((m = /^글\s+(.+)$/.exec(t))) return { kind: 'text', value: m[1].trim() };
-  return undefined;
+  return { kind: 'text', value: t };
 }
 
 /**
@@ -95,28 +101,67 @@ export function withoutTodoSummary(text: string): string {
 /** A quote as written, without the quote marks around it. */
 const unquote = (s: string | undefined) => (s ?? '').trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
 
-/** The lines of a to-do part in the form; the others come back in `skipped`. */
-export function parseTodoPart(todo: string): { judgements: TodoJudgement[]; skipped: string[] } {
+/**
+ * The row refs closing a line: "(#1234)", or several, "(#1234, #…)", "(#1234·#…)", "(#1234 #…)": the first is the
+ * one the line rests on (the user's call, 2026-11-22: lines citing two rows were left out as not in the form). The checks
+ * after it (a row the run read, the user's quote, the made-up words, the meaning check) are the same for it.
+ */
+const REFS = String.raw`\(#(\d+)(?:\s*[,，·、/;]\s*#?\d+|\s+#\d+)*\)`;
+const DONE_LINE = new RegExp(String.raw`^[-*]\s*(끝남|조건 채워짐)\s*#(\d+)(?:\s*\|\s*인용:\s*(.+?))?\s*${REFS}\s*$`);
+const NEW_LINE = new RegExp(
+  String.raw`^[-*]\s*새 할 일\s*\|\s*주인:\s*(사용자|비서)\s*\|\s*기한:\s*([^|]+?)\s*\|\s*조건:\s*([^|]+?)\s*\|\s*주제:\s*([^|]+?)\s*\|\s*내용:\s*(.+?)(?:\s*\|\s*인용:\s*(.+?))?\s*${REFS}\s*$`,
+);
+/** A "new to-do" line, in the form or not. */
+const NEW_HEAD = /^(?:[-*]\s*)?새 할 일/;
+/** A line the model took back itself ("… — 아님, 취소", "해당 없음"): nothing to tell. */
+const TAKEN_BACK = /(아님|취소|해당\s*없음|없음으로\s*처리)[^가-힣]*$/;
+
+/** A line left out of the to-do part: whole (the user's call, 2026-11-22: cut short, the record hid why), and why. */
+export interface SkippedLine {
+  line: string;
+  why: string;
+}
+
+/** Why a line is not in the form, for the run's record. */
+function skipReason(line: string, m: RegExpExecArray | null, due: string | undefined): string {
+  if (TAKEN_BACK.test(line)) return '담당이 스스로 거둔 줄(아님·취소)';
+  if (!NEW_HEAD.test(line)) return '정해진 줄 형식이 아님';
+  if (!new RegExp(`${REFS}\\s*$`).test(line)) return '줄 끝 근거 번호가 없음';
+  if (!m) return '새 할 일 칸(주인·기한·조건·주제·내용) 형식이 다름';
+  if (!m[3].trim()) return '조건이 비어 있음';
+  return `기한 "${due}"이 YYYY-MM-DD·없음 형식이 아님`;
+}
+
+/**
+ * The lines of a to-do part in the form; the others come back whole in `skipped`, with why (for the run's record). Of
+ * those, the "new to-do" lines the model did not take back also come back in `unparsedNew`: the secretary is told of
+ * them (noteUnparsedTodos), so a to-do left out for its form is not lost without a word.
+ */
+export function parseTodoPart(todo: string): { judgements: TodoJudgement[]; skipped: SkippedLine[]; unparsedNew: string[] } {
   const judgements: TodoJudgement[] = [];
-  const skipped: string[] = [];
+  const skipped: SkippedLine[] = [];
+  const unparsedNew: string[] = [];
   for (const raw of todo.split('\n')) {
     const line = raw.trim();
     if (!line || /^없음\.?$/.test(line)) continue;
     let m: RegExpExecArray | null;
-    if ((m = /^[-*]\s*(끝남|조건 채워짐)\s*#(\d+)\s*\(#(\d+)\)\s*$/.exec(line))) {
-      judgements.push({ type: m[1] === '끝남' ? 'done' : 'met', id: Number(m[2]), logId: Number(m[3]) });
+    if ((m = DONE_LINE.exec(line))) {
+      const quote = unquote(m[3]);
+      judgements.push(m[1] === '끝남' ? { type: 'done', id: Number(m[2]), logId: Number(m[4]), ...(quote ? { quote } : {}) } : { type: 'met', id: Number(m[2]), logId: Number(m[4]) });
       continue;
     }
-    m = /^[-*]\s*새 할 일\s*\|\s*주인:\s*(사용자|비서)\s*\|\s*기한:\s*([^|]+?)\s*\|\s*조건:\s*([^|]+?)\s*\|\s*주제:\s*([^|]+?)\s*\|\s*내용:\s*(.+?)(?:\s*\|\s*인용:\s*(.+?))?\s*\(#(\d+)\)\s*$/.exec(line);
+    m = NEW_LINE.exec(line);
     const due = m?.[2].trim();
     const condition = m ? parseConditionWords(m[3]) : undefined;
     if (!m || condition === undefined || !(due === '없음' || /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(due!))) {
-      skipped.push(clip(line, 120));
+      skipped.push({ line, why: skipReason(line, m, due) });
+      // Whole here too: the notice cuts it to its own length (todo-summary.ts dueNotice).
+      if (NEW_HEAD.test(line) && !TAKEN_BACK.test(line)) unparsedNew.push(line);
       continue;
     }
     judgements.push({ type: 'new', owner: m[1] === '사용자' ? 'user' : 'secretary', due: due === '없음' ? null : due!, condition, topic: m[4].trim(), content: m[5].trim(), logId: Number(m[7]), ...(unquote(m[6]) ? { quote: unquote(m[6]) } : {}) });
   }
-  return { judgements, skipped };
+  return { judgements, skipped, unparsedNew };
 }
 
 /**
@@ -140,8 +185,13 @@ export interface DroppedTodo {
   toldIn?: string;
 }
 
+/** A kept list's entries younger than DROPPED_KEEP_MS. */
+function keptList<T extends { at: string }>(store: Store, key: string, now = Date.now()): T[] {
+  return (store.getJson<T[]>(key) ?? []).filter((d) => now - Date.parse(d.at) < DROPPED_KEEP_MS);
+}
+
 function droppedList(store: Store, now = Date.now()): DroppedTodo[] {
-  return (store.getJson<DroppedTodo[]>(DROPPED_KEY) ?? []).filter((d) => now - Date.parse(d.at) < DROPPED_KEEP_MS);
+  return keptList<DroppedTodo>(store, DROPPED_KEY, now);
 }
 
 function noteDropped(store: Store, d: Omit<DroppedTodo, 'n' | 'at'>): void {
@@ -164,6 +214,51 @@ export function markDroppedTold(store: Store, ns: number[], sessionId: string): 
   );
 }
 
+/**
+ * "New to-do" lines left out as not in the form (the user's call, 2026-11-22: they went only to the run's record, where
+ * no one saw them). The secretary is told each once, beside the duplicates above (todo-summary.ts dueNotice), and saves
+ * the to-do itself when it is one.
+ */
+const UNPARSED_KEY = 'board_todo_unparsed';
+
+export interface UnparsedTodo {
+  n: number;
+  at: string;
+  /** The line as the board wrote it. */
+  line: string;
+  /** The first row it cites that the run read, when it cites one. */
+  logId?: number;
+  toldIn?: string;
+}
+
+/** Keeps the lines for the secretary; returns a note per line for the run's record. */
+export function noteUnparsedTodos(store: Store, lines: string[], rows: Array<{ id: number }>): string[] {
+  if (!lines.length) return [];
+  const read = new Set(rows.map((r) => r.id));
+  const list = keptList<UnparsedTodo>(store, UNPARSED_KEY);
+  let n = Math.max(0, ...list.map((x) => x.n));
+  for (const line of lines) {
+    const logId = [...line.matchAll(/#(\d+)/g)].map((x) => Number(x[1])).find((id) => read.has(id));
+    list.push({ n: ++n, at: nowIso(), line, ...(logId ? { logId } : {}) });
+  }
+  store.setJson(UNPARSED_KEY, list.slice(-50));
+  return lines.map((l) => `형식 밖 새 할 일을 비서에게 띄움: ${clip(l, 60)}`);
+}
+
+/** The left-out lines no session was told of yet. */
+export function untoldUnparsed(store: Store): UnparsedTodo[] {
+  return keptList<UnparsedTodo>(store, UNPARSED_KEY).filter((d) => !d.toldIn);
+}
+
+/** Marks them told (in `sessionId`). */
+export function markUnparsedTold(store: Store, ns: number[], sessionId: string): void {
+  const told = new Set(ns);
+  store.setJson(
+    UNPARSED_KEY,
+    keptList<UnparsedTodo>(store, UNPARSED_KEY).map((d) => (told.has(d.n) ? { ...d, toldIn: sessionId } : d)),
+  );
+}
+
 const squash = (s: string) => s.replace(/\s+/g, '');
 
 /**
@@ -178,6 +273,13 @@ function restates(row: { role?: string; content?: string } | undefined, a: LiveA
   const words = squash(a.content.replace(/^\s*\d{4}-\d{2}-\d{2}\s*/, ''));
   const cond = squash(conditionText(a.action?.cond_kind ?? null, a.action?.cond_value ?? null));
   return (words.length >= 6 && text.includes(words)) || (cond.length >= 4 && text.includes(cond));
+}
+
+/** Why a "done" line is left out: its quote missing, in the wrong form, or not word for word in the row it cites; '' when it holds. */
+function doneQuoteProblem(j: Extract<TodoJudgement, { type: 'done' }>, row: { content?: string } | undefined): string {
+  if (!j.quote || quoteFormProblem(j.quote)) return `끝남 줄에 근거 인용이 없어(또는 형식이 틀려) 뺌 (#${j.logId})`;
+  if (!row?.content || quoteLine(row.content, j.quote) === null) return `인용 "${clip(j.quote, 40)}"이 근거 대화 #${j.logId}에 없어 뺌`;
+  return '';
 }
 
 /**
@@ -225,7 +327,11 @@ export async function applyTodoJudgements(
       if (!a) notes.push(`#${j.id}: 살아 있는 할 일 기억이 아니라 뺌`);
       else if (!a.action) notes.push(`#${j.id}: 할 일 값(주인)이 없어 ${j.type === 'done' ? '끝난 듯' : '조건 채워진 듯'} 표시를 못 함`);
       else if (j.type === 'done') {
-        if (store.markActionDone(j.id, j.logId)) notes.push(`끝난 듯 #${j.id} (#${j.logId})`);
+        // The mark rests on words of the row it cites, word for word (the user's call, 2026-11-24: a "done" once rested
+        // on a row about something else).
+        const why = doneQuoteProblem(j, byId.get(j.logId));
+        if (why) notes.push(`끝난 듯 #${j.id}: ${why}`);
+        else if (store.markActionDone(j.id, j.logId)) notes.push(`끝난 듯 #${j.id} (#${j.logId})`);
       } else if (a.action.cond_kind && a.action.state === 'waiting' && restates(byId.get(j.logId), a)) {
         // The secretary saying the to-do again (introducing it, the to-do summary) is no sign its condition came.
         notes.push(`조건 채워진 듯 #${j.id}: 근거 #${j.logId}이 할 일을 되풀이한 비서 말이라 뺌`);

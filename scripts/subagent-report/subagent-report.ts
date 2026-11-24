@@ -4,7 +4,7 @@
 // 옮겨 적으면 보고 길이만큼 출력이 들고 옮기다 빠지거나 섞여서, 서브에이전트 대화 기록에 남은 보고를 그대로 꺼내 쓴다.
 // 대화 기록: <설정 폴더>/projects/<비서 프로젝트 폴더>/<비서 세션 uuid>/subagents/agent-<agent id>.jsonl. 설정 폴더는 지금 프로세스의
 // CLAUDE_CONFIG_DIR, ~/.claude, 구독 공급자 키 파일의 설정 폴더(src/core/provider-accounts.ts accountConfigDirs), 홈의 .claude-<이름> 폴더
-// (예: .claude-b)를 차례로 본다. --config를 주면 그 폴더만 본다. 비서 프로젝트 폴더를 먼저 보고, 없으면 다른 프로젝트 폴더도 본다.
+// (예: .claude-<x>)를 차례로 본다. --config를 주면 그 폴더만 본다. 비서 프로젝트 폴더를 먼저 보고, 없으면 다른 프로젝트 폴더도 본다.
 // 보고: 그 기록의 마지막 SubagentHandback 도구 호출 입력의 message. 없으면(SubagentHandback이 없던 판) 마지막 답의 글을 쓰고 그렇다고 알린다.
 // 같은 이름의 파일이 이미 있고 내용이 다르면 쓰지 않고 멈춘다(--force면 덮어쓴다).
 // 종료 코드: 0 = 저장(또는 이미 같음), 1 = 못 씀(이미 다른 내용이 있음 등), 2 = 기록이나 보고를 못 찾음·쓰는 법 오류.

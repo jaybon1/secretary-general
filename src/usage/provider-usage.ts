@@ -4,7 +4,7 @@
  *   "usage": "claude-usage"   a Claude subscription: `claude -p "/usage"` (no model call, no tokens)
  *   "usage": "agy"            Antigravity CLI: `agy -p=/usage` (no tokens)
  *   "usage": "none" or none   no way to read it (shown as 조회 안 됨)
- *   "label": "…"              optional display name; without it subscription is 계정 a, subscription-b 계정 b (any
+ *   "label": "…"              optional display name; without it subscription is 계정 a, subscription-<x> 계정 <x> (any
  *                             subscription-<one or two letters/digits>: 계정 <them>, e.g. subscription-c 계정 c), else the name
  * scripts/usage/usage-query.ps1 does the reading and writes ~/.secretary/usage/subscription-<account>.json (usage/usage-files.ts); the dashboard (feature
  * 'dashboard') runs it for the providers checked in its settings.

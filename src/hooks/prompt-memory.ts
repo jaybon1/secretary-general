@@ -8,7 +8,7 @@ import { BUDGET } from '../core/config.ts';
 import { estimateTokens } from '../core/token-estimate.ts';
 import { compress, lastAnswer, prevAnswerSearch, promptClients } from '../memory/prev-answer-search.ts';
 import { recall } from '../memory/recall.ts';
-import { missNotice, outageNotice, readDown, type SemanticSearch } from '../semantic-search/client.ts';
+import { missNotice, outageNotice, readDown, type MissInfo, type SemanticSearch } from '../semantic-search/client.ts';
 import { wordOnly } from '../semantic-search/word-only.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 import type { Store } from '../store/store.ts';
@@ -58,8 +58,10 @@ function prevAnswerContext(transcriptPath: string | undefined, prompt: string): 
  * start the server again or go on with word search in this conversation (.agents/hook-notices/semantic-search-misses.md
  * `ask`, 2026-11-13 the user's call).
  */
-export function semanticFailedNotice(why: string): string {
-  const text = hookNoticeText('semantic-search-misses', 'ask').replaceAll('{reason}', why);
+export function semanticFailedNotice(why: string, queue = false): string {
+  // The server's line held the search past the wait (2026-11-24): the server works, so the secretary searches again with
+  // recall instead of asking about the server.
+  const text = hookNoticeText('semantic-search-misses', queue ? 'queue' : 'ask').replaceAll('{reason}', why);
   return text ? `<${TAG.semanticSearchServer}>${text}</${TAG.semanticSearchServer}>` : '';
 }
 
@@ -68,12 +70,17 @@ export async function promptContext(
   prompt: string,
   sessionId?: string,
   transcriptPath?: string,
-  clients?: (onQuestionMiss: (why: string) => void) => [SemanticSearch, SemanticSearch],
+  clients?: (onQuestionMiss: (why: string, info: MissInfo) => void) => [SemanticSearch, SemanticSearch],
 ): Promise<string> {
   // "단어 검색으로 답해" after such a question: this conversation goes on without the server (semantic-search/word-only.ts).
   const wordSearchOnly = wordOnly(store, sessionId, prompt);
   let failed = '';
-  const onQuestionMiss = (why: string) => (failed ||= why);
+  let byQueue = false;
+  const onQuestionMiss = (why: string, info?: MissInfo) => {
+    if (failed) return;
+    failed = why;
+    byQueue = !!info?.queue;
+  };
   const result = await recall(store, prompt, {
     budgetTokens: BUDGET.autoRecall,
     minScore: AUTO_MIN_SCORE,
@@ -85,7 +92,7 @@ export async function promptContext(
   // outage, ahead of the memories so the reply can open with it; searches the server has not answered for a while are
   // told the same way, with where they are recorded (semantic-search/misses.ts).
   const notice = [
-    failed ? semanticFailedNotice(failed) : '',
+    failed ? semanticFailedNotice(failed, byQueue) : '',
     sessionId && !wordSearchOnly ? outageNotice(sessionId) || (failed ? '' : missNotice(sessionId, !!readDown())) : '',
   ]
     .filter(Boolean)

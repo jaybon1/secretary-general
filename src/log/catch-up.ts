@@ -14,7 +14,7 @@ import type { Store } from '../store/store.ts';
 const CATCH_UP_MIN_IDLE_MS = 10 * 60 * 1000;
 const CATCH_UP_MAX_AGE_MS = 24 * 3600 * 1000;
 
-/** This project's transcript folders under every account's config dir (a: ~/.claude, b: ~/.claude-b). */
+/** This project's transcript folders under every account's config dir (a: ~/.claude, subscription-<x>: ~/.claude-<x>). */
 export function transcriptDirs(): string[] {
   const name = projectFolderName(PROJECT_ROOT);
   return accountConfigDirs()

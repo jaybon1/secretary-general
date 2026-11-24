@@ -10,7 +10,7 @@ import path from 'node:path';
 import { openDb } from '../store/schema.ts';
 import { IDLE_MS, MEMORY_FILE, MODEL_DIR, MODEL_FILES, MODEL_PATH, MODEL_REPO, EMBED_MODEL, STATE_FILE, VECTOR_KEY, readState } from './config.ts';
 import { logLine, noteFailure, noteRecovery, readDown, REFETCH_FAILED, writeDown } from './outage.ts';
-import type { SemanticHits } from './client.ts';
+import type { QueueStatus, SemanticHits } from './client.ts';
 import { Store } from '../store/store.ts';
 import { pidAlive } from '../core/windows-process.ts';
 
@@ -143,6 +143,111 @@ function dot(a: Float32Array, b: Float32Array): number {
   return s;
 }
 
+/** One search request as the server reads it. `id`: the caller's own name for it, so it can ask where it stands (GET /status?id=). */
+export interface SearchRequest {
+  query: string;
+  includeInvalid?: boolean;
+  limit: number;
+  id?: string;
+}
+
+interface Job {
+  id?: string;
+  run: () => Promise<void>;
+  /** The caller hung up (timed out): skipped when its turn comes. */
+  gone: () => boolean;
+}
+
+/**
+ * The server's line of searches, one at a time (the model and the vector writes aren't shared safely). Kept as a list,
+ * not a promise chain, so the server can say how long the line is (the user's call, 2026-11-24: callers wait by it) and
+ * pass over a request whose caller already hung up, which would otherwise hold back every one behind it.
+ */
+export class SearchQueue {
+  private jobs: Job[] = [];
+  private running: { id?: string; startedAt: number } | null = null;
+  /** Requests passed over because their caller had hung up (for tests and the record). */
+  skipped = 0;
+  private now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  push(job: Job): void {
+    this.jobs.push(job);
+    if (!this.running) void this.next();
+  }
+
+  status(id?: string): QueueStatus {
+    const s: QueueStatus = { busy: !!this.running, runningMs: this.running ? this.now() - this.running.startedAt : 0, waiting: this.jobs.length };
+    if (id) {
+      const at = this.jobs.findIndex((j) => j.id === id);
+      s.me =
+        this.running?.id === id ? { state: 'running', ahead: 0 } : at >= 0 ? { state: 'waiting', ahead: at + (this.running ? 1 : 0) } : { state: 'unknown', ahead: 0 };
+    }
+    return s;
+  }
+
+  private async next(): Promise<void> {
+    for (let job = this.jobs.shift(); job; job = this.jobs.shift()) {
+      if (job.gone()) {
+        this.skipped++;
+        continue;
+      }
+      this.running = { id: job.id, startedAt: this.now() };
+      try {
+        await job.run();
+      } catch {}
+    }
+    this.running = null;
+  }
+}
+
+/**
+ * The localhost server: POST /search runs one search in its turn; GET /status says the line (QueueStatus), at once,
+ * outside the line. `onRequest` hears every request (the idle timer).
+ */
+export function createSearchServer(search: (q: SearchRequest) => Promise<SemanticHits>, onRequest: () => void = () => {}, queue = new SearchQueue()): http.Server {
+  return http.createServer((req, res) => {
+    onRequest();
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/status') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(queue.status(url.searchParams.get('id') ?? undefined)));
+      return;
+    }
+    let body = '';
+    let gone = false;
+    // A caller that timed out closes the connection before its answer: its search is passed over when its turn comes.
+    res.on('close', () => {
+      if (!res.writableEnded) gone = true;
+    });
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      let q: SearchRequest;
+      try {
+        const b = JSON.parse(body) as SearchRequest;
+        q = { query: String(b.query), includeInvalid: b.includeInvalid, limit: Number(b.limit) || 10, ...(b.id ? { id: String(b.id) } : {}) };
+      } catch (err) {
+        res.writeHead(400).end(String(err));
+        return;
+      }
+      queue.push({
+        id: q.id,
+        gone: () => gone,
+        run: async () => {
+          try {
+            const result = await search(q);
+            res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+          } catch (err) {
+            res.writeHead(500).end(String(err));
+          }
+        },
+      });
+    });
+  });
+}
+
 let recordedMb = 0;
 /** This server's peak memory so far, kept in MEMORY_FILE as what a start needs (for the low-memory notice). */
 function recordPeak(): void {
@@ -185,25 +290,14 @@ export async function runServer(parent?: number, refetch = false): Promise<void>
       if (!parent) idle = setTimeout(() => process.exit(0), IDLE_MS);
     };
     if (parent) setInterval(() => pidAlive(parent) || process.exit(0), 30_000);
-    let queue = Promise.resolve();
-    const server = http.createServer((req, res) => {
-      resetIdle();
-      let body = '';
-      req.on('data', (c) => (body += c));
-      req.on('end', () => {
-        // One search at a time: the model and the vector writes aren't shared safely.
-        queue = queue.then(async () => {
-          try {
-            const { query, includeInvalid, limit } = JSON.parse(body) as { query: string; includeInvalid?: boolean; limit: number };
-            const result = await searchWith(store, embed, String(query), { includeInvalid, limit: Number(limit) || 10 });
-            res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
-            recordPeak();
-          } catch (err) {
-            res.writeHead(500).end(String(err));
-          }
-        });
-      });
-    });
+    const server = createSearchServer(
+      async (q) => {
+        const result = await searchWith(store, embed, q.query, { includeInvalid: q.includeInvalid, limit: q.limit });
+        recordPeak();
+        return result;
+      },
+      resetIdle,
+    );
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address() as { port: number };
       fs.writeFileSync(STATE_FILE, JSON.stringify({ pid: process.pid, port, parent }));

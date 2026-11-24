@@ -5,7 +5,8 @@
  * model, tools, time limit; its steps in the skill's references/procedure.md) in its own empty folder
  * (workspaces/_staff/memory-consolidation), through run-job -Staff memory-consolidation. Its report waits in the DB until "기억 정리 확인"
  * (memory/consolidate-notice.ts), with the counts of what it wrote under it (memory/consolidate-tally.ts: counted by the
- * program, not the model); a line per run goes to the folder's runs-<secretary id>.jsonl.
+ * program, not the model) and the answers to labelled questions it read that still have no memory (memory/missed-answers.ts);
+ * a line per run goes to the folder's runs-<secretary id>.jsonl.
  *
  * Only one runs at a time: the start is claimed in one DB transaction (checked and recorded together), and a record
  * whose process is gone does not hold the next one off (staff/job-record.ts).
@@ -26,7 +27,8 @@ import { transaction } from '../store/schema.ts';
 import type { Store } from '../store/store.ts';
 import { fixStaffFolder, readStaff, recordStaffRun, staffInstructions, type StaffConfig } from '../staff/staff.ts';
 import { saveConsolidateReport, type ConsolidateReport } from './consolidate-notice.ts';
-import { readTally, startTally, tallyLine } from './consolidate-tally.ts';
+import { readTally, startTally, tallyLine, todoSection } from './consolidate-tally.ts';
+import { missedAnswers, missedSection } from './missed-answers.ts';
 import { CLI, STAFF } from '../core/names.ts';
 
 export const CONSOLIDATE_STAFF = STAFF.memoryConsolidation;
@@ -108,7 +110,17 @@ export async function runConsolidate(
   } finally {
     fs.rmSync(file, { force: true });
   }
-  report.text += `\n\n${tallyLine(readTally(store))}`;
+  const tally = readTally(store);
+  report.text += `\n\n${tallyLine(tally)}`;
+  // Rest to-dos to check and the run's look at the to-dos only words can tell (counted from the DB, not by the model).
+  const todos = todoSection(store, tally);
+  if (todos) report.text += `\n\n${todos}`;
+  // Answers to labelled questions this run read that still have no memory after the model looked again
+  // (memory/missed-answers.ts): listed and counted by the program for the secretary.
+  if (report.throughLogId > fromLogId) {
+    const missed = missedSection(missedAnswers(store, fromLogId, report.throughLogId));
+    if (missed) report.text += `\n\n${missed}`;
+  }
   const done = finishJob(store, CONSOLIDATE_JOB_KEY, job, report.ok, report.ok ? undefined : report.text.slice(0, 300));
   saveConsolidateReport(store, report);
   recordStaffRun(w, { at: report.at, by, ok: report.ok, fromLogId, throughLogId: report.throughLogId, ms: done.ms, pid: process.pid });

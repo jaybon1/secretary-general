@@ -128,6 +128,30 @@ const userPage = task.userPage();
 - 네이버 쇼핑은 사용자가 한 번 풀면 홈·검색 주소 모두 한동안 통과했다. 그 사이에 필요한 것을 한꺼번에 본다(그래도 천천히).
 - 캡차가 또 뜨면 또 넘긴다. 반복되면 그 사이트는 멈추고 보고한다.
 
-## 8. Claude in Chrome으로 넘길 때
+## 8. 선택자를 못 찾을 때 (화면 구조가 바뀜)
+
+사이트가 화면 구조를 바꾸면 예전 선택자(id·class·`data-*`)가 사라진다. 직접 짠 대기 반복문으로 기다리면 끝없이 헛돈다(2026-11-23 ChatGPT: 옛 답 요소 선택자 `[data-message-author-role]`로 240초, 입력 요소 `#prompt-textarea`로 20초씩 2번). 아래 순서로 10~20초 안에 실패로 끝내고 다음 차례에 새 선택자를 고른다.
+
+1. 선택자는 역할·이름 기준(`loc=role:textbox`, `loc=role:button[name*="보내기"]`, 글자 선택자)을 먼저 쓰고, id·class는 뒤 후보로만 둔다. Ego Lite 선택자 동작은 대상이 정확히 1개일 때만 움직이므로, 넓은 후보가 여러 개 잡히면 실패로 알 수 있다.
+2. 단계마다 `waitForSelector`·`waitForFunction`에 `timeout`(10~20초)을 주고 `try/catch`로 감싼다. 시간 제한 없는 반복문(`while`+`waitForTimeout`)은 쓰지 않는다.
+3. 실패하면 같은 선택자로 다시 시도하지 않는다. 그 자리에서 `page.snapshot()`(접근성 트리, 역할·이름·ref)을 출력하고 그 실행을 끝낸다.
+4. 다음 차례에 snapshot에서 새 대상(ref나 역할·이름)을 골라 이어 간다. 새로 맞은 선택자는 보고서에 적는다(7절 "새 사례 쌓기"처럼 `notes/pending/` 제안으로).
+
+```js
+const page = task.page("p1");
+async function step(name, sel, ms = 15000) {
+  try {
+    await page.waitForSelector(sel, { state: "visible", timeout: ms });
+    return sel;
+  } catch (e) {
+    console.log(`STEP_FAIL ${name}: ${sel} (${ms}ms) ${await page.url()}`);
+    console.log(await page.snapshot());   // 다음 차례가 여기서 새 대상을 고른다
+    throw e;                               // 이 실행은 여기서 끝낸다
+  }
+}
+await step("입력", "loc=role:textbox");
+```
+
+## 9. Claude in Chrome으로 넘길 때
 
 Ego Lite에서 안 되고 사용자 Chrome 세션이 필요할 때만. 네이버 계열은 Claude in Chrome이 확장 자체 제한으로 열지 않으니 넘기지 않는다.

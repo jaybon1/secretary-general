@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { updateOpenQuestions } from '../src/store/open-questions.ts';
-import { buildSummary, renderSummary } from '../src/todo-summary/todo-summary.ts';
+import { buildSummary, dueNotice, renderSummary, todoNotice } from '../src/todo-summary/todo-summary.ts';
+import { addLocalDays } from '../src/store/store.ts';
+import { formatLocal } from '../src/core/kst-time.ts';
 import { recall } from '../src/memory/recall.ts';
 import { CALENDAR_META } from '../src/todo-summary/calendar.ts';
 import type { ActionInput, Store } from '../src/store/store.ts';
@@ -29,7 +31,7 @@ const event = (start: string, title: string, over: { all_day?: boolean; location
 
 // 없으면 놓치는 실수: 할 일 요약이 DB 밖(상황판)에서 읽거나, 사용자 할 일을 기한·조건으로 잘못 나누거나, 비서 할 일·값 없는 할 일·닫힌 할 일·7일 밖
 // 일정을 사용자에게 보여 주거나, 오늘 이미 지난 일정을 빼거나, 일정 받기가 실패했는데 몇 시 기준인지 말하지 않는다(2026-11-14 사용자 결정).
-// 남은 질문을 18자로 잘라 뜻을 잃거나(답 끝 단계의 짧은 이름이 있으면 그 이름, 없으면 물음표로 끝나는 질문 문장 전체), [질문]으로 멈춘 업무를 진행 중으로 보인다.
+// 남은 질문을 18자로 잘라 뜻을 잃거나(답변 마지막 단계의 짧은 이름이 있으면 그 이름, 없으면 물음표로 끝나는 질문 문장 전체), [질문]으로 멈춘 업무를 진행 중으로 보인다.
 test('the summary: open questions, running tasks, the user\'s agenda lines, the user\'s actions by due date and condition, today\'s and the next 7 days\' events', () => {
   const s = tempStore();
   assert.equal(renderSummary(buildSummary(s, NOW)), '할 일 요약: 없음');
@@ -70,9 +72,9 @@ test('the summary: open questions, running tasks, the user\'s agenda lines, the 
     '- 사용자 차례 안건',
     '  - 텃밭 정리 — 구역 정하기',
     '- 기한 지난 할 일',
-    '  - 화분 흙 사기 (11/12까지)',
+    '  - 화분 흙 사기 (2026-11-12까지)',
     '- 7일 안 기한',
-    '  - 씨앗 주문하기 (11/21 15:00까지)',
+    '  - 씨앗 주문하기 (2026-11-21 15:00까지)',
     '- 조건 채워진 할 일',
     `  - 물뿌리개 고르기 (업무 ${running.id} 끝남)`,
     '- 조건 기다리는 할 일',
@@ -83,7 +85,52 @@ test('the summary: open questions, running tasks, the user\'s agenda lines, the 
     '  - 종일 김장',
     '  - 09:00 아침 회의',
     '- 7일 안 일정',
-    '  - 11/16(월) 15:00 치과 (강남)',
-    '(일정은 11/14 09시 기준(그 뒤 받기 실패))',
+    '  - 2026-11-16(월) 15:00 치과 (강남)',
+    '(일정은 2026-11-14 09시 기준(그 뒤 받기 실패))',
   ]);
+});
+
+// 없으면 놓치는 실수(2026-11-24 사용자 결정): 다시 떠오를 길이 없는 비서 할 일(글 조건, 기한·조건 없음)이 다시 볼 날 없이 묻히거나, 그날이 와도
+// 알림이 없거나, 비서가 날을 다시 정해도 알림이 계속 오거나, 기한·조건이 있는 할 일에 다시 볼 날이 붙는다. 조건과 기한을 함께 가진 비서 할 일이
+// 기한이 와도 알리지 않는다. 한 번 알린 표시를 비서가 넘기면 다음 /clear까지 다시 오지 않거나, 닫은 뒤에도 남는다.
+test('secretary to-dos: a review date when nothing else brings them back, its notice until a new date; a due date counts beside a condition; unhandled marks stay as one line until closed', () => {
+  const s = tempStore();
+  const DAY = 86_400_000;
+  const text = action(s, '로고를 받으면 소개 페이지에 넣는다', { owner: 'secretary', condition: { kind: 'text', value: '로고 받음' } });
+  const bare = action(s, '사진 폴더를 정리한다', { owner: 'secretary' });
+  const both = action(s, '검수 보고를 쓴다', { owner: 'secretary', due: '2026-01-02', condition: { kind: 'text', value: '업무 결과 옴' } });
+  const users = action(s, '가격표를 보낸다', { owner: 'user', condition: { kind: 'text', value: '가게 열림' } });
+  // A review date 14 days after the day it was made for the two nothing brings back; none for one with a due date or the user's.
+  const plus14 = (id: number) => addLocalDays(formatLocal(s.getMemory(id)!.created_at, true), 14);
+  assert.deepEqual([s.getAction(text)?.review_at, s.getAction(bare)?.review_at], [plus14(text), plus14(bare)]);
+  assert.deepEqual([s.getAction(both)?.review_at, s.getAction(users)?.review_at], [null, null]);
+  assert.throws(() => s.setAction(users, { review: '2099-01-01', by: 't' }), /다시 볼 날은/);
+  // Given a due date the bare one loses its review date; without one again, it gets the default back.
+  s.setAction(bare, { due: '2099-01-01', by: 't' });
+  assert.equal(s.getAction(bare)?.review_at, null);
+  s.setAction(bare, { due: null, by: 't' });
+  assert.equal(s.getAction(bare)?.review_at, plus14(bare));
+
+  // Before the review date no notice for them; the one with a condition and a due date come is met by its due date.
+  const first = todoNotice(s, 'sess', { now: Date.now() });
+  assert.equal(s.getAction(both)?.state, 'met');
+  assert.match(first, new RegExp(`#${both} 검수 보고를 쓴다 \\(프로그램 확인: 기한 2026-01-02 됨\\)`));
+  assert.doesNotMatch(first, new RegExp(`#${text} |#${bare} `));
+  // The review date comes: the check line in full once; the next prompt keeps every unhandled mark as one line.
+  const later = Date.now() + 15 * DAY;
+  const due = dueNotice(s, 'sess', undefined, later);
+  assert.match(due, new RegExp(`#${text} 로고를 받으면[^\\n]*\\(다시 볼 날 \\d{4}-\\d{2}-\\d{2} 됨, 조건: 로고 받음 — 점검: 채워진 듯 / 그대로 / 쓸모없음\\)`));
+  assert.match(due, new RegExp(`#${bare} 사진 폴더를 정리한다 \\(다시 볼 날`));
+  assert.match(due, new RegExp(`미처리 1개\\(#${both}\\)`), 'the mark told on the first prompt stays');
+  const again = dueNotice(s, 'sess', undefined, later);
+  assert.match(again, new RegExp(`미처리 3개\\(#${text} #${bare} #${both}\\)`));
+  assert.doesNotMatch(again, /점검: 채워진 듯/);
+  // A new review date turns its notice off; a closed to-do leaves the line.
+  s.setAction(text, { review: '2099-12-31', by: 't' });
+  s.forget(both, '썼음', { kind: 'done', by: 't' });
+  assert.match(dueNotice(s, 'sess', undefined, later), new RegExp(`미처리 1개\\(#${bare}\\)`));
+  assert.equal(s.getCloseKind(both), 'done');
+  s.forget(bare, '정리함');
+  assert.equal(dueNotice(s, 'sess', undefined, later), '');
+  assert.deepEqual(s.closedActionCounts(), { counts: { done: 1, dropped: 0, merged: 0, wrong: 0, none: 1 }, without: [bare] });
 });

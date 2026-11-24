@@ -15,7 +15,7 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
   const other = tempDir();
   const lib = path.join(root, 'scripts', 'lib');
   fs.mkdirSync(lib, { recursive: true });
-  for (const f of ['common.ps1', 'this-secretary.ps1', 'providers.ps1', 'memory-mcp.ps1']) fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'lib', f), path.join(lib, f));
+  for (const f of ['common.ps1', 'this-secretary.ps1', 'providers.ps1', 'memory-mcp.ps1', 'cli-types.json']) fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'lib', f), path.join(lib, f));
   fs.mkdirSync(path.join(root, 'scripts', 'worker'));
   fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'worker', 'worker-permissions.json'), path.join(root, 'scripts', 'worker', 'worker-permissions.json'));
   fs.writeFileSync(
@@ -28,14 +28,22 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
         unset: { type: 'claude-api-key' },
         text: { type: 'claude-api-key', personalDataAllowed: 'true' },
         agy: { type: 'antigravity-cli', personalDataAllowed: true },
+        cx: { type: 'codex-cli', personalDataAllowed: false },
+        bogus: { type: 'no-such-cli', personalDataAllowed: false },
       },
     }),
   );
   for (const f of ['api-key-x.env', 'gw.env', 'unset.env', 'text.env']) fs.writeFileSync(path.join(keys, f), 'K=1\n');
+  fs.writeFileSync(path.join(keys, 'cx.env'), `CODEX_HOME=${path.join(other, 'codex-home')}\n`);
+  fs.mkdirSync(path.join(other, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(other, '.agents', 'skills.json'), JSON.stringify({ entries: [{ path: keys }, { path: '.' }] }));
   const env: NodeJS.ProcessEnv = { ...process.env, SECRETARY_KEYS_DIR: keys };
   delete env.CLAUDE_CONFIG_DIR;
   const folder = (name: string, dir: string) => `try { Assert-SecretaryFolderProvider (Use-Provider ${name}) '${dir}'; '${name} ok' } catch { '${name} blocked' }`;
   const lines = [
+    // 없으면 놓치는 실수: common.ps1을 불러 쓰는 스크립트가 CP949 콘솔에서 뜨면 한글 출력과 오류 글('멈춤')이 UTF-8로 읽는 쪽에 깨진다.
+    // 콘솔 코드 페이지는 그 콘솔을 같이 쓰는 프로세스끼리 공유돼, 다른 시험이 먼저 UTF-8로 바꿔 둔 npm test에서는 가려졌다. 그래서 949로 시작한다.
+    '[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)',
     `. '${path.join(lib, 'common.ps1')}'`,
     `. '${path.join(lib, 'providers.ps1')}'`,
     `. '${path.join(lib, 'memory-mcp.ps1')}'`,
@@ -62,6 +70,14 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
     `$e3 = (New-ClaudeRunSettings).PSObject.Properties.Name -contains 'hooks'`,
     `"edit|$e1|$e2|$e3"`,
     `$r = Invoke-SecretaryCli @('no-such-command'); "cli|$($r.code -ne 0)|$(@($r.err).Count -gt 0)"`,
+    // 없으면 놓치는 실수: 다른 회사 CLI의 실행 인자·지시 넘기는 법을 AI 종류 정의(cli-types.json)로 옮기며 Copilot·agy의 인자가 바뀌거나
+    // (agy의 공통 스킬 --add-dir 포함), Codex 공급자가 키 파일의 설정 폴더(CODEX_HOME)를 받지 못하거나, 정의에 없는 종류가 조용히 돈다.
+    `. '${path.join(PROJECT_ROOT, 'scripts', 'run-job', 'run-job-other-cli.ps1')}'`,
+    `"other|$($OtherCliTypes -join ',')"`,
+    `"copilot|$((Expand-OtherCliArgs (Get-CliType 'copilot-cli') 'm1' '' '${other}') -join ' ')"`,
+    `"agy|$((Expand-OtherCliArgs (Get-CliType 'antigravity-cli') 'm2' '.agy-job-1.md' '${other}') -join ' ')"`,
+    `"codex|$((Expand-OtherCliArgs (Get-CliType 'codex-cli') 'm3' '' '${other}') -join ' ')|$((Use-Provider cx).PersonalDataAllowed)|$env:CODEX_HOME"`,
+    `try { $null = Use-Provider bogus; 'bogus ran' } catch { 'bogus blocked' }`,
   ];
   const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', lines.join('; ')], { encoding: 'utf8', env }).trim().split(/\r?\n/);
   assert.deepEqual(out, [
@@ -92,6 +108,11 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
     'scope|True|True',
     'edit|True|0|False',
     'cli|True|True',
+    'other|codex-cli,copilot-cli,antigravity-cli',
+    'copilot|-s --allow-all-tools --model m1',
+    `agy|--dangerously-skip-permissions --model m2 --add-dir ${keys} -p=Read the file .agy-job-1.md in the current folder and carry out its instructions exactly. Do not modify or delete that file.`,
+    `codex|exec --skip-git-repo-check --sandbox workspace-write --model m3 -|False|${path.join(other, 'codex-home')}`,
+    'bogus blocked',
   ]);
   assert.ok(fs.statSync(path.join(other, 'output', 'research', 'x')).isDirectory(), 'the result folder is made when missing');
 });

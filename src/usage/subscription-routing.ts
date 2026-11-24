@@ -15,6 +15,7 @@ import type { AccountDeps } from '../core/provider-accounts.ts';
 import { chatProvider, readUsage, USAGE_DIR, type UsageState } from './usage-files.ts';
 import { providerLabel, readProviders, type ProviderInfo } from './provider-usage.ts';
 import { TAG } from '../core/names.ts';
+import { autoPickTypes } from './cli-types.ts';
 
 /** The chat account: never handed to (it is the one being spared). */
 export const CHAT_ACCOUNT = 'subscription';
@@ -56,11 +57,13 @@ function describe(name: string, s: Usage | null, now: number): string {
 const shortId = (label: string) => /^계정\s*(\S+)$/.exec(label)?.[1] ?? label;
 
 /**
- * The accounts work can be handed to: every Claude subscription in providers.json but account a, in the file's order.
- * Only what the file lists: none listed (or the file unreadable) is none, so an account that was removed is not shown or picked.
+ * The accounts work can be handed to: every provider in providers.json but account a whose kind auto may pick
+ * (scripts/lib/cli-types.json autoPick: a Claude Code subscription, a kind whose usage can be read), in the file's order: a
+ * kind with no usage reading (Codex, Copilot) could not be compared, so it is never picked. Only what the file lists: none listed
+ * (or the file unreadable) is none, so an account that was removed is not shown or picked.
  */
-export function routingTargets(list: ProviderInfo[]): ProviderInfo[] {
-  return list.filter((p) => p.type === 'claude-subscription' && p.name !== CHAT_ACCOUNT);
+export function routingTargets(list: ProviderInfo[], kinds = autoPickTypes()): ProviderInfo[] {
+  return list.filter((p) => kinds.has(p.type) && p.name !== CHAT_ACCOUNT);
 }
 
 export interface AccountUsage {
@@ -117,7 +120,7 @@ function load(deps: RoutingDeps) {
  */
 export function subscriptionPick(now = Date.now(), provider = chatProvider(), deps: RoutingDeps = {}): string {
   const { list, def, targets } = load(deps);
-  if (!list.some((p) => p.type === 'claude-subscription' && p.name !== CHAT_ACCOUNT)) return CHAT_ACCOUNT;
+  if (!targets.length) return CHAT_ACCOUNT;
   if (targets.some((t) => t.provider === provider)) return provider;
   return pickSubscription(targets, now, deps.limit ?? pauseLimit(), def)?.provider ?? CHAT_ACCOUNT;
 }

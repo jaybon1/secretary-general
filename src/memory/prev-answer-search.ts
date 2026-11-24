@@ -10,7 +10,7 @@ import { parseLine, tailLines } from '../core/transcript.ts';
 import { parseTranscriptLine } from '../log/transcript-entries.ts';
 import { relayedLogText } from '../core/prompt-sender.ts';
 import { SEM_POOL } from './recall.ts';
-import { SEARCH_TIMEOUT_MS, semanticClient, START_WAIT_MS, type SemanticHits, type SemanticSearch } from '../semantic-search/client.ts';
+import { SEARCH_TIMEOUT_MS, semanticClient, START_WAIT_MS, type MissInfo, type SemanticHits, type SemanticSearch } from '../semantic-search/client.ts';
 import { PROMPT_HOOK_BUDGET_MS } from '../core/config.ts';
 
 /** The second search drifts more than the question alone, so its lead counts this much less. */
@@ -28,9 +28,18 @@ export function promptWaitMs(elapsedMs = process.uptime() * 1000): number {
   return Math.max(0, Math.min(START_WAIT_MS, PROMPT_HOOK_BUDGET_MS - elapsedMs - SEARCH_TIMEOUT_MS));
 }
 
-/** The question's and the question-plus-answer's clients; `onQuestionMiss` hears why the question's search got nothing. */
-export function promptClients(onQuestionMiss?: (why: string) => void, waitMs = promptWaitMs()): [SemanticSearch, SemanticSearch] {
-  return [semanticClient(SEARCH_TIMEOUT_MS, QUESTION_FEATURE, onQuestionMiss, { waitMs }), semanticClient(SEARCH_TIMEOUT_MS, PREV_FEATURE, undefined, { waitMs })];
+/** What the prompt hook may still spend on its searches: its budget less the time already gone. */
+export function promptBudgetMs(elapsedMs = process.uptime() * 1000): number {
+  return PROMPT_HOOK_BUDGET_MS - elapsedMs;
+}
+
+/**
+ * The question's and the question-plus-answer's clients; `onQuestionMiss` hears why the question's search got nothing.
+ * Their waits for the answer (the server's line counted: semantic-search/client.ts queueWaitMs) stop at the hook's budget.
+ */
+export function promptClients(onQuestionMiss?: (why: string, info: MissInfo) => void, waitMs = promptWaitMs()): [SemanticSearch, SemanticSearch] {
+  const budgetMs = () => promptBudgetMs();
+  return [semanticClient(SEARCH_TIMEOUT_MS, QUESTION_FEATURE, onQuestionMiss, { waitMs, budgetMs }), semanticClient(SEARCH_TIMEOUT_MS, PREV_FEATURE, undefined, { waitMs, budgetMs })];
 }
 
 interface Block {
