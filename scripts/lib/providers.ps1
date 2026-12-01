@@ -159,6 +159,8 @@ function Get-SecretaryGuardArgs([string]$Root = $SecretaryRoot) {
 function Get-FolderGuardHook($Info, [string]$Folder, [switch]$LockTests, [string]$ReadDir, [string[]]$ReadRoot = @()) {
   $q = { param($p) "`"$("$p".TrimEnd('\'))`"" }
   $cmd = "node $(& $q (Join-Path $ScriptsDir 'worker\worker-folder-guard.mjs')) $(& $q $Folder)" + $(if ($LockTests) { ' --lock-tests' } else { '' }) + (Get-SecretaryGuardArgs)
+  # 바깥 일 훅(common.ps1 Get-OutwardHook)이 함께 붙으면 git push·게시·업로드는 그 훅이 업무 규칙대로 정한다(폴더 훅은 늘 막지 않는다).
+  if (@(Get-OutwardHook).Count) { $cmd += ' --outward-gate' }
   $matcher = 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell'
   if (-not $Info.PersonalDataAllowed) {
     $cmd += " --limit-reads --read-root $(& $q (Join-Path (Get-WorkspaceRoot) '_skills')) --private $(& $q (Get-KeysDir))"
@@ -177,9 +179,9 @@ function Get-FolderGuardHook($Info, [string]$Folder, [switch]$LockTests, [string
 # 개인정보를 보내도 되는 공급자(API 키 등)는 지금처럼 폴더 훅 없이 돈다(비서 코드 일처럼 작업 폴더 밖 원본을 읽는 일이 있다).
 # $ReadDir(Resolve-RunJobReadDir)가 있으면 읽기를 그 결과 폴더와 작업 폴더의 AGENTS.md로 좁힌다.
 # 설정 객체는 업무 세션과 같은 함수(common.ps1 New-ClaudeRunSettings)로 만들어, 작업 폴더 전체 경로의 Edit 규칙도 업무 세션처럼 붙는다.
-function Get-RunJobPermissions($Info, [string]$Folder, $RepeatHooks = @(), [string]$ReadDir) {
+function Get-RunJobPermissions($Info, [string]$Folder, $RepeatHooks = @(), [string]$ReadDir, $OutwardHooks = @()) {
   $guard = if (-not $Info.PersonalDataAllowed) { Get-FolderGuardHook $Info $Folder -ReadDir $ReadDir } else { $null }
-  New-ClaudeRunSettings -Permissions -EditFolder $Folder -GuardHook $guard -RepeatHooks $RepeatHooks
+  New-ClaudeRunSettings -Permissions -EditFolder $Folder -GuardHook $guard -RepeatHooks $RepeatHooks -OutwardHooks $OutwardHooks
 }
 
 # run-job의 결과 폴더(-ReadDir)를 정해 전체 경로로 돌려준다(없으면 $null). 기본 작업 폴더(-Folder 없음, _run-job-home)에서 개인정보를 보내지 않는

@@ -3,15 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { SCHEMA_VERSION } from '../src/store/schema.ts';
-import { ACTION_COND_KINDS, ACTION_OWNERS, ACTION_STATES, CLOSE_KINDS, MAIN_AGENDA_STATES, MEMORY_KINDS, MISTAKE_CAUSES, MISTAKE_FINDERS, Store, TASK_STATUSES, WORKSPACE_KINDS } from '../src/store/store.ts';
+import { OLD_BOARD_KEYS, SCHEMA_VERSION } from '../src/store/schema.ts';
+import { ACTION_COND_KINDS, ACTION_OWNERS, ACTION_STATES, CLOSE_KINDS, evidenceOf, MEMORY_KINDS, MEMORY_ORIGINS, MISTAKE_CAUSES, MISTAKE_FINDERS, Store, WORK_EVENT_KINDS, WORK_EXECUTORS, WORK_STATUSES, WORKSPACE_KINDS } from '../src/store/store.ts';
 import { STATUSES as DASHBOARD_STATUSES } from '../src/dashboard/collect.ts';
 import { PAIR_VERDICTS } from '../src/memory/memory-pairs.ts';
 import { tempDir, tempStore, testDb, testStore } from './helpers.ts';
 import { ftsQuery, queryTerms } from '../src/store/search-terms.ts';
+import { readOpenQuestionState } from '../src/store/open-questions.ts';
+import { deleteMistake } from '../src/store/mistake-guards.ts';
 
 /** The schema before raw_log got AUTOINCREMENT. */
 const BEFORE = 10;
+/** The last schema with tasks and main_agenda (migration 28 moves them into works): the tests of the migrations that made them stop there. */
+const BEFORE_WORKS = 27;
 
 /** A DB on the old schema with what the rebuild must keep: gaps in the ids, links to rows, the block list, watermarks. */
 function oldDb(): { dir: string; file: string } {
@@ -51,8 +55,11 @@ function snapshot(db: DatabaseSync) {
     fts: ['서울', 'kiwi3', '이야'].map(search),
     joined: all('SELECT l.id, l.message_uuid FROM raw_log_fts f JOIN raw_log l ON l.id = f.rowid ORDER BY l.id'),
     memories: all('SELECT id, source_log_id FROM memories ORDER BY id'),
-    mainAgenda: all(`SELECT id, source_log_id FROM ${version(db) < 17 ? 'big_work' : 'main_agenda'} ORDER BY id`),
-    meta: all("SELECT key, value FROM meta WHERE key NOT LIKE 'ingest_offset:%' ORDER BY key"),
+    // The agenda's rows: big_work, main_agenda from 17, the works history from 28 (one row each, in order).
+    mainAgenda: all(`SELECT source_log_id FROM ${version(db) < 17 ? 'big_work' : version(db) < 28 ? 'main_agenda' : 'work_events'} ORDER BY id`),
+    // The open questions leave meta at migration 27 (to session_questions, checked by its own test).
+    // The saved situation board leaves meta at migration 31 (checked by its own test).
+    meta: all("SELECT key, value FROM meta WHERE key NOT LIKE 'ingest_offset:%' AND key NOT LIKE 'open_questions%' AND key != 'situation_board' ORDER BY key"),
     purged: all('SELECT * FROM purged_log_ids ORDER BY log_id'),
   };
 }
@@ -169,8 +176,8 @@ test('migration 16: tasks keep their ids and records, a task still in review is 
   add.run(12, ws.id, 'c', 'C', 'g', 'o3', 'failed', 'bg:3', '실패', now, now, 0, null);
   old.db.close();
 
-  const db = testDb(file);
-  assert.equal(version(db), SCHEMA_VERSION);
+  const db = testDb(file, BEFORE_WORKS);
+  assert.equal(version(db), BEFORE_WORKS);
   assert.deepEqual(
     db.prepare('SELECT id, workspace_id, status, session_ref, result, created_at, updated_at FROM tasks ORDER BY id').all().map((r) => ({ ...r })),
     [
@@ -208,7 +215,8 @@ test('migration 17: big_work becomes main_agenda, memory kind task becomes actio
   old.recordMistake({ what: '보고를 영어로 씀', group: '영어 답', madeBy: '비서', foundBy: '장치', cause: '안 지킴', logIds: [1] });
   old.db.prepare("UPDATE mistakes SET eval_ids = 'E1'").run();
   const rows = (db: DatabaseSync, sql: string, ...params: string[]) => db.prepare(sql).all(...params).map((r) => ({ ...r }));
-  const memories = (db: DatabaseSync) => rows(db, 'SELECT * FROM memories ORDER BY id');
+  // The columns migration 17 had (later migrations add their own).
+  const memories = (db: DatabaseSync) => rows(db, 'SELECT id, kind, content, importance, valid_from, valid_to, superseded_by, invalid_reason, source_session, source_log_id, created_at, last_accessed_at, access_count FROM memories ORDER BY id');
   // The search index is keyed by memory id (rowid): each entry must still join to the same memory.
   // (Since migration 21 the index keeps no copy of its terms, and the tags left memories for the tag tables: compared without them.)
   const search = (db: DatabaseSync) => rows(db, 'SELECT f.rowid AS id, m.content FROM memories_fts f JOIN memories m ON m.id = f.rowid ORDER BY f.rowid');
@@ -222,15 +230,15 @@ test('migration 17: big_work becomes main_agenda, memory kind task becomes actio
   old.db.close();
   assert.equal(before.search.length, 4);
 
-  const s = testStore(file);
-  assert.equal(version(s.db), SCHEMA_VERSION);
+  const s = testStore(file, BEFORE_WORKS);
+  assert.equal(version(s.db), BEFORE_WORKS);
   assert.deepEqual(memories(s.db), before.memories, 'same ids, rows and supersede links; task is action');
   assert.equal(memories(s.db).find((m) => m.id === first.id)?.superseded_by, later.id);
   assert.deepEqual(search(s.db), before.search, 'the search index still points at the same rows');
   assert.deepEqual(s.searchMemories('계약서', { limit: 5 }).map((m) => m.id), [action.id]);
   assert.deepEqual(rows(s.db, 'SELECT * FROM memory_vectors'), before.vectors);
   assert.deepEqual(rows(s.db, 'SELECT * FROM main_agenda ORDER BY id'), before.agenda);
-  assert.deepEqual(s.mainAgendaHistory('이사').map((r) => r.state), ['진행 중', '사용자 차례']);
+  assert.deepEqual(rows(s.db, "SELECT state FROM main_agenda WHERE name = '이사' ORDER BY id").map((r) => r.state), ['진행 중', '사용자 차례']);
   assert.deepEqual(rows(s.db, 'SELECT * FROM mistakes'), before.mistakes, 'eval_ids gone, the rest kept');
   assert.deepEqual(s.listMemories({ kind: 'action' }).map((m) => m.id), [action.id]);
   const names = rows(s.db, "SELECT name FROM sqlite_master WHERE name LIKE 'big_work%' OR name LIKE 'main_agenda%' OR name LIKE 'memories%' ORDER BY name").map((r) => r.name);
@@ -340,6 +348,169 @@ test('migration 24: open secretary to-dos nothing brings back get a review date 
   assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
+// [늘 남김] 없으면 놓치는 실수: 누가 정했나·근거 목록 칸을 더하는 옮기기(26)가 백업 없이 돌거나, 기억 글·연결을 바꾸거나, 모르는 출처를
+// 짐작으로 채우거나, 대체된 옛 기억의 근거 대화를 지금 기억에서 잃는다. 그 뒤 대체·합치기가 옛 근거를 옮기지 않는다.
+test('migration 26: memories get who decided them and the rows they rest on, filled only where the DB tells, after a backup', () => {
+  const file = path.join(tempDir(), 'm26.db');
+  const old = testStore(file, 25);
+  old.appendLog([1, 2, 3, 4].map((n) => ({ session_id: 's', message_uuid: `u${n}`, role: 'user' as const, content: n === 2 ? 'b1 c2' : `말 ${n}`, created_at: new Date(Date.now() - 60_000 + n).toISOString() })));
+  const first = old.remember({ kind: 'decision', content: '처음 결정', sourceLogId: 1 }).id;
+  const picked = old.remember({ kind: 'decision', content: '고른 결정', sourceLogId: 2, supersedes: [first] }).id;
+  old.db.prepare("INSERT INTO memory_quotes (memory_id, quote, status, log_id, line, checked_at) VALUES (?, 'b1 c2', 'found', 2, 1, 'x')").run(picked);
+  const said = old.remember({ kind: 'decision', content: '말한 결정', sourceLogId: 4 }).id;
+  old.db.prepare("INSERT INTO memory_quotes (memory_id, quote, status, log_id, line, checked_at) VALUES (?, '말 3', 'found', 3, 1, 'x')").run(said);
+  const advised = old.remember({ kind: 'note', content: '비서가 Haiku를 권함: 싸다' }).id;
+  const plain = old.remember({ kind: 'fact', content: '그냥 사실', sourceLogId: 3 }).id;
+  const before = old.db.prepare('SELECT id, kind, content, source_log_id, superseded_by, valid_to FROM memories ORDER BY id').all();
+  old.db.close();
+  const s = testStore(file);
+  assert.equal(version(s.db), SCHEMA_VERSION);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT id, kind, content, source_log_id, superseded_by, valid_to FROM memories ORDER BY id').all(), before, 'nothing else changes');
+  const row = (id: number) => ({ ...(s.db.prepare('SELECT origin, evidence_log_ids FROM memories WHERE id = ?').get(id) as { origin: string | null; evidence_log_ids: string | null }) });
+  assert.deepEqual(row(picked), { origin: 'user_chose', evidence_log_ids: '[1]' }, 'a labelled answer is a pick; the replaced memory\'s row is carried');
+  assert.deepEqual(row(said), { origin: 'user_said', evidence_log_ids: '[3]' }, 'the quote\'s row when it is another row');
+  assert.deepEqual(row(advised), { origin: 'assistant_proposed', evidence_log_ids: null });
+  assert.deepEqual(row(plain), { origin: null, evidence_log_ids: null }, 'not known stays empty');
+  assert.deepEqual(row(first).origin, null, 'a decision without a found quote is not guessed');
+  assert.throws(() => s.db.prepare("UPDATE memories SET origin = 'guess' WHERE id = ?").run(plain), /CHECK constraint/);
+  // After it: a replacement carries every row the old memory rested on.
+  const next = s.remember({ kind: 'decision', content: '다시 고친 결정', sourceLogId: 4, supersedes: [picked] }).id;
+  assert.deepEqual(evidenceOf(s.getMemory(next)!), [4, 1, 2]);
+  assert.equal(s.getMemory(next)!.origin, null, 'the store writes only what it is given');
+});
+
+// [늘 남김] 없으면 놓치는 실수: 남은 질문을 meta에서 표로 옮기며 질문·닫힌 기록·읽은 자리를 잃거나, 기억 표를 다시 만들며 번호·연결·색인을 잃거나,
+// 맨 끝 기억을 지운 뒤 그 번호가 새 기억에 다시 쓰인다(DB 옮기기).
+test('migration 27: open questions move from meta to session_questions whole, memories keep every id and link and never reuse one; a backup first', () => {
+  const file = path.join(tempDir(), 'm27.db');
+  const old = testStore(file, 26);
+  old.appendLog([1, 2].map((n) => ({ session_id: 's', message_uuid: `u${n}`, role: 'user' as const, content: `말 ${n}`, created_at: new Date(Date.now() - 60_000 + n).toISOString() })));
+  const a = old.remember({ kind: 'decision', content: '첫 결정', sourceLogId: 1, tags: ['비서', '시험'] }).id;
+  const b = old.remember({ kind: 'fact', content: '둘째 사실', sourceLogId: 2, supersedes: [a] }).id;
+  const todo = old.remember({ kind: 'action', content: '로고를 넣는다', tags: ['비서', '할 일'] }).id;
+  old.setAction(todo, { owner: 'secretary', condition: { kind: 'text', value: '로고 받음' }, by: 'test' });
+  old.setAnswerReason(2, 'already_saved', b);
+  const c = old.remember({ kind: 'fact', content: '맨 끝 사실' }).id;
+  const at = new Date().toISOString();
+  const actions = old.db.prepare('SELECT * FROM memory_actions ORDER BY memory_id').all();
+  const indexed = old.db.prepare('SELECT rowid FROM memories_fts ORDER BY rowid').all();
+  old.setJson('open_questions', {
+    lastLogId: 2,
+    open: ['A', 'B'],
+    defs: { A: { text: 'A. 알림 시각은요?', session: 's', at, logId: 1, formerly: ['G'], name: '알림 시각' }, B: { text: 'B. 이름은요?', session: 's', at, logId: 2 } },
+    closed: { C: { at, reason: 'answered', evidence: 2, logId: 1 }, D: { at, reason: 'not-in-list', evidence: 1 } },
+  });
+  const memories = old.db.prepare('SELECT * FROM memories ORDER BY id').all();
+  const tags = old.db.prepare('SELECT * FROM memory_tags ORDER BY memory_id, position').all();
+  const indexes = old.db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'memories' AND type = 'index' ORDER BY name").all();
+  old.db.close();
+  const s = testStore(file, BEFORE_WORKS);
+  assert.equal(version(s.db), BEFORE_WORKS);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT * FROM memories ORDER BY id').all(), memories, 'every row and column as it was');
+  assert.deepEqual(s.db.prepare('SELECT * FROM memory_tags ORDER BY memory_id, position').all(), tags);
+  assert.deepEqual(s.db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'memories' AND type = 'index' ORDER BY name").all(), indexes);
+  assert.match((s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'memories'").get() as { sql: string }).sql, /AUTOINCREMENT/);
+  assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(s.getMemory(a)!.superseded_by, b);
+  // What other tables say about memories by number still names the same ones: a to-do's values, an answer's reason, the word index.
+  assert.deepEqual(s.db.prepare('SELECT * FROM memory_actions ORDER BY memory_id').all(), actions);
+  assert.equal(s.getAction(todo)?.cond_value, '로고 받음');
+  assert.equal(s.answerReasons([2]).get(2)?.memory_id, b);
+  assert.deepEqual(s.db.prepare('SELECT rowid FROM memories_fts ORDER BY rowid').all(), indexed);
+  // The open questions: the same list read back from the table, the meta value gone.
+  assert.equal(s.getMeta('open_questions'), undefined);
+  assert.deepEqual(readOpenQuestionState(s), {
+    lastLogId: 2,
+    open: ['A', 'B'],
+    defs: { A: { text: 'A. 알림 시각은요?', session: 's', at, logId: 1, formerly: ['G'], name: '알림 시각' }, B: { text: 'B. 이름은요?', session: 's', at, logId: 2 } },
+    closed: { C: { at, reason: 'answered', evidence: 2, logId: 1 }, D: { at, reason: 'not-in-list', evidence: 1 } },
+  });
+  // A memory deleted at the end does not give its id to the next one.
+  s.db.prepare('DELETE FROM memory_tags WHERE memory_id = ?').run(c);
+  s.db.prepare('DELETE FROM memories WHERE id = ?').run(c);
+  assert.ok(s.remember({ kind: 'fact', content: '새 사실' }).id > c);
+});
+
+// [늘 남김] 없으면 놓치는 실수: 실수 기록 표를 AUTOINCREMENT로 다시 만들며 행·번호·칸·제약·색인을 잃거나, 남은 질문 표의 안 쓰는 origin 칸을 지우다
+// 질문 행을 잃거나, 백업 없이 옮긴다(DB 옮기기).
+test('migration 30: mistakes keep every row, id, column, constraint and index with AUTOINCREMENT; session_questions loses origin, rows kept; a backup first', () => {
+  const file = path.join(tempDir(), 'm30.db');
+  const old = testStore(file, 29);
+  const m = (what: string, group: string) => old.recordMistake({ what, group, madeBy: '비서', foundBy: '사용자', cause: '안 지킴', logIds: [900101], happenedAt: '2026-11-06T10:00:00Z' }).id;
+  m('첫 실수', '영어 답');
+  const mid = m('가운데 실수', '경로 표기');
+  m('셋째 실수', '영어 답');
+  const end = m('끝 실수', '경로 표기');
+  // A gap in the middle, kept as it is.
+  old.db.prepare('DELETE FROM mistakes WHERE id = ?').run(mid);
+  const add = old.db.prepare("INSERT INTO session_questions (asked_by, asked_to, session_id, label, text, origin, state, updated_at) VALUES ('secretary', 'user', 's', ?, ?, ?, ?, ?)");
+  add.run('A', 'A. 알림 시각은요?', 'answer', 'open', new Date().toISOString());
+  add.run('B', 'B. 이름은요?', null, 'closed', new Date().toISOString());
+  const mistakes = old.db.prepare('SELECT * FROM mistakes ORDER BY id').all();
+  const cols = (db: DatabaseSync, t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown; pk: number }>).map((c) => ({ ...c }));
+  const mistakeCols = cols(old.db, 'mistakes');
+  const questions = (old.db.prepare('SELECT * FROM session_questions ORDER BY id').all() as Array<Record<string, unknown>>).map(({ origin: _, ...r }) => r);
+  const questionCols = cols(old.db, 'session_questions').filter((c) => c.name !== 'origin').map(({ cid: _, ...c }: Record<string, unknown>) => c);
+  const oldSql = (old.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'mistakes'").get() as { sql: string }).sql;
+  const index = old.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'mistakes_group'").get();
+  old.db.close();
+  const s = testStore(file, 30);
+  assert.equal(version(s.db), 30);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT * FROM mistakes ORDER BY id').all(), mistakes, 'every row and id as it was');
+  assert.deepEqual(cols(s.db, 'mistakes'), mistakeCols, 'every column, type, default and NOT NULL as it was');
+  const newSql = (s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'mistakes'").get() as { sql: string }).sql;
+  // The name as RENAME writes it ("mistakes") aside.
+  const body = (sql: string) => sql.replace(/^CREATE TABLE\s+"?mistakes"?\s*/, '');
+  assert.equal(body(newSql), body(oldSql).replace(/\bid\s+INTEGER\s+PRIMARY\s+KEY\b/, 'id INTEGER PRIMARY KEY AUTOINCREMENT'), 'the same statement (CHECKs included), only AUTOINCREMENT added');
+  assert.deepEqual(s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'mistakes_group'").get(), index);
+  assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.throws(() => s.recordMistake({ what: 'x', group: 'g', madeBy: '비서', foundBy: '누군가' as '사용자', cause: '안 지킴' }), /CHECK/);
+  // A last id deleted from now on is not handed out again (one deleted before has left no trace to keep).
+  s.db.prepare('DELETE FROM mistakes WHERE id = ?').run(end);
+  assert.ok(s.recordMistake({ what: '새 실수', group: '영어 답', madeBy: '비서', foundBy: '사용자', cause: '안 지킴' }).id > end);
+  assert.deepEqual((s.db.prepare('SELECT * FROM session_questions ORDER BY id').all() as Array<Record<string, unknown>>).map((r) => ({ ...r })), questions);
+  assert.deepEqual(cols(s.db, 'session_questions').map(({ cid: _, ...c }: Record<string, unknown>) => c), questionCols, 'origin gone, the rest as it was');
+});
+
+// [늘 남김] 없으면 놓치는 실수: 상황판을 프로그램이 만들게 된 뒤 옛 상황판 글(지운 대화를 담을 수 있는)이 DB에 남거나, 옮기며 다른 meta 값이나
+// 새 세션의 "상황판 기다림" 표시까지 지우거나, 태그 경계 목록 표를 지우다 기억이 바뀌거나, 백업 없이 옮긴다(DB 옮기기).
+test('migration 31: the situation board\'s stored keys and the tag check list go, other meta and the memories stay; a backup first', () => {
+  const file = path.join(tempDir(), 'm31.db');
+  const old = testStore(file, 30);
+  const keep = old.remember({ kind: 'fact', content: '남을 기억', tags: ['텃밭', '할 일'] }).id;
+  old.db.prepare('INSERT INTO memory_tag_checks (memory_id, tags) VALUES (?, 2)').run(keep);
+  for (const key of OLD_BOARD_KEYS) old.setMeta(key, '{"text":"옛 판"}');
+  old.setMeta('board_shown:s1', '{"text":"옛 판"}');
+  old.setMeta('board_pending:s2', new Date().toISOString());
+  old.setMeta('consolidate_job', '{"done":true}');
+  const memories = old.db.prepare('SELECT * FROM memories ORDER BY id').all();
+  old.db.close();
+  const s = testStore(file, 31);
+  assert.equal(version(s.db), 31);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  for (const key of [...OLD_BOARD_KEYS, 'board_shown:s1']) assert.equal(s.getMeta(key), undefined, key);
+  assert.ok(s.getMeta('board_pending:s2'), 'a session waiting for its board keeps its flag');
+  assert.equal(s.getMeta('consolidate_job'), '{"done":true}');
+  assert.equal(s.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_tag_checks'").get(), undefined);
+  assert.deepEqual(s.db.prepare('SELECT * FROM memories ORDER BY id').all(), memories);
+  assert.deepEqual(s.tagsOf(keep), ['텃밭', '할 일']);
+});
+
+// [늘 남김] 없으면 놓치는 실수: 같은 턴에 무른 실수 기록(deleteMistake)이 지워지지 않거나, 지운 끝 번호를 다음 실수가 다시 받아 말한 실수 번호가 다른 실수를 가리킨다(DB 옮기기).
+test('deleteMistake removes the row, and a deleted last mistake id is never handed out again', () => {
+  const s = tempStore();
+  const rec = (what: string) => s.recordMistake({ what, group: '영어 답', madeBy: '비서', foundBy: '사용자', cause: '안 지킴' }).id;
+  rec('첫 실수');
+  const last = rec('끝 실수');
+  assert.equal(deleteMistake(s.db, last), true);
+  assert.equal(deleteMistake(s.db, last), false, 'nothing left to delete');
+  assert.equal(s.db.prepare('SELECT 1 FROM mistakes WHERE id = ?').get(last), undefined);
+  assert.ok(rec('새 실수') > last);
+});
+
 // [늘 남김] 없으면 놓치는 실수: 질문 대기 상태를 더하려 tasks를 다시 만드는 옮기기(20)에서 업무 번호·기록·상태가 바뀌거나, 색인을 잃거나, 백업 없이 옮기거나,
 // 새 상태가 CHECK에 걸려 업무 세션의 [질문]을 기록하지 못한다.
 test('migration 20: tasks keep their ids, records and statuses, after a backup; asking is a status, anything else still refused', () => {
@@ -356,11 +527,11 @@ test('migration 20: tasks keep their ids, records and statuses, after a backup; 
   const before = rows(old.db);
   old.db.close();
 
-  const s = testStore(file);
-  assert.equal(version(s.db), SCHEMA_VERSION);
+  const s = testStore(file, BEFORE_WORKS);
+  assert.equal(version(s.db), BEFORE_WORKS);
   assert.deepEqual(rows(s.db), before);
-  assert.equal(s.updateTask(4, { status: 'asking' })?.status, 'asking');
-  assert.deepEqual(s.listTasks({ status: 'asking' }).map((t) => t.id), [4]);
+  s.db.prepare("UPDATE tasks SET status = 'asking' WHERE id = 4").run();
+  assert.deepEqual(s.db.prepare("SELECT id FROM tasks WHERE status = 'asking'").all().map((t) => t.id), [4]);
   assert.throws(() => s.db.prepare("UPDATE tasks SET status = 'review' WHERE id = 8").run(), /CHECK constraint/);
   assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
   for (const name of ['tasks_workspace', 'tasks_status']) assert.ok(s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(name), name);
@@ -406,11 +577,9 @@ test('migration 21: tags move to the tag tables split by spaces, the word indexe
   assert.deepEqual(s.tagsOf(dup), ['비서', '실수', '배포판']);
   assert.equal(s.getMemory(dup)?.topic, '비서/실수', 'the secretary topic is summarised per its second tag');
   for (const r of before.tags) if (r.id !== dup) assert.equal(s.getMemory(Number(r.id))?.tags, r.tags);
-  // Live memories with two tags or more are on the list to check; one alone or invalidated is not.
-  assert.deepEqual(s.db.prepare('SELECT memory_id FROM memory_tag_checks ORDER BY memory_id').all().map((r) => r.memory_id), [a, dup]);
-  assert.deepEqual(s.tagChecksDue(10).due.map((m) => m.id), [dup, a], 'newest first among those with as many tags');
+  // The list of memories to check it made goes at migration 31 (the boundaries were all set).
+  assert.equal(s.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memory_tag_checks'").get(), undefined);
   s.forget(a, '시험');
-  assert.deepEqual(s.tagChecksDue(10), { due: [s.getMemory(dup)!], left: 1 }, 'one invalidated since is not handed out');
   assert.deepEqual(s.searchMemories('실수', { limit: 5 }).map((m) => m.id), [dup]);
   assert.deepEqual(s.db.prepare('SELECT memory_id FROM memory_vectors ORDER BY memory_id').all().map((r) => r.memory_id), [a, b, dup]);
   const columns = (s.db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>).map((c) => c.name);
@@ -434,7 +603,7 @@ test('migration 21: tags move to the tag tables split by spaces, the word indexe
 });
 // 없으면 놓치는 실수: 코드 상수에만 새 값(업무 상태, 기억 종류 등)을 넣어 입력 검사는 통과하는데 DB CHECK에 걸려 저장이 실패하거나,
 // 대시보드가 자기 상태 목록에 없는 업무를 조용히 빼고 보여 준다.
-test('every CHECK list in the schema matches the code constant it stands for, and the dashboard shows every task status', () => {
+test('every CHECK list in the schema matches the code constant it stands for, and the dashboard shows every work status', () => {
   const s = tempStore();
   const sqlOf = (table: string) => (s.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string }).sql;
   const check = (table: string, column: string) => {
@@ -443,11 +612,13 @@ test('every CHECK list in the schema matches the code constant it stands for, an
     return m[1].split(',').map((x) => x.trim().replace(/^'|'$/g, '')).sort();
   };
   const sorted = (xs: readonly string[]) => [...xs].sort();
-  assert.deepEqual(check('tasks', 'status'), sorted(TASK_STATUSES));
-  assert.deepEqual(sorted(DASHBOARD_STATUSES), sorted(TASK_STATUSES));
+  assert.deepEqual(check('works', 'status'), sorted(WORK_STATUSES));
+  assert.deepEqual(check('works', 'executor'), sorted(WORK_EXECUTORS));
+  assert.deepEqual(check('work_events', 'kind'), sorted(WORK_EVENT_KINDS));
+  assert.deepEqual(sorted(DASHBOARD_STATUSES), sorted(WORK_STATUSES));
   assert.deepEqual(check('memories', 'kind'), sorted(MEMORY_KINDS));
+  assert.deepEqual(check('memories', 'origin'), sorted(MEMORY_ORIGINS));
   assert.deepEqual(check('workspaces', 'kind'), sorted(WORKSPACE_KINDS));
-  assert.deepEqual(check('main_agenda', 'state'), sorted(MAIN_AGENDA_STATES));
   assert.deepEqual(check('memory_actions', 'owner'), sorted(ACTION_OWNERS));
   assert.deepEqual(check('memory_actions', 'cond_kind'), sorted(ACTION_COND_KINDS));
   assert.deepEqual(check('memory_actions', 'state'), sorted(ACTION_STATES));

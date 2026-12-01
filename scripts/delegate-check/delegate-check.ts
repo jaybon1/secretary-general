@@ -25,6 +25,7 @@ import { scriptPath } from '../../src/core/paths.ts';
 import { queryTerms, searchTerms } from '../../src/store/search-terms.ts';
 import { getUserTitle, normalizeTitle, USER_WORD } from '../../src/store/user-title.ts';
 import { cleanTag, TAGS_SQL } from '../../src/store/tag-names.ts';
+import { GONE_CLAIM, pathsIn } from '../../src/mistake-guards/report-claims.ts';
 
 // ---- brief: the parts on what the user wants -------------------------------------------------------------------------
 // A brief without the user's intent, what is out of scope and the user's own words sends the worker off on a retelling
@@ -392,21 +393,12 @@ export function rulesReport(space: string | null, files: number, rules: SkillRul
 
 // ---- report ---------------------------------------------------------------------------------------------------------
 
-/** Lines claiming something is gone, cleaned or never there. */
-export const GONE_CLAIM =
-  /지웠|지움|지워졌|삭제했|삭제함|삭제됨|삭제 완료|정리했|정리함|치웠|없(다|음|습니다|어요|었|앴)|남지 않|남은 (것|폴더|파일)(이|은)? 없|남기지 않|\b(removed|deleted|cleaned( up)?|no longer (exists?|there)|nothing (is )?left)\b/i;
+// The claim and path reading is shared with the hook that checks a subagent's report before it goes out (src/mistake-guards/report-claims.ts).
+export { GONE_CLAIM, pathsIn };
 
 export interface ReportFinding {
   kind: 'still-there' | 'missing-path' | 'leftover' | 'top-unknown';
   text: string;
-}
-
-/** Paths written in a line: a name or path in backticks (one word), or absolute Windows / ./ ../ ones. */
-export function pathsIn(line: string): string[] {
-  const out = new Set<string>();
-  for (const m of line.matchAll(/`([^`\n]+)`/g)) if (!/\s/.test(m[1].trim()) && !m[1].trim().startsWith('-')) out.add(m[1].trim());
-  for (const m of line.matchAll(/(?:^|[\s(])([A-Za-z]:[\\/][^\s`'"()]+|\.{1,2}[\\/][^\s`'"()]+)/g)) out.add(m[1]);
-  return [...out];
 }
 
 function resolveFrom(p: string, roots: string[], reportDir: string): string[] {

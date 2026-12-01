@@ -4,7 +4,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { resetBoardAfterPurge } from '../store/board-state.ts';
 import { dropQuestionsFrom } from '../store/open-questions.ts';
 import { transaction } from '../store/schema.ts';
 import type { Store } from '../store/store.ts';
@@ -17,7 +16,6 @@ export interface PurgeResult {
   quarantine: string;
   deleted: number[];
   forgotten: number[];
-  boardReset: boolean;
   questions: string[];
 }
 
@@ -63,7 +61,8 @@ function withQuarantine<T>(store: Store, fn: () => T, mustExist = false): T {
  * (log/rewind.ts cleanRewound); the two differ only in how they choose rows and memories. The rows are copied into
  * the quarantine first and committed there on their own, so a failure in between leaves them in both places
  * rather than in neither; then one transaction in the main DB removes them, blocks their identifiers and
- * invalidates the memories; then the file traces go, and the board and open questions that came from them.
+ * invalidates the memories; then the file traces go, and the open questions that came from them (the situation board is
+ * made from the DB when it is shown, so nothing of it is kept to empty).
  * With no rows, only the memories are invalidated.
  */
 export function deleteLogRows(store: Store, logIds: number[], memoryIds: number[], reason: string): PurgeResult {
@@ -71,7 +70,7 @@ export function deleteLogRows(store: Store, logIds: number[], memoryIds: number[
   const at = nowIso();
   if (!ids.length) {
     const { forgotten } = store.dropLogRows([], memoryIds, reason, at);
-    return { quarantine: '', deleted: [], forgotten, boardReset: false, questions: [] };
+    return { quarantine: '', deleted: [], forgotten, questions: [] };
   }
   const json = JSON.stringify(ids);
   const present = Number((store.db.prepare('SELECT count(*) AS n FROM raw_log WHERE id IN (SELECT value FROM json_each(?))').get(json) as { n: number }).n);
@@ -93,14 +92,12 @@ export function deleteLogRows(store: Store, logIds: number[], memoryIds: number[
   // away, and the WAL written back (best effort: an open reader can keep it from being emptied).
   const secure = (store.db.prepare('PRAGMA secure_delete').get() as { secure_delete: number }).secure_delete;
   store.db.exec('PRAGMA secure_delete = ON');
-  // The board and open questions are rewritten inside the same window: their old text came from these rows.
+  // The open questions are rewritten inside the same window: their old text came from these rows.
   let forgotten: number[];
-  let boardReset: boolean;
   let questions: string[];
   try {
     ({ forgotten } = store.dropLogRows(ids, memoryIds, reason, at));
     store.db.exec("INSERT INTO raw_log_fts (raw_log_fts) VALUES ('optimize')");
-    boardReset = resetBoardAfterPurge(store, ids[0]);
     questions = dropQuestionsFrom(store, ids);
   } finally {
     store.db.exec(`PRAGMA secure_delete = ${secure ? 'ON' : 'OFF'}`);
@@ -110,7 +107,7 @@ export function deleteLogRows(store: Store, logIds: number[], memoryIds: number[
   } catch {
     // Busy: the next automatic checkpoint writes it back.
   }
-  return { quarantine: quarantinePath(store), deleted: ids, forgotten, boardReset, questions };
+  return { quarantine: quarantinePath(store), deleted: ids, forgotten, questions };
 }
 
 export interface RestoreRow {
@@ -126,7 +123,7 @@ export interface RestoreRow {
 /**
  * Puts quarantined rows (log ids from..to, the latest copy of each) back into the log and off the block list.
  * The text moves inside SQLite; only the search index needs it in memory here, and it is never printed.
- * Memories invalidated by the deletion stay invalidated, and the board is not rewritten for them.
+ * Memories invalidated by the deletion stay invalidated.
  */
 export function restorePurged(store: Store, from: number, to: number, dryRun = true): RestoreRow[] {
   return withQuarantine(

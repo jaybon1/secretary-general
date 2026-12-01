@@ -1,14 +1,14 @@
 /**
  * The conditions of action memories that code can check by itself (feature todo-summary), no model: a date come, a
- * delegated task finished (tasks), a commit in main (git merge-base --is-ancestor), a question the user answered (the open-question
- * list's closed record). A waiting condition found met is marked 'met' by the prompt hook; a 'text' condition is left to the board model and the
- * secretary. Run by the prompt hook before it builds the summary (todo-summary.ts).
+ * work closed (works: 완료·취소), a commit in main (git merge-base --is-ancestor), a question the user answered (the open-question
+ * list's closed record). A waiting condition found met is marked 'met' by the prompt hook; a 'text' condition is left to the memory consolidation's
+ * look at the to-dos its talk named and to the secretary. Run by the prompt hook before it builds the summary (todo-summary.ts).
  */
 import { execFileSync } from 'node:child_process';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { questionAnswered, resolveQuestionCondition } from '../store/open-questions.ts';
-import { dueDate, type LiveAction, type Store } from '../store/store.ts';
+import { dueDate, isClosed, type LiveAction, type Store } from '../store/store.ts';
 
 /** Whether `hash` is in the main branch of the secretary's own repository; false when git cannot tell. */
 export function commitInMain(hash: string, root = PROJECT_ROOT): boolean {
@@ -55,8 +55,8 @@ export function conditionMet(store: Store, a: LiveAction, deps: ConditionDeps = 
     case 'date':
       return dueDate(row.cond_value) <= today;
     case 'task_done': {
-      const t = store.getTask(Number(row.cond_value));
-      return !!t && t.status !== 'ready' && t.status !== 'running' && t.status !== 'asking';
+      const w = store.getWork(Number(row.cond_value));
+      return !!w && isClosed(w.status);
     }
     case 'commit_in_main':
       return (deps.commitInMain ?? commitInMain)(row.cond_value);

@@ -1,7 +1,7 @@
 ﻿# 오래 걸릴 수 있는 run-job을 비서의 백그라운드 명령과 떼어 돌리는 공용 함수. run-job.ps1의 -Detach가 dot-source 한다.
-# 왜: 비서가 백그라운드 명령으로 기다리면 시간제한(1시간 이하)에 닿을 때 그 명령과 아래 프로세스가 함께 꺼진다(2026-11-05 확인).
+# 왜: 비서가 백그라운드 명령으로 기다리면 시간제한(58분)에 닿을 때 그 명령과 아래 프로세스가 함께 꺼진다(2026-11-05 확인).
 # 대화 캐시가 1시간이라 시간제한을 더 늘리지 않고, 일은 따로 띄운 뒤 scripts/run-job/wait-job.ps1로 55분($CacheWakeMinutes)씩 나눠 기다린다.
-# 띄운 일의 기록은 이 비서의 기록 폴더(~/.secretary/<비서 번호>/state, common.ps1 Get-SecretaryStateDir)의 bg-jobs/<id>/:
+# 띄운 일의 기록은 이 비서의 상태 폴더(~/.secretary/<비서 번호>/state, common.ps1 Get-SecretaryStateDir)의 bg-jobs/<id>/:
 # job.json(id, pid, script, label, started_at), launch.ps1(띄운 글: 받은 인자를 넣어 스크립트를 부른다), out.txt(출력), err.txt(오류 출력),
 # exit.txt(끝나면 종료 코드). 띄우는 명령이 바로 끝나므로 띄운 프로세스는 그 명령의 시간제한에 걸리지 않는다.
 

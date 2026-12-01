@@ -21,6 +21,7 @@ import { QUARANTINE_FILE, quarantinePath, restorePurged } from '../src/log/log-d
 import { runPreview } from '../src/log/purge-initials.ts';
 import type { LogEntry, Store } from '../src/store/store.ts';
 import { tempStore } from './helpers.ts';
+import { readOpenQuestionState, writeOpenQuestionState } from '../src/store/open-questions.ts';
 
 /** A marker only the "bad" rows hold, to prove their text went nowhere it should not. */
 const BAD = 'ZQXBADMARK';
@@ -134,9 +135,8 @@ test('the hook: the phrase gets only the preview order, the code deletes, and th
   // Linked to the turn only by a race: saved long after it.
   const late = s.remember({ kind: 'fact', content: '나중 기억', sourceLogId: id('p2') }).id;
   s.db.prepare('UPDATE memories SET created_at = ? WHERE id = ?').run(new Date(Date.now() + 3600_000).toISOString(), late);
-  s.setMainAgenda({ name: '시험 일', state: '진행 중', sourceLogId: id('p2') });
-  s.setJson('situation_board', { text: `요약: ${BAD} 이야기`, lastLogId: id('y1'), updatedAt: new Date().toISOString() });
-  s.setJson('open_questions', {
+  const work = s.createWork({ title: '시험 일', mainAgenda: true, sourceLogId: id('p2') }).work.id;
+  writeOpenQuestionState(s, {
     lastLogId: id('a3'),
     open: ['A', 'B'],
     defs: { A: { text: 'A. 지울 질문?', session: 's1', at: rows[4].created_at, logId: id('a2') }, B: { text: 'B. 남을 질문?', session: 's1', at: rows[1].created_at, logId: id('a1') } },
@@ -154,7 +154,7 @@ test('the hook: the phrase gets only the preview order, the code deletes, and th
   assert.match(preview2, new RegExp(`^#${id('p2')} 사용자 \\d+자 · \\d+단어 — \\S( \\S)*$`, 'm'));
   assert.match(preview2, new RegExp(`^#${id('a2')} 비서 \\d+자 · \\d+단어 — \\S( \\S)*$`, 'm'));
   assert.match(preview2, new RegExp(`^무효 처리할 기억\\(그 턴에 저장된 것\\) 1개:\n기억 #${doomed} 8자 · 3단어 — 지 턴 기$`, 'm'));
-  assert.match(preview2, /상황판: 이 대화를 이미 읽었으니/);
+  assert.doesNotMatch(preview2, /상황판/, 'the board keeps nothing to empty');
   assert.match(preview2, /남은 질문에서 뺄 것: A$/m);
   assert.match(preview2, /남은 질문에서 뺄 것: A\n승인 코드: [0-9a-z]{6}\n지우려면 30분 안에 이 코드만 보내세요/);
   assert.doesNotMatch(preview2, new RegExp(`${BAD}|둘째|셋째|지울 턴의 기억`), 'no row or memory text in the list');
@@ -166,7 +166,7 @@ test('the hook: the phrase gets only the preview order, the code deletes, and th
   assert.match(result, new RegExp(`^- #${first} \\d{2}-\\d{2} \\d{2}:\\d{2} 사용자 \\d+자$`, 'm'));
   assert.match(result, new RegExp(`^- #${last} .* 비서 \\d+자$`, 'm'));
   assert.match(result, new RegExp(`^지운 줄 5개 \\(#${first}~#${last}\\), 무효 처리한 기억: #${doomed}$`, 'm'));
-  assert.match(result, /^상황판: 비웠어요[^\n]*남은 질문에서 뺀 것: A$/m);
+  assert.match(result, /^남은 질문에서 뺀 것: A$/m);
   assert.match(result, /\/clear/, 'same session: the context still holds it');
   assert.doesNotMatch(result, new RegExp(`<secretary-(memory|board|continuity|usage|purge>)|${BAD}|둘째|셋째|지울 턴의 기억`));
   assert.deepEqual(sessionUuids(s, 's1'), ['p1', 'a1']);
@@ -176,10 +176,8 @@ test('the hook: the phrase gets only the preview order, the code deletes, and th
   assert.equal(s.getMemory(old)?.valid_to, null);
   assert.equal(s.getMemory(late)?.valid_to, null);
   assert.equal(s.mainAgenda()[0].source_log_id, null);
-  const board = s.getJson<{ text: string; lastLogId: number }>('situation_board')!;
-  assert.equal(board.text, '');
-  assert.ok(board.lastLogId < id('y1'), 'the rewrite reads the remaining rows again');
-  const q = s.getJson<{ open: string[]; defs: Record<string, unknown> }>('open_questions')!;
+  assert.deepEqual(s.workEvents(work).map((e) => e.source_log_id), [null, null], 'the history rows lose the link too');
+  const q = readOpenQuestionState(s)!;
   assert.deepEqual(q.open, ['B']);
   assert.deepEqual(Object.keys(q.defs), ['B']);
 
@@ -319,19 +317,16 @@ test('the quarantine grows by appending, may be deleted any time, and rows can b
   assert.equal(count(), 3);
 });
 
-// [늘 남김] 없으면 놓치는 실수: 지운 대화의 id가 새 대화에 다시 쓰여, 기억 정리·상황판이 읽은 자리가 어긋나 새 대화를 건너뛴다(대화 지우기).
+// [늘 남김] 없으면 놓치는 실수: 지운 대화의 id가 새 대화에 다시 쓰여, 기억 정리·남은 질문이 읽은 자리가 어긋나 새 대화를 건너뛴다(대화 지우기).
 test('deleting the newest rows: their ids are not handed out again, so watermarks stay where they are', () => {
   clock = Date.now() - 30_000;
   const s = tempStore();
   s.appendLog([row('t', 'p1', 'user', '질문'), row('t', 'a1', 'assistant', '답'), row('t', 'p2', 'user', `질문 ${BAD}`), row('t', 'a2', 'assistant', '답')]);
   s.markConsolidated(4);
-  s.setJson('situation_board', { text: '요약: 옛 판', lastLogId: 2, updatedAt: new Date().toISOString() });
-  s.setJson('open_questions', { lastLogId: 4, open: [], defs: {} });
-  const r = executePurge(s, planPurge(s, { kind: 'turns', n: 1 }, { sessionId: 't', dirs: [] }) as PurgePlan);
-  assert.equal(r.boardReset, false, 'the board had not read them');
+  writeOpenQuestionState(s, { lastLogId: 4, open: [], defs: {} });
+  executePurge(s, planPurge(s, { kind: 'turns', n: 1 }, { sessionId: 't', dirs: [] }) as PurgePlan);
   assert.equal(s.consolidatedThrough(), 4);
-  assert.equal(s.getJson<{ lastLogId: number }>('open_questions')!.lastLogId, 4);
-  assert.equal(s.getJson<{ lastLogId: number }>('situation_board')!.lastLogId, 2);
+  assert.equal(readOpenQuestionState(s)!.lastLogId, 4);
   s.appendLog([row('t', 'p3', 'user', '새 질문')]);
   assert.deepEqual(s.logAfter(2).map((e) => e.id), [5], 'a new id, not 3');
   assert.equal(s.stats().unconsolidated, 1, 'the new row is not taken as consolidated');

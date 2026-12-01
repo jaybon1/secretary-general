@@ -4,16 +4,16 @@
                  ┌─ SessionStart 훅 ─→ 핵심 프로필·주요 현안 주입 (프로필 상한 ~2,000 토큰, 매 세션 동일 → 캐시 효율)
 Claude Code ─────┼─ UserPromptSubmit 훅 ─→ 관련 기억 자동 검색·주입 (상한 ~2,500 토큰, 세션 안에서 같은 기억은 한 번만) · 새 세션의 첫 질문엔 상황판 · 기능별 알림
 (비서 본체)      ├─ Stop 훅 ─→ 대화 원문을 raw_log에 저장 (LLM 토큰 0) · 남은 질문 목록 갱신 · 답 형식 검사
-                 └─ MCP 도구 ─→ remember / recall / forget / update_profile / set_main_agenda / search_log / …
+                 └─ MCP 도구 ─→ remember / recall / forget / update_profile / update_work / search_log / …
                                         │
                               secretary.db (단일 파일)
                               ├ profile      핵심 프로필 (버전 관리)
-                              ├ main_agenda     주요 현안 (줄마다 이력)
                               ├ memories     기억 (무효화는 valid_to, 덮어쓰지 않음)
                               ├ raw_log      대화 원문 아카이브
                               ├ memory_vectors 의미 검색용 기억 벡터
+                              ├ works·work_events·workspaces 업무 장부(주요 현안 표시 포함)와 이력, 작업 공간
                               ├ usage_log    주입 토큰 기록
-                              └ meta         상황판·남은 질문 등 설정 키·값
+                              └ meta         새 세션의 상황판 기다림 표시 등 설정 키·값
 ```
 
 검색 파이프라인: `FTS5 후보 (무료)` → `재정렬` → `의미 검색 결과와 합치기` → `토큰 예산 패킹`.
@@ -92,8 +92,8 @@ Claude Code ─────┼─ UserPromptSubmit 훅 ─→ 관련 기억 자�
 | `semantic-search/` | 의미 검색: 띄우기·묻기(`client.ts`), 이름·파일 위치, 장애 기록·알림, 의미 검색 서버 프로세스 |
 | `mcp/` | 기억 MCP 서버와 도구(기억, 주요 현안, 위임) |
 | `hooks/` | 훅: 훅 실행(`run-hook.ts`), 세션 시작 글, 질문마다 붙는 알림 목록(`prompt-notices.ts`)과 기억 주입·컨텍스트 크기 알림 |
-| `session-continuity/` | 상황판(`situation-board.ts`), 새 세션에 주는 글, 세션 이관 |
-| `staff/` | 반복 일 담당자(`memory-consolidation.json` 기억 정리, `situation-board.json` 상황판): 공급자·모델·추론 수준·허용 도구를 담당자 파일 한 곳에 두고(`staff.ts`), 띄우기와 실행 기록 |
+| `session-continuity/` | DB로 만드는 상황판(`situation-board.ts`), 새 세션 첫 질문에 붙이기, 세션 이관 |
+| `staff/` | 반복 일 담당자(`memory-consolidation.json` 기억 정리, `memory-review.json` 정리 검수): 공급자·모델·추론 수준·허용 도구를 담당자 파일 한 곳에 두고(`staff.ts`), 띄우기와 실행 기록 |
 | `mistake-guards/` | 실수 막기 장치(기능 `mistake-guards`): Stop 훅의 답 검사(`stop-guard.ts`, `answer-checks.ts`), 지어낸 말 목록, 폴더 위치 막기, 되풀이 알림 |
 | `phone-push/` | 끝 알림(기능 `phone-push`): 답의 첫 줄을 ntfy 서버로 보냄(`ntfy.ts`) |
 | `dashboard/` | 대시보드(기능 `dashboard`): 자료 모으기, 웹 서버, 결과물 읽기 전용 보기, 설정(`this-secretary.local.json`의 `dashboard` 키), "상태" 글 |

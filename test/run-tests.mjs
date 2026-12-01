@@ -13,7 +13,22 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const files = process.argv.slice(2);
 if (!files.length) files.push('test/*.test.ts');
 
-/** The repository's untracked and ignored entries (other worktrees under .claude/worktrees/ left out); null outside git. */
+/**
+ * The real secretary's own database (this runner's environment, not the tests'). The secretary working in this folder while
+ * the tests run makes ignored files beside it for a moment (secretary.db.semantic-search-misses.json, its -wal…): those
+ * are not the tests', so they are not counted as left over.
+ */
+const REAL_DB = path.resolve(process.env.SECRETARY_DB ?? path.join(ROOT, 'secretary.db'));
+const besideRealDb = (p) => {
+  const full = path.resolve(ROOT, p);
+  const name = path.basename(REAL_DB);
+  return path.dirname(full).toLowerCase() === path.dirname(REAL_DB).toLowerCase() && /^[.-]/.test(path.basename(full).slice(name.length)) && path.basename(full).toLowerCase().startsWith(name.toLowerCase());
+};
+
+/**
+ * The repository's untracked and ignored entries (other worktrees under .claude/worktrees/ left out, and the ignored files
+ * beside the real database); null outside git.
+ */
 function repoEntries() {
   const r = spawnSync('git', ['status', '--porcelain=v1', '--ignored', '-z'], { cwd: ROOT, encoding: 'utf8' });
   if (r.status !== 0) return null;
@@ -21,6 +36,7 @@ function repoEntries() {
     r.stdout
       .split('\0')
       .filter((e) => /^(\?\?|!!) /.test(e))
+      .filter((e) => !(e.startsWith('!! ') && besideRealDb(e.slice(3))))
       .map((e) => e.slice(3))
       .filter((p) => !p.startsWith('.claude/worktrees/')),
   );

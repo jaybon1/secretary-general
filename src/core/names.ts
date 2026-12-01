@@ -26,7 +26,6 @@ export const CLI = {
   rewindClean: 'rewind-clean',
   purgeLog: 'purge-log',
   catchUpTranscripts: 'catch-up-transcripts',
-  situationBoardUpdate: 'situation-board-update',
   situationBoardShow: 'situation-board-show',
   idleJobs: 'idle-jobs',
   memoryConsolidation: 'memory-consolidation',
@@ -43,6 +42,7 @@ export const CLI = {
   workerAgent: 'worker-agent',
   jobStall: 'job-stall',
   backupRecord: 'backup-record',
+  secretaryNotice: 'secretary-notice',
 } as const;
 
 /** The prompt hook's notices (hooks/prompt-notices.ts; features.json notices). */
@@ -51,6 +51,7 @@ export const NOTICE = {
   subscriptionRouting: 'subscription-routing',
   setupCheck: 'setup-check',
   watchMissing: 'watch-missing',
+  workEvents: 'work-events',
   contextSize: 'context-size',
   memoryConsolidation: 'memory-consolidation',
   rewind: 'rewind',
@@ -60,9 +61,19 @@ export const NOTICE = {
   answerCheckWarn: 'answer-check-warn',
   questionLabel: 'question-label',
   todoSummary: 'todo-summary',
-  jobStall: 'job-stall',
-  stopHookError: 'stop-hook-error',
+  secretaryNotices: 'secretary-notices',
+  answerTurn: 'answer-turn',
 } as const;
+
+/** The secretary's own MCP tools other places name (hooks read a turn's tool calls by them: answer-compose/). */
+export const TOOL = {
+  composeAnswer: 'compose_answer',
+  /** Outside work: a one-time allowance on the user's words, rules per work or workspace (outward-gate/; the hook's refusal names it). */
+  outwardGate: 'outward_gate',
+} as const;
+
+/** A tool of the secretary's MCP server as the transcript names it (mcp__secretary__<tool>). */
+export const mcpToolName = (tool: string) => `mcp__secretary__${tool}`;
 
 /** The install check's items (setup/check-items.ts; features.json checks, `setup-check --skip`). */
 export const CHECK = {
@@ -99,8 +110,8 @@ export const TASK = {
 
 /** The staff members: src/staff/<name>.json, run through run-job -Staff <name> in workspaces/_staff/<name>. */
 export const STAFF = {
-  situationBoard: 'situation-board',
   memoryConsolidation: 'memory-consolidation',
+  memoryReview: 'memory-review',
 } as const;
 
 /** The feature ids (features.json) the code itself asks about: whether the feature is turned on. */
@@ -110,6 +121,29 @@ export const FEATURE = {
   dashboard: 'dashboard',
   mistakeGuards: 'mistake-guards',
   todoSummary: 'todo-summary',
+  noticeWake: 'notice-wake',
+  answerCompose: 'answer-compose',
+  outwardGate: 'outward-gate',
+} as const;
+
+/**
+ * The sources of the secretary's notices (secretary_notices.source, src/secretary-notices/): scripts pass them to
+ * `secretary-notice add --source`, the phone-push settings' noticeSources pick them, and the prompt hook finds each one's
+ * words in .agents/hook-notices/ by them. A new scheduled job may use a name of its own.
+ */
+export const NOTICE_SOURCE = {
+  jobStall: 'job-stall',
+  workerWatch: 'worker-watch',
+  waitJob: 'wait-job',
+  memoryConsolidation: 'memory-consolidation',
+  dbBackup: 'db-backup',
+  hookError: 'hook-error',
+  /** A work going or waiting on the user with no history for long (idle/work-checks.ts). */
+  workStall: 'work-stall',
+  /** A work whose runs failed several times in a row (idle/work-checks.ts). */
+  workFailing: 'work-failing',
+  /** A work going or waiting on the user whose rows under it have all closed (idle/work-checks.ts). */
+  workChildrenDone: 'work-children-done',
 } as const;
 
 /** The tags the hooks wrap what they inject in: `<secretary-…>` (AGENTS.md says what each asks of the secretary). */
@@ -119,8 +153,6 @@ export const TAG = {
   status: 'secretary-status',
   resultPaths: 'secretary-paths',
   situationBoard: 'secretary-board',
-  situationBoardFailure: 'secretary-board-failure',
-  continuity: 'secretary-continuity',
   memory: 'secretary-memory',
   semanticSearchServer: 'secretary-semantic-search-server',
   watch: 'secretary-watch',
@@ -138,6 +170,7 @@ export const TAG = {
   consolidateReport: 'secretary-consolidate-report',
   todoSummary: 'secretary-todo',
   todoDue: 'secretary-todo-due',
-  jobStall: 'secretary-job-stall',
   hookError: 'secretary-hook-error',
+  notice: 'secretary-notice',
+  turn: 'secretary-turn',
 } as const;

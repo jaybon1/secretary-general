@@ -218,7 +218,7 @@ export const CHECKS: Check[] = [
   {
     id: CHECK.npmPackages,
     label: '패키지(npm install)',
-    fix: '비서 폴더에서 `npm install` (README 설치 2단계). 없으면 기억 서버(MCP)가 뜨지 않는다',
+    fix: '비서 폴더에서 `npm install` (README 설치의 `npm install` 단계). 없으면 기억 서버(MCP)가 뜨지 않는다',
     run: ({ o }) => {
       const deps = Object.keys(readJsonFile<{ dependencies?: Record<string, string> }>(path.join(o.root, 'package.json'))?.dependencies ?? {});
       return missingOf(deps.filter((d) => !fs.existsSync(path.join(o.root, 'node_modules', d, 'package.json'))));

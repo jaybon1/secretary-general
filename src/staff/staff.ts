@@ -24,7 +24,7 @@ import { STAFF } from '../core/names.ts';
 import { readJsonStrict } from '../core/json-file.ts';
 
 export const STAFF_DIR = 'src/staff';
-export const STAFF_NAMES = [STAFF.memoryConsolidation, STAFF.situationBoard] as const;
+export const STAFF_NAMES = [STAFF.memoryConsolidation, STAFF.memoryReview] as const;
 export type StaffName = (typeof STAFF_NAMES)[number];
 /** The folder in the workspaces folder that holds one folder per staff member (an aux folder, not a workspace). */
 export const STAFF_HOME = '_staff';
@@ -46,12 +46,24 @@ export interface StaffConfig {
   /** Built-in tools refused outright (--tools alone left Bash in, 2026-11-05). */
   deniedTools: string[];
   timeoutMinutes: number;
-  /** How long the idle jobs wait after a failed run before trying again (absent: no wait, e.g. the board). */
+  /** How long the idle jobs wait after a failed run before trying again (absent: no wait). */
   retryAfterFailMinutes?: number;
-  /** Its instructions, relative to the secretary folder; absent when its code builds the whole prompt (the board). */
+  /** Its instructions, relative to the secretary folder; absent when its code builds the whole prompt. */
   instructions?: string;
   /** The lines of its folder's AGENTS.md. */
   role: string[];
+  /** The memory consolidation only: whether another Haiku reviews each batch before it is marked (memory/consolidate-review.ts; absent: on). */
+  review?: boolean;
+  /** The memory consolidation only: how much talk one batch hands out (memory/consolidate-settings.ts; absent: 6000). */
+  batchTokens?: number;
+  /** Compact the session after each batch: none · plain · focused (memory/consolidate-settings.ts; absent: none). */
+  compact?: 'none' | 'plain' | 'focused';
+  /** With compact: the file whose sections say what the compact keeps and how the run goes on (src/staff/compact-turns.ts). */
+  compactNotes?: string;
+  /** The memory consolidation only: the turns the secretary saved memories from, shown trimmed (memory/consolidate-settings.ts; absent: false). */
+  trimSavedTurns?: boolean;
+  /** The memory consolidation only: whether the reviewer also reads each topic summary before it is saved (memory/consolidate-review.ts; absent: off). */
+  summaryReview?: boolean;
 }
 
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -79,6 +91,12 @@ export function staffConfigProblems(v: unknown): string[] {
   if (!(typeof c.timeoutMinutes === 'number' && c.timeoutMinutes > 0)) out.push('timeoutMinutes는 양수');
   if (c.retryAfterFailMinutes !== undefined && !(typeof c.retryAfterFailMinutes === 'number' && c.retryAfterFailMinutes > 0)) out.push('retryAfterFailMinutes는 양수(없으면 키를 뺀다)');
   if (!Array.isArray(c.role) || !c.role.every((l) => typeof l === 'string')) out.push('role은 글 줄 목록');
+  if (c.review !== undefined && typeof c.review !== 'boolean') out.push('review는 true/false(없으면 키를 뺀다)');
+  if (c.batchTokens !== undefined && !(Number.isInteger(c.batchTokens) && c.batchTokens >= 500)) out.push('batchTokens는 500 이상 정수(없으면 키를 뺀다)');
+  if (c.trimSavedTurns !== undefined && typeof c.trimSavedTurns !== 'boolean') out.push('trimSavedTurns는 true|false(없으면 키를 뺀다)');
+  if (c.summaryReview !== undefined && typeof c.summaryReview !== 'boolean') out.push('summaryReview는 true|false(없으면 키를 뺀다)');
+  if (c.compact !== undefined && !['none', 'plain', 'focused'].includes(c.compact)) out.push('compact는 none|plain|focused(없으면 키를 뺀다)');
+  if (c.compact !== undefined && c.compact !== 'none' && !c.compactNotes) out.push('compact를 켜면 compactNotes(남길 것·이어서 할 말 파일)가 있어야 함');
   return out;
 }
 

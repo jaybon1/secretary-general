@@ -471,7 +471,424 @@ const MIGRATIONS: Migration[] = [
   `,
   // 2026-11-24 (the user's calls): to-dos end closed, and the secretary does not forget them (migrateActionReviewAndCloses).
   (db) => migrateActionReviewAndCloses(db),
+  // 2026-11-26 (the user's calls): the secretary's notices in one table (src/secretary-notices/). A scheduled task, a script
+  // or a hook's record leaves one row: kind 'wake' (a recent secretary session is woken to answer it) or 'notify' (attached
+  // to the next question, and to the phone only for the sources the phone-push settings pick). status: pending (not
+  // delivered yet), sent (a wake handed to a session), failed (a wake that could not be handed over), seen (the secretary
+  // was shown it), acked (the user said they saw it; only rows with needs_ack wait for this). escalated_at: a wake that
+  // failed for good was sent to the phone channels and left for the next question. dedupe_key keeps one row per event of
+  // a source (a report's time, a record line's time). secretary_notice_cursors: how far each record file was read into rows.
+  `
+  CREATE TABLE secretary_notices (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind              TEXT NOT NULL CHECK (kind IN ('wake', 'notify')),
+    source            TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    body              TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'seen', 'acked')),
+    needs_ack         INTEGER NOT NULL DEFAULT 0 CHECK (needs_ack IN (0, 1)),
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    last_error        TEXT,
+    dedupe_key        TEXT,
+    delivered_session TEXT,
+    claimed_at        TEXT,
+    escalated_at      TEXT,
+    pushed_at         TEXT,
+    seen_at           TEXT,
+    acked_at          TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    UNIQUE (source, dedupe_key)
+  );
+  CREATE INDEX secretary_notices_status ON secretary_notices (status, id);
+  CREATE TABLE secretary_notice_cursors (
+    source     TEXT PRIMARY KEY,
+    through    TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  `,
+  // 2026-11-26 (the user's call): who decided each memory and every conversation row it rests on (migrateMemoryOrigin).
+  (db) => migrateMemoryOrigin(db),
+  // 2026-11-28 (the user's calls): the answer tool's tables and memory ids never handed out again (migrateAnswerTables).
+  (db) => migrateAnswerTables(db),
+  // 2026-11-30 (the user's calls): every piece of work in one table, works, with its history in work_events; tasks and
+  // main_agenda move into it and go (migrateWorks).
+  (db) => migrateWorks(db),
+  // 2026-12-01 (the user's calls): the outside-work rules of a workspace, and the history's kind for them (migrateOutwardRules).
+  (db) => migrateOutwardRules(db),
+  // 2026-12-01: mistake ids never handed out again, and the never-used question origin column goes (migrateMistakeIds).
+  (db) => migrateMistakeIds(db),
+  // 2026-12-01 (the user's calls): the situation board is made from the DB when shown, and the tag boundary checks are
+  // done; their stored state goes (migrateBoardAndTagChecks).
+  (db) => migrateBoardAndTagChecks(db),
 ];
+
+/**
+ * The meta keys of the situation board's model rewrite (2026-12-01, the user's call: the program makes the board from the
+ * DB when a session starts, nothing is kept between): the saved board and its job, the last board with the to-do
+ * sections, the verdicts on its lines, the new to-dos it left unsaved, the board each session was shown.
+ */
+export const OLD_BOARD_KEYS = ['situation_board', 'board_job', 'board_ok_claude_version', 'situation_board_before_todo', 'board_verdicts', 'board_todo_dropped', 'board_todo_unparsed', 'board_reset_at'];
+export const OLD_BOARD_PREFIXES = ['board_shown:'];
+
+/**
+ * Migration 31. (1) The situation board's stored state goes (OLD_BOARD_KEYS, OLD_BOARD_PREFIXES): an old board's text kept
+ * would also hold talk a later "비서 대화 삭제" could no longer empty it of. The sessions' "board waiting" flags
+ * (board_pending:) stay: the first prompt still takes them. (2) memory_tag_checks goes: the memories whose tag boundaries
+ * migration 21 split by spaces were all set by the consolidation, and no step reads the list any more.
+ */
+function migrateBoardAndTagChecks(db: DatabaseSync): void {
+  db.prepare('DELETE FROM meta WHERE key IN (SELECT value FROM json_each(?))').run(JSON.stringify(OLD_BOARD_KEYS));
+  for (const p of OLD_BOARD_PREFIXES) db.prepare('DELETE FROM meta WHERE substr(key, 1, ?) = ?').run(p.length, p);
+  db.exec('DROP TABLE IF EXISTS memory_tag_checks');
+}
+
+/**
+ * Migration 30. (1) mistakes.id gets AUTOINCREMENT, as memories did in migration 27: a mistake deleted at the end
+ * (the answer tool's memory action taken back: deleteMistake) would free its id for the next one, and a mistake number
+ * said in the talk would then name another mistake. Rebuilt from the table's own statement (every column, constraint and
+ * default as it is), every row and id kept, its index made again. (2) session_questions.origin goes: nothing ever wrote or
+ * read it (a question's origin is kept in its answer's fields, structured_messages.json).
+ */
+function migrateMistakeIds(db: DatabaseSync): void {
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mistakes'").get() as { sql: string };
+  const made = table.sql.replace(/^CREATE TABLE\s+"?mistakes"?/i, 'CREATE TABLE mistakes_v30').replace(/\bid\s+INTEGER\s+PRIMARY\s+KEY\b(?!\s+AUTOINCREMENT)/i, 'id INTEGER PRIMARY KEY AUTOINCREMENT');
+  if (!/AUTOINCREMENT/i.test(made)) throw new Error('migration 30: mistakes.id not found in its statement');
+  const extras = db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'mistakes' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all() as Array<{ sql: string }>;
+  const cols = (db.prepare('PRAGMA table_info(mistakes)').all() as Array<{ name: string }>).map((c) => `"${c.name}"`).join(', ');
+  db.exec(made);
+  db.exec(`INSERT INTO mistakes_v30 (${cols}) SELECT ${cols} FROM mistakes ORDER BY id`);
+  db.exec('DROP TABLE mistakes');
+  db.exec('ALTER TABLE mistakes_v30 RENAME TO mistakes');
+  for (const e of extras) db.exec(e.sql);
+  db.exec("DELETE FROM sqlite_sequence WHERE name IN ('mistakes', 'mistakes_v30')");
+  db.exec("INSERT INTO sqlite_sequence (name, seq) SELECT 'mistakes', coalesce(max(id), 0) FROM mistakes");
+  db.exec('ALTER TABLE session_questions DROP COLUMN origin');
+}
+
+/**
+ * Migration 29 (the user's calls 2026-12-01): outside work that cannot be taken back (sending, posting, uploading,
+ * deleting in an outside service, paying) is stopped unless a rule says to go ahead (outward-gate/). A workspace keeps its
+ * default rules in a column of its own, outward_rules (a JSON list; only the secretary's tool writes it: a work session
+ * has no way to); a work keeps its own in its meta. What was allowed and every rule changed is a work_events row of the
+ * new kind '바깥 일': the table is made again with that kind in its CHECK list, every row and id kept.
+ */
+function migrateOutwardRules(db: DatabaseSync): void {
+  db.exec('ALTER TABLE workspaces ADD COLUMN outward_rules TEXT CHECK (outward_rules IS NULL OR json_valid(outward_rules))');
+  const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'work_events'").get() as { seq: number } | undefined;
+  db.exec(`
+    CREATE TABLE work_events_v29 (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      work_id       INTEGER NOT NULL REFERENCES works (id),
+      kind          TEXT NOT NULL CHECK (kind IN ('상태', '보고', '실패', '회차', '주요 현안', '바깥 일')),
+      status        TEXT,
+      text          TEXT NOT NULL DEFAULT '',
+      actor         TEXT NOT NULL,
+      source_log_id INTEGER REFERENCES raw_log (id),
+      handled_at    TEXT,
+      created_at    TEXT NOT NULL
+    );
+    INSERT INTO work_events_v29 (id, work_id, kind, status, text, actor, source_log_id, handled_at, created_at)
+      SELECT id, work_id, kind, status, text, actor, source_log_id, handled_at, created_at FROM work_events ORDER BY id;
+    DROP TABLE work_events;
+    ALTER TABLE work_events_v29 RENAME TO work_events;
+    CREATE INDEX work_events_work ON work_events (work_id, id);
+    CREATE INDEX work_events_unhandled ON work_events (handled_at, id);
+    DELETE FROM sqlite_sequence WHERE name IN ('work_events', 'work_events_v29');
+  `);
+  // The next id goes on from where it was (a row deleted at the end never gives its id again).
+  db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'work_events', max(coalesce(max(id), 0), ?) FROM work_events").run(seq?.seq ?? 0);
+}
+
+/** The works table, its history and the rules its triggers hold (store/works.ts reads and writes them). */
+const WORKS_TABLES = `
+  CREATE TABLE works (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id       INTEGER REFERENCES works (id),
+    position        INTEGER NOT NULL DEFAULT 0,
+    title           TEXT NOT NULL,
+    goal            TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL CHECK (status IN ('할 일', '진행', '사용자 차례', '미룸', '운영 중', '완료', '취소')),
+    executor        TEXT CHECK (executor IN ('비서', '서브에이전트', 'run-job', '업무 세션', '외부 프로그램')),
+    workspace_id    INTEGER REFERENCES workspaces (id),
+    name            TEXT,
+    output_dir      TEXT,
+    session_ref     TEXT,
+    result          TEXT,
+    evidence        TEXT,
+    defer_condition TEXT,
+    main_agenda     INTEGER NOT NULL DEFAULT 0 CHECK (main_agenda IN (0, 1)),
+    meta            TEXT CHECK (meta IS NULL OR json_valid(meta)),
+    source_log_id   INTEGER REFERENCES raw_log (id),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (workspace_id, output_dir)
+  );
+  CREATE INDEX works_parent ON works (parent_id, position, id);
+  CREATE INDEX works_status ON works (status, updated_at);
+  CREATE INDEX works_session ON works (session_ref);
+  CREATE TABLE work_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id       INTEGER NOT NULL REFERENCES works (id),
+    kind          TEXT NOT NULL CHECK (kind IN ('상태', '보고', '실패', '회차', '주요 현안')),
+    status        TEXT,
+    text          TEXT NOT NULL DEFAULT '',
+    actor         TEXT NOT NULL,
+    source_log_id INTEGER REFERENCES raw_log (id),
+    handled_at    TEXT,
+    created_at    TEXT NOT NULL
+  );
+  CREATE INDEX work_events_work ON work_events (work_id, id);
+  CREATE INDEX work_events_unhandled ON work_events (handled_at, id);
+  CREATE TRIGGER works_rules_insert BEFORE INSERT ON works BEGIN
+    SELECT RAISE(ABORT, '미룸은 다시 꺼낼 조건(defer_condition)이 있어야 해요') WHERE NEW.status = '미룸' AND trim(coalesce(NEW.defer_condition, '')) = '';
+    SELECT RAISE(ABORT, '완료·취소는 근거(evidence)가 있어야 해요') WHERE NEW.status IN ('완료', '취소') AND trim(coalesce(NEW.evidence, '')) = '';
+    SELECT RAISE(ABORT, '상위 업무가 완료라 그 아래에 열린 업무를 둘 수 없어요') WHERE NEW.status NOT IN ('완료', '취소') AND NEW.parent_id IS NOT NULL AND (SELECT status FROM works WHERE id = NEW.parent_id) = '완료';
+  END;
+  CREATE TRIGGER works_rules_update BEFORE UPDATE OF status, defer_condition, evidence, parent_id ON works BEGIN
+    SELECT RAISE(ABORT, '미룸은 다시 꺼낼 조건(defer_condition)이 있어야 해요') WHERE NEW.status = '미룸' AND trim(coalesce(NEW.defer_condition, '')) = '';
+    SELECT RAISE(ABORT, '완료·취소는 근거(evidence)가 있어야 해요') WHERE NEW.status IN ('완료', '취소') AND trim(coalesce(NEW.evidence, '')) = '';
+    SELECT RAISE(ABORT, '하위 업무가 모두 완료·취소여야 완료로 바꿀 수 있어요') WHERE NEW.status = '완료' AND EXISTS (SELECT 1 FROM works c WHERE c.parent_id = NEW.id AND c.status NOT IN ('완료', '취소'));
+    SELECT RAISE(ABORT, '상위 업무가 완료라 그 아래에 열린 업무를 둘 수 없어요') WHERE NEW.status NOT IN ('완료', '취소') AND NEW.parent_id IS NOT NULL AND (SELECT status FROM works WHERE id = NEW.parent_id) = '완료';
+  END;
+`;
+
+/**
+ * Migration 28 (the user's calls 2026-11-30): one table for every piece of work, whoever does it (the secretary, a
+ * subagent, a run-job, a work session, an outside program), one row per work and a plan's steps as rows under it
+ * (parent_id, any depth; position orders siblings). Its status is one of seven words; deferring needs a condition,
+ * closing needs evidence, and a work is done only once every row under it is done or cancelled (triggers). The main
+ * agenda is a column the user sets. work_events keeps the history (status changes, reports, failures, a repeated
+ * work's runs); handled_at stays empty on what still needs the secretary.
+ *
+ * Moved, nothing dropped: every tasks row keeps its id (a work session's work: ready 할 일, running 진행, asking 사용자 차례,
+ * done 완료, cancelled 취소; failed was final, so it is 취소 with a 실패 event holding its result); each main-agenda item becomes one
+ * row (no executor: a group of work) numbered after the last task, with its latest state (진행 중 진행, 사용자 차례, 보류 미룸 with
+ * its note as the condition, 운영 중, 끝남 완료, 지움 취소), the main agenda on while it was on the board, its latest note kept
+ * in meta (in the evidence once closed), and every row of its history as a 상태 event. memory_actions gets work_id (a
+ * to-do tied to a work); a task_done condition's value already names a works id, since the ids are kept.
+ */
+function migrateWorks(db: DatabaseSync): void {
+  db.exec(WORKS_TABLES);
+  const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  const add = db.prepare(`INSERT INTO works (id, parent_id, position, title, goal, status, executor, workspace_id, name, output_dir, session_ref,
+      result, evidence, defer_condition, main_agenda, meta, source_log_id, created_at, updated_at)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const event = db.prepare(`INSERT INTO work_events (work_id, kind, status, text, actor, source_log_id, handled_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  let position = 0;
+  let lastId = 0;
+  if (has('tasks')) {
+    const TASK_STATUS: Record<string, string> = { ready: '할 일', running: '진행', asking: '사용자 차례', done: '완료', cancelled: '취소', failed: '취소' };
+    const tasks = db.prepare('SELECT * FROM tasks ORDER BY id').all() as Array<{
+      id: number; workspace_id: number; name: string; title: string; goal: string; output_dir: string; status: string;
+      session_ref: string | null; result: string | null; created_at: string; updated_at: string;
+    }>;
+    for (const t of tasks) {
+      const status = TASK_STATUS[t.status] ?? '취소';
+      const closed = status === '완료' || status === '취소';
+      const evidence = !closed ? null : t.status === 'failed' ? '옛 tasks에서 옮김(실패로 끝난 업무)' : '옛 tasks에서 옮김';
+      add.run(t.id, ++position, t.title, t.goal, status, '업무 세션', t.workspace_id, t.name, t.output_dir, t.session_ref, t.result, evidence, null, 0, null, null, t.created_at, t.updated_at);
+      if (t.status === 'failed') event.run(t.id, '실패', null, t.result ?? '', '비서', null, t.updated_at, t.updated_at);
+      lastId = Math.max(lastId, t.id);
+    }
+    db.exec('DROP TABLE tasks');
+  }
+  if (has('main_agenda')) {
+    const AGENDA_STATUS: Record<string, string> = { '진행 중': '진행', '사용자 차례': '사용자 차례', 보류: '미룸', '운영 중': '운영 중', 끝남: '완료', 지움: '취소' };
+    const rows = db.prepare('SELECT * FROM main_agenda ORDER BY id').all() as Array<{ id: number; name: string; state: string; note: string; source_log_id: number | null; created_at: string }>;
+    const byName = new Map<string, typeof rows>();
+    for (const r of rows) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+    // In order of first appearance, as the board showed them; the history after, in its own order (event ids follow time).
+    const workOf = new Map<string, number>();
+    for (const [name, history] of byName) {
+      const first = history[0];
+      const last = history.at(-1)!;
+      const status = AGENDA_STATUS[last.state] ?? '진행';
+      const note = last.note.trim();
+      const closed = status === '완료' || status === '취소';
+      const id = ++lastId;
+      add.run(
+        id, ++position, name, '', status, null, null, null, null, null, null,
+        closed ? `옛 주요 현안에서 옮김(${last.state})${note ? `: ${note}` : ''}` : null,
+        status === '미룸' ? note || '옛 주요 현안에서 보류(다시 꺼낼 조건이 적혀 있지 않음)' : null,
+        closed ? 0 : 1,
+        !closed && status !== '미룸' && note ? JSON.stringify({ note }) : null,
+        first.source_log_id, first.created_at, last.created_at,
+      );
+      workOf.set(name, id);
+    }
+    for (const h of rows) event.run(workOf.get(h.name)!, '상태', AGENDA_STATUS[h.state] ?? '진행', h.note, '비서', h.source_log_id, h.created_at, h.created_at);
+    db.exec('DROP TABLE main_agenda');
+  }
+  db.exec("DELETE FROM sqlite_sequence WHERE name IN ('works', 'work_events')");
+  db.exec("INSERT INTO sqlite_sequence (name, seq) SELECT 'works', coalesce(max(id), 0) FROM works");
+  db.exec("INSERT INTO sqlite_sequence (name, seq) SELECT 'work_events', coalesce(max(id), 0) FROM work_events");
+  if (has('memory_actions')) db.exec('ALTER TABLE memory_actions ADD COLUMN work_id INTEGER REFERENCES works (id)');
+}
+
+/**
+ * Migration 27, three parts (the user's calls 2026-11-28).
+ * (1) structured_messages: a message kept as the fields it was made from, one row per draft. kind is what it is (first
+ * 'secretary_answer', the answer tool's drafts: answer-compose/); json the fields as given, markdown what was made of
+ * them. Once the Stop hook finds the answer that went out is the draft (whitespace aside), markdown is emptied (the
+ * conversation row raw_log_id holds the text); one that went out otherwise keeps it, to be compared later.
+ * (2) session_questions: the questions a session asked and waits on (asked_by: who asked, 'secretary' for now; asked_to:
+ * who is to answer, 'user'), in place of the meta value open_questions (store/open-questions.ts). One open row per label,
+ * one closed row per label (the latest close), as the meta value kept them; what was in it moves here, nothing dropped.
+ * Where the Stop hook has read the conversation to stays in meta (open_questions_cursor).
+ * (3) memories.id gets AUTOINCREMENT, as raw_log did in migration 11: a memory row deleted at the end would free its id
+ * for the next one, and a memory number said in the talk would then name another memory. Rebuilt from the table's own
+ * statement (its later columns included), every row and id kept, its indexes made again.
+ */
+function migrateAnswerTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE structured_messages (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind           TEXT NOT NULL CHECK (kind IN ('secretary_answer')),
+      schema_version INTEGER NOT NULL,
+      session_id     TEXT,
+      turn_id        TEXT,
+      raw_log_id     INTEGER REFERENCES raw_log (id),
+      source         TEXT NOT NULL,
+      json           TEXT NOT NULL,
+      markdown       TEXT,
+      created_at     TEXT NOT NULL
+    );
+    CREATE INDEX structured_messages_turn ON structured_messages (session_id, turn_id, id);
+    CREATE TABLE session_questions (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      asked_by        TEXT NOT NULL,
+      asked_to        TEXT NOT NULL,
+      session_id      TEXT,
+      label           TEXT NOT NULL,
+      short           TEXT,
+      text            TEXT NOT NULL DEFAULT '',
+      origin          TEXT,
+      options         TEXT,
+      state           TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+      close_reason    TEXT CHECK (close_reason IN ('answered', 'not-in-list', 'expired', 'purged')),
+      closed_at       TEXT,
+      closed_log_id   INTEGER,
+      answered_log_id INTEGER,
+      asked_log_id    INTEGER,
+      formerly        TEXT,
+      asked_at        TEXT,
+      updated_at      TEXT NOT NULL,
+      UNIQUE (asked_by, asked_to, state, label)
+    );
+    CREATE INDEX session_questions_asked ON session_questions (asked_log_id);
+  `);
+  // (2) The meta value's questions, as they were.
+  const now = nowIso();
+  const old = db.prepare("SELECT value FROM meta WHERE key = 'open_questions'").get() as { value: string } | undefined;
+  if (old) {
+    let state: {
+      lastLogId?: number;
+      open?: string[];
+      defs?: Record<string, { text?: string; session?: string; at?: string; logId?: number; formerly?: string[]; name?: string }>;
+      closed?: Record<string, { at?: string; reason?: string; evidence?: number; logId?: number; formerly?: string[] }>;
+    } = {};
+    try {
+      state = JSON.parse(old.value);
+    } catch {
+      // An unreadable value is kept under another key rather than lost.
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('open_questions_unreadable', ?)").run(old.value);
+    }
+    const add = db.prepare(`INSERT INTO session_questions
+      (asked_by, asked_to, session_id, label, short, text, state, close_reason, closed_at, closed_log_id, answered_log_id, asked_log_id, formerly, asked_at, updated_at)
+      VALUES ('secretary', 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const list = (v: string[] | undefined) => (v?.length ? JSON.stringify(v) : null);
+    for (const label of new Set(state.open ?? [])) {
+      const d = state.defs?.[label];
+      add.run(d?.session ?? null, label, d?.name ?? null, d?.text ?? '', 'open', null, null, null, null, d?.logId ?? null, list(d?.formerly), d?.at ?? null, now);
+    }
+    const reasons = new Set(['answered', 'not-in-list', 'expired', 'purged']);
+    for (const [label, c] of Object.entries(state.closed ?? {})) {
+      const reason = reasons.has(c.reason ?? '') ? c.reason! : 'expired';
+      const answered = reason === 'answered' ? (c.evidence ?? null) : null;
+      add.run(null, label, null, '', 'closed', reason, c.at ?? now, answered === null ? (c.evidence ?? null) : null, answered, c.logId ?? null, list(c.formerly), null, now);
+    }
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('open_questions_cursor', ?)").run(String(state.lastLogId ?? 0));
+    db.prepare("DELETE FROM meta WHERE key = 'open_questions'").run();
+  }
+  // (3) memories with AUTOINCREMENT, from its own statement.
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'").get() as { sql: string };
+  const made = table.sql.replace(/^CREATE TABLE\s+"?memories"?/i, 'CREATE TABLE memories_v27').replace(/\bid\s+INTEGER\s+PRIMARY\s+KEY\b(?!\s+AUTOINCREMENT)/i, 'id INTEGER PRIMARY KEY AUTOINCREMENT');
+  if (!/AUTOINCREMENT/i.test(made)) throw new Error('migration 27: memories.id not found in its statement');
+  const extras = db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'memories' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all() as Array<{ sql: string }>;
+  const cols = (db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>).map((c) => `"${c.name}"`).join(', ');
+  db.exec(made);
+  db.exec(`INSERT INTO memories_v27 (${cols}) SELECT ${cols} FROM memories ORDER BY id`);
+  db.exec('DROP TABLE memories');
+  db.exec('ALTER TABLE memories_v27 RENAME TO memories');
+  for (const e of extras) db.exec(e.sql);
+  db.exec("DELETE FROM sqlite_sequence WHERE name IN ('memories', 'memories_v27')");
+  db.exec("INSERT INTO sqlite_sequence (name, seq) SELECT 'memories', coalesce(max(id), 0) FROM memories");
+}
+
+/**
+ * Migration 26. memories.origin: who decided what a memory says, user_said (the user said it) · user_chose (the user
+ * picked it: a labelled answer or an option) · assistant_proposed (the secretary recommended it) · assistant_did (the
+ * secretary took it on its own); NULL when not known. memories.evidence_log_ids: a JSON array of the conversation rows
+ * it rests on besides its own source_log_id, carried over from the memories it replaced, so a rewrite or a merge never
+ * loses where its parts came from.
+ *
+ * Existing rows are filled only where the database already tells: a decision whose quote of the user's words was found
+ * is the user's (picked when the quote is a labelled answer like "b1"), a memory written "비서가 … 권함" or "비서가 …
+ * 정해 진행" is the secretary's; the rest stay NULL. Evidence: the found quote's row when it is another row, and the rows
+ * of every memory it replaced (superseded_by), through the whole chain. No row is changed otherwise.
+ */
+function migrateMemoryOrigin(db: DatabaseSync): void {
+  db.exec(`
+    ALTER TABLE memories ADD COLUMN origin TEXT CHECK (origin IN ('user_said', 'user_chose', 'assistant_proposed', 'assistant_did'));
+    ALTER TABLE memories ADD COLUMN evidence_log_ids TEXT;
+  `);
+  const rows = db.prepare('SELECT id, kind, content, source_log_id, superseded_by FROM memories ORDER BY id').all() as Array<{ id: number; kind: string; content: string; source_log_id: number | null; superseded_by: number | null }>;
+  const quotes = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_quotes'").get()
+    ? new Map((db.prepare("SELECT memory_id, quote, log_id FROM memory_quotes WHERE status = 'found'").all() as Array<{ memory_id: number; quote: string; log_id: number | null }>).map((q) => [q.memory_id, q]))
+    : new Map<number, { quote: string; log_id: number | null }>();
+  const setOrigin = db.prepare('UPDATE memories SET origin = ? WHERE id = ?');
+  const setEvidence = db.prepare('UPDATE memories SET evidence_log_ids = ? WHERE id = ?');
+  const replacedBy = new Map<number, number[]>();
+  for (const r of rows) if (r.superseded_by !== null) replacedBy.set(r.superseded_by, [...(replacedBy.get(r.superseded_by) ?? []), r.id]);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const evidence = new Map<number, number[]>();
+  // Oldest first: a memory replaced was made before what replaced it, so its own rows are known when they are carried.
+  const rowsOf = (id: number, seen: Set<number>): number[] => {
+    if (evidence.has(id)) return evidence.get(id)!;
+    const out = new Set<number>();
+    const q = quotes.get(id);
+    if (q?.log_id) out.add(q.log_id);
+    for (const old of replacedBy.get(id) ?? []) {
+      if (seen.has(old)) continue;
+      seen.add(old);
+      const o = byId.get(old)!;
+      if (o.source_log_id !== null) out.add(o.source_log_id);
+      for (const x of rowsOf(old, seen)) out.add(x);
+    }
+    const self = byId.get(id)?.source_log_id;
+    if (self !== null && self !== undefined) out.delete(self);
+    const list = [...out].sort((a, b) => a - b);
+    evidence.set(id, list);
+    return list;
+  };
+  for (const r of rows) {
+    const q = quotes.get(r.id);
+    // A decision is the user's only with its quote found; the words about the secretary are read on other kinds only (a
+    // decision often names a recommendation it took or turned down).
+    const origin =
+      r.kind === 'decision' ? (q ? (/^\s*[a-z]{1,3}\d{1,2}\b/i.test(q.quote) ? 'user_chose' : 'user_said') : null)
+      : r.kind === 'summary' ? null
+      : /비서가\s[^.。]{0,80}?권(함|했|한다)/u.test(r.content) ? 'assistant_proposed'
+      : /비서가\s[^.。]{0,80}?정해\s?(진행|넣|줄|바꿨|했)/u.test(r.content) ? 'assistant_did'
+      : null;
+    if (origin) setOrigin.run(origin, r.id);
+    // A topic summary rests on its topic's memories, not on rows: it gets none.
+    const ev = r.kind === 'summary' ? [] : rowsOf(r.id, new Set([r.id]));
+    if (ev.length) setEvidence.run(JSON.stringify(ev), r.id);
+  }
+}
 
 /**
  * Migration 24. (1) memory_actions.review_at: the local date ("YYYY-MM-DD") the secretary looks at one of its own to-dos

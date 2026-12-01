@@ -123,6 +123,11 @@ export function saveQuote(store: Store, memoryId: number, quote: string, found: 
     .run(memoryId, quote.trim(), pending ? 'pending' : found ? 'found' : 'missing', !pending && found ? found.logId : null, !pending && found ? found.line : null, pending ? null : nowIso());
 }
 
+/** A memory's quote dropped (it was written again as another kind than a decision). */
+export function dropQuote(store: Store, memoryId: number): void {
+  store.db.prepare('DELETE FROM memory_quotes WHERE memory_id = ?').run(memoryId);
+}
+
 export function quoteOf(store: Store, memoryId: number): QuoteRow | undefined {
   return store.db.prepare('SELECT * FROM memory_quotes WHERE memory_id = ?').get(memoryId) as QuoteRow | undefined;
 }

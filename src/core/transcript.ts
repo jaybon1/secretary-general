@@ -96,6 +96,16 @@ export function tailLines(file: string, tailBytes = DEFAULT_TAIL_BYTES, opts: { 
 /** A message's content as blocks: a plain string is one text block. */
 export const blocks = (content: unknown): Block[] => (Array.isArray(content) ? (content as Block[]) : typeof content === 'string' ? [{ type: 'text', text: content }] : []);
 
+/**
+ * The file a large tool result (or a prompt hook's long notice) was saved to, read off the `<persisted-output>` block that
+ * stands in for it ("Full output saved to: <path>"); undefined when the text is no such block. The path runs to the end of
+ * its line, so a path with spaces (a user folder with a space) is kept whole.
+ */
+export function persistedOutputPath(text: string): string | undefined {
+  const m = /<persisted-output>[\s\S]*?Full output saved to:[ \t]*([^\r\n]+)/.exec(text);
+  return m?.[1].trim() || undefined;
+}
+
 /** Tokens a model call read: input + cache read + cache write. */
 export const contextOf = (u: Usage): number => (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
 

@@ -1,5 +1,6 @@
 /**
- * The dashboard's data: usage limits, running work sessions and run-jobs, the task board, scheduled tasks. Read only:
+ * The dashboard's data: usage limits, running work sessions and run-jobs, the work board, scheduled tasks, how often each
+ * answer-check warning was right. Read only:
  * the database is opened read-only with query_only (no lock or change on the secretary's WAL database), the usage
  * folder (~/.secretary/usage, core/paths.ts USAGE_DIR: usage per account),
  * this secretary's records folder (~/.secretary/<id>/state, core/paths.ts secretaryStateDir: its work sessions and run-jobs) and the task scheduler are
@@ -18,14 +19,16 @@ import type { AccountDeps } from '../core/provider-accounts.ts';
 import { failureWaitMs, readFailure, usageFile } from '../usage/usage-files.ts';
 import { labeler, providerLabel, readProviders, type ProviderInfo } from '../usage/provider-usage.ts';
 import { readUsageChoice } from '../usage/usage-settings.ts';
-import type { TaskStatus } from '../store/workspaces-tasks.ts';
+import { WORK_STATUSES, isClosed, type WorkStatus } from '../store/works.ts';
 import { readJsonStrict } from '../core/json-file.ts';
 import { pidAlive } from '../core/windows-process.ts';
+import { warnPrecision } from '../store/mistake-guards.ts';
+import { answerCheck } from '../mistake-guards/answer-check-table.ts';
+import { guardsOn } from '../mistake-guards/mistake-guard-settings.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-/** The task board's columns in display order, one per status the store has (TASK_STATUSES): a status missing here is a type error. */
-const STATUS_KO: Record<TaskStatus, string> = { ready: '대기', running: '진행 중', asking: '질문 대기', failed: '실패', done: '끝남', cancelled: '취소' };
-export const STATUSES = Object.keys(STATUS_KO) as TaskStatus[];
+/** The work board's columns in display order: one per status the works table has (its words are the labels). */
+export const STATUSES: readonly WorkStatus[] = WORK_STATUSES;
 const STALE_MIN = 30;
 /** A run-job-active file that cannot be read as JSON this many minutes after its last write is deleted (runJobsActive). */
 const BROKEN_RUNJOB_MIN = 10;
@@ -175,25 +178,26 @@ export function kanban(dbPath = DB_PATH, recentDone = 8) {
   try {
     db.exec('PRAGMA query_only=1; PRAGMA busy_timeout=2000');
     return STATUSES.map((status) => {
-      const recent = status === 'done' || status === 'cancelled' || status === 'failed';
+      const recent = isClosed(status);
+      // Every work (a group too); one in a retired workspace is left out, as before.
       const rows = db
         .prepare(
-          `SELECT t.id, t.title, t.session_ref, t.result, t.updated_at, w.title AS ws
-           FROM tasks t JOIN workspaces w ON w.id = t.workspace_id
+          `SELECT t.id, t.title, t.session_ref, t.result, t.updated_at, t.executor, w.title AS ws
+           FROM works t LEFT JOIN workspaces w ON w.id = t.workspace_id
            WHERE t.status = ? AND w.archived_at IS NULL ORDER BY t.updated_at DESC` + (recent ? ` LIMIT ${recentDone | 0}` : ''),
         )
-        .all(status) as { id: number; title: string; session_ref: string | null; result: string | null; updated_at: string; ws: string }[];
-      const total = (db.prepare('SELECT COUNT(*) n FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE t.status = ? AND w.archived_at IS NULL').get(status) as { n: number }).n;
+        .all(status) as { id: number; title: string; session_ref: string | null; result: string | null; updated_at: string; executor: string | null; ws: string | null }[];
+      const total = (db.prepare('SELECT COUNT(*) n FROM works t LEFT JOIN workspaces w ON w.id = t.workspace_id WHERE t.status = ? AND w.archived_at IS NULL').get(status) as { n: number }).n;
       const items = rows.map((r) => ({
         id: r.id,
         title: r.title,
-        ws: r.ws,
+        ws: r.ws ?? r.executor ?? '묶음',
         session: r.session_ref,
         note: firstLine(r.result, 70),
         updatedAt: kst(r.updated_at),
         updatedAgo: ago(r.updated_at),
       }));
-      return { status, label: STATUS_KO[status], total, items };
+      return { status, label: status as string, total, items };
     });
   } finally {
     db.close();
@@ -363,6 +367,27 @@ export function recentRunJobs(n = 10, stateDir = secretaryStateDir(), accountNam
   }));
 }
 
+/** Days back the dashboard counts how often each answer-check warning was right (as list_mistakes). */
+export const WARN_PRECISION_DAYS = 30;
+
+/**
+ * How often each answer-check warning was right over the last days (store/mistake-guards.ts warnPrecision: set right by the
+ * next answer, or not), with the check's name; [] while the feature 'mistake-guards' is off.
+ */
+export function warnPrecisionRows(dbPath = DB_PATH, root = PROJECT_ROOT, now = Date.now()) {
+  if (!guardsOn(root)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA query_only=1; PRAGMA busy_timeout=2000');
+    return warnPrecision(db, new Date(now - WARN_PRECISION_DAYS * 86_400_000).toISOString()).map((r) => {
+      const decided = r.fixed + r.unfixed;
+      return { ...r, name: answerCheck(r.check)?.name ?? r.check, pct: decided ? Math.round((r.fixed / decided) * 100) : null, open: r.caught - decided };
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export function schedules(tasks: SysInfo['tasks']) {
   return tasks.map((t) => ({
     name: t.name,
@@ -403,6 +428,7 @@ export async function collect(o: CollectOptions) {
     runJobsRecent: await part(() => recentRunJobs(10, stateDir, name)),
     kanban: await part(() => kanban(o.dbPath ?? DB_PATH, o.recentDone)),
     schedules: sys.error !== undefined ? { error: sys.error } : { data: schedules(sys.data.tasks) },
+    warnPrecision: await part(() => warnPrecisionRows(o.dbPath ?? DB_PATH, root)),
   };
 }
 

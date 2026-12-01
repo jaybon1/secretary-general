@@ -8,10 +8,13 @@
  * tests (the no-model mark, core/no-model-calls.ts), and any copy without the settings section. Work sessions
  * and run-jobs run in other folders, whose settings carry no secretary Stop hook.
  *
- * The POST runs in a detached child process (this file run directly), so the hook ends as fast as before; a failure or
- * timeout there is one line in this secretary's ~/.secretary/<id>/logs/notify.log (LOG_FILE) and nothing else.
+ * The sending runs in a detached child process (push-send.ts, through the channels set for the end notice: channels.ts),
+ * so the hook ends as fast as before; a failure or timeout there is one line in this secretary's
+ * ~/.secretary/<id>/logs/notify.log (LOG_FILE) and nothing else. This file is also the ntfy channel's settings and POST
+ * (channels/ntfy.ts wraps them).
  *
- * The phone-push section of this-secretary.local.json (this PC only, not committed, core/this-secretary.ts; none = nothing is sent):
+ * The phone-push section of this-secretary.local.json (this PC only, not committed, core/this-secretary.ts; none = nothing
+ * is sent; other channels and which message goes where: channel-settings.ts), ntfy's keys:
  *   url        the ntfy server, e.g. "http://127.0.0.1:2586" (the hook runs on the server's PC)   required
  *   topic      the topic the phone subscribes to (letters, digits, - and _)                        required
  *   title      the notice title; {session} is the session's name (its /rename title), else 비서    default "{session}"
@@ -25,10 +28,10 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { PROJECT_ROOT } from '../core/config.ts';
+import { sessionsDir } from '../core/claude-sessions.ts';
+import { channelSettings, channelsFor, NTFY, readPushSection, setChannels } from './channel-settings.ts';
 import { readJson } from '../core/json-file.ts';
 import { readThisSecretary, THIS_SECRETARY_FILE } from '../core/this-secretary.ts';
 import { formatLocal } from '../core/kst-time.ts';
@@ -77,12 +80,22 @@ export function notifyOn(root = PROJECT_ROOT): boolean {
 
 /**
  * The settings, or null with no file, enabled false, or a file that cannot be used (problem says why; the install check
- * shows it). A file that cannot be used sends nothing rather than something half right.
+ * shows it). A file that cannot be used sends nothing rather than something half right. The ntfy keys are the section's
+ * top-level ones, or its "ntfy" object (channel-settings.ts channelSettings).
  */
 export function readNotifySettings(root = PROJECT_ROOT): { settings: NotifySettings | null; problem: string | null } {
   const r = readThisSecretary<Record<string, unknown>>(FEATURE_ID, { root });
   if (!r.ok) return { settings: null, problem: r.missing ? null : `${THIS_SECRETARY_FILE}을 못 읽음(${r.error.slice(0, 80)})` };
   const v = r.value && typeof r.value === 'object' && !Array.isArray(r.value) ? r.value : {};
+  if (v.enabled === false) return { settings: null, problem: null };
+  const own = channelSettings(v, NTFY);
+  // Another channel set without ntfy: nothing to say about ntfy.
+  if (!own && setChannels(v).length) return { settings: null, problem: null };
+  return parseNotifySettings(own ?? v, root);
+}
+
+/** The ntfy keys of one object (the section, or its "ntfy" object) as settings; null with a problem when they cannot be used. */
+export function parseNotifySettings(v: Record<string, unknown>, root = PROJECT_ROOT): { settings: NotifySettings | null; problem: string | null } {
   if (v.enabled === false) return { settings: null, problem: null };
   const problems: string[] = [];
   const url = typeof v.url === 'string' && /^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(v.url) ? v.url.replace(/\/+$/, '') : null;
@@ -195,10 +208,8 @@ export function sessionName(transcriptPath: string | undefined): string | null {
   }
 }
 
-/** Where Claude Code keeps one file per running session (<pid>.json: sessionId, bridgeSessionId when Remote Control is on). */
-export function sessionsDir(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
-}
+/** Where Claude Code keeps one file per running session (core/claude-sessions.ts). */
+export { sessionsDir };
 
 /**
  * This session's Remote Control conversation address (https://claude.ai/code/session_…), read from Claude Code's session
@@ -240,8 +251,10 @@ export interface StopNotifyInput {
 export interface PlanDeps {
   root?: string;
   env?: NodeJS.ProcessEnv;
-  /** Instead of reading this PC's phone-push section. */
+  /** Instead of reading this PC's ntfy settings (the title and the tap's address come from them). */
   settings?: NotifySettings | null;
+  /** Instead of reading whether any channel is set for the end notice (channel-settings.ts); default: the settings decide when given. */
+  channelSet?: boolean;
   /** Instead of reading the transcript (the answer when the checks did not read it). */
   answer?: string;
   /** Claude Code's session files (instead of ~/.claude/sessions). */
@@ -264,11 +277,13 @@ export function planNotice(input: StopNotifyInput, verdict: StopRead, deps: Plan
   const env = deps.env ?? process.env;
   const root = deps.root ?? PROJECT_ROOT;
   if (env[NO_MODEL_ENV]) return { skip: 'test run' };
-  if (verdict.block) return { skip: 'turn sent back' };
   if (input.agent_id || (input.hook_event_name && input.hook_event_name !== 'Stop')) return { skip: 'not the main session' };
   if (!notifyOn(root)) return { skip: 'feature off' };
-  const settings = deps.settings !== undefined ? deps.settings : readNotifySettings(root).settings;
-  if (!settings) return { skip: 'no settings' };
+  const own = deps.settings !== undefined ? deps.settings : readNotifySettings(root).settings;
+  const anySet = deps.channelSet ?? (deps.settings !== undefined ? !!deps.settings : channelsFor(readPushSection(root), 'end').length > 0);
+  if (!anySet) return { skip: 'no settings' };
+  // Another channel without ntfy: the title and the tap as ntfy's defaults.
+  const settings = own ?? { url: '', topic: '', title: '{session}', priority: DEFAULT_PRIORITY, click: CLICK_SESSION, tokenFile: null, timeoutMs: 2500 };
   const read = deps.answer ?? verdict.answer;
   const turn = read === undefined && input.transcript_path ? readLastTurn(input.transcript_path) : null;
   const answer = read ?? turn?.answer ?? '';
@@ -317,10 +332,13 @@ export async function postNotice(settings: NotifySettings, notice: Notice, opts:
   return false;
 }
 
-/** Hands the notice to a detached child (this file run directly), so the hook does not wait for the network. */
+/**
+ * Hands the notice to a detached child (push-send.ts, which sends it through the channels set for the end notice), so the
+ * hook does not wait for the network.
+ */
 export function launchNotice(notice: Notice, root = PROJECT_ROOT): void {
   const arg = Buffer.from(JSON.stringify(notice), 'utf8').toString('base64url');
-  const child = spawn(process.execPath, [path.join(root, 'src', 'phone-push', 'ntfy.ts'), arg], { detached: true, stdio: 'ignore', windowsHide: true, cwd: root });
+  const child = spawn(process.execPath, [path.join(root, 'src', 'phone-push', 'push-send.ts'), 'end', arg], { detached: true, stdio: 'ignore', windowsHide: true, cwd: root });
   child.on('error', (err) => logLine(`보내기 프로세스 실패: ${err.message}`));
   child.unref();
 }
@@ -332,21 +350,5 @@ export function notifyAfterStop(input: StopNotifyInput, verdict: StopRead, deps:
     if ('notice' in plan) (deps.launch ?? ((n: Notice) => launchNotice(n, deps.root)))(plan.notice);
   } catch (err) {
     logLine(`알림 준비 실패: ${(err as Error).message}`, deps.logFile);
-  }
-}
-
-// Run directly by launchNotice: node src/phone-push/ntfy.ts <notice as base64url JSON>
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    if (!process.env[NO_MODEL_ENV]) {
-      const notice = JSON.parse(Buffer.from(process.argv[2] ?? '', 'base64url').toString('utf8')) as Notice;
-      const { settings } = readNotifySettings();
-      const click = typeof notice.click === 'string' && /^https:\/\/\S+$/.test(notice.click) ? notice.click : undefined;
-      if (settings && typeof notice.message === 'string' && notice.message) {
-        await postNotice(settings, { title: String(notice.title ?? DEFAULT_TITLE), message: notice.message, ...(click ? { click } : {}) }, { token: readToken(settings.tokenFile) });
-      }
-    }
-  } catch (err) {
-    logLine(`보내기 실패: ${(err as Error).message}`);
   }
 }

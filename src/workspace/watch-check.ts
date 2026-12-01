@@ -1,8 +1,9 @@
-// Running background worker tasks whose watcher (scripts/worker/watch-worker.ps1) is not alive.
+// Work sessions' works still going (진행) whose watcher (scripts/worker/watch-worker.ps1) is not alive.
 // The watcher is the only thing that wakes the secretary when a worker on another config dir
 // stops, and it ends every time the worker ends a turn, so forgetting to relaunch it means a
 // finished task goes unnoticed. The watcher writes its PID to watch/<id>.pid in this secretary's records folder
 // (~/.secretary/<id>/state, core/paths.ts secretaryStateDir).
+import type { ItemSink } from '../core/turn-items.ts';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,9 +54,10 @@ export function processStartMs(pid: number): number | null | undefined {
 /**
  * The time limit the secretary gives the watcher's background command. The watcher itself stops at
  * 55 minutes (-MaxMinutes in watch-worker.ps1) so it wakes the secretary while its 1-hour prompt cache
- * is still warm; this limit is a little longer so the watcher always ends first.
+ * is still warm; this limit is a little longer so the watcher always ends first, and still under an
+ * hour so a stuck watcher wakes the secretary before the cache (an hour after its last request) runs out.
  */
-export const WATCH_TIMEOUT_MS = 3_600_000;
+export const WATCH_TIMEOUT_MS = 3_480_000;
 
 /**
  * Is the watcher for id alive: its PID is alive and, when the file has the start time, the process with that PID started
@@ -74,6 +76,17 @@ export function watcherAlive(id: string, dir = WATCH_DIR, isAlive = pidAlive, st
   const actual = startOf(rec.pid);
   if (actual === undefined) return true;
   return actual !== null && Math.abs(actual - rec.startedMs) <= START_SLACK_MS;
+}
+
+/** The ids of the watchers alive now (their pid files in `dir`). */
+export function liveWatchers(dir = WATCH_DIR, alive: (id: string) => boolean = (id) => watcherAlive(id, dir)): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith('.pid'));
+  } catch {
+    return [];
+  }
+  return names.map((n) => n.slice(0, -4)).filter((id) => alive(id));
 }
 
 export type ProcTable = Map<number, { ppid: number; name: string }>;
@@ -127,36 +140,38 @@ export function unwatchedTasks(
   return out;
 }
 
-export function watchNotice(store: Store): string {
+export function watchNotice(store: Store, sink?: ItemSink): string {
   let rows: { id: number; title: string; sessionRef?: string | null }[];
   try {
-    rows = store.listTasks({ status: 'running' }).map((t) => ({ id: t.id, title: t.title, sessionRef: t.session_ref }));
+    rows = store.listWorks({ status: '진행', executor: '업무 세션' }).map((t) => ({ id: t.id, title: t.title, sessionRef: t.session_ref }));
   } catch {
     return '';
   }
   const off = unwatchedTasks(rows);
   if (!off.length) return '';
   const lines = off.map((t) => `업무${t.id}(${t.title.slice(0, 20)}): ${SCRIPTS.watchWorker} -Id ${t.bg}`);
+  // Each task is an item of the turn's list (answer-compose/turn-items.ts): its watcher launched again, or the task finished.
+  for (const t of off) sink?.({ kind: 'watch', key: `watch:${t.id}:${t.bg}`, ref: t.id, arg: t.bg, text: `업무${t.id}(${t.title.slice(0, 20)}) 모니터링 꺼짐` });
   return `<${TAG.watch}>돌고 있는 업무의 모니터링이 꺼져 있다. 업무 세션이 이미 쉬고 있을 수 있으니 worker-logs로 확인하고, 계속 도는 업무면 이 답의 도구 호출에서 모니터링을 백그라운드 명령(시간제한 ${WATCH_TIMEOUT_MS}ms)으로 다시 띄운다. 끝난 업무면 delegate 스킬대로 마무리한다.\n${lines.join('\n')}</${TAG.watch}>`;
 }
 
-/** How many running tasks a new session is told about (there are rarely more than a few). */
+/** How many going works a new session is told about (there are rarely more than a few). */
 const RUNNING_TASKS_MAX = 20;
 
 /**
- * Tasks still marked running: a new session does not know the old session's watchers, so it is
+ * Work sessions' works still 진행: a new session does not know the old session's watchers, so it is
  * told which background sessions to watch again. After /clear the old watcher can still be alive in
  * the same Claude process (and still wakes this conversation), so a task whose watcher belongs to this
  * process is marked and not relaunched; relaunching it gave two watchers on one task. A watcher under
  * another Claude process wakes that session, so it is relaunched here. [] when none run.
  */
 export function runningTaskLines(store: Store, isWatched?: (bg: string) => boolean): string[] {
-  const tasks = store.listTasks({ status: 'running', limit: RUNNING_TASKS_MAX });
-  // Stopped on a [질문] (status asking): nothing to watch until the answer goes back, but the new session must know of them.
-  const asking = store.listTasks({ status: 'asking', limit: RUNNING_TASKS_MAX }).map(
-    (t) => `- 업무 ${t.id} "${t.title}" · ${t.session_ref ?? 'session_ref 없음'} · 질문 대기(답을 보낼 때 update_task로 running으로 바꾸고 모니터링을 다시 띄운다)`,
+  const tasks = store.listWorks({ status: '진행', executor: '업무 세션', limit: RUNNING_TASKS_MAX });
+  // Stopped on a [질문] (사용자 차례): nothing to watch until the answer goes back, but the new session must know of them.
+  const asking = store.listWorks({ status: '사용자 차례', executor: '업무 세션', limit: RUNNING_TASKS_MAX }).map(
+    (t) => `- 업무 ${t.id} "${t.title}" · ${t.session_ref ?? 'session_ref 없음'} · 질문 대기(답을 보낼 때 update_work로 진행으로 바꾸고 모니터링을 다시 띄운다)`,
   );
-  const askingPart = asking.length ? ['질문 대기인 업무(기억 DB status asking, 업무 세션이 [질문]으로 멈춰 답을 기다린다):', ...asking] : [];
+  const askingPart = asking.length ? ['질문 대기인 업무(업무 장부 상태 사용자 차례, 업무 세션이 [질문]으로 멈춰 답을 기다린다):', ...asking] : [];
   if (tasks.length === 0) return askingPart;
   if (!isWatched) {
     let table: ProcTable | null | undefined;
@@ -174,7 +189,7 @@ export function runningTaskLines(store: Store, isWatched?: (bg: string) => boole
     return `- 업무 ${t.id} "${t.title}" · ${t.session_ref ?? 'session_ref 없음'}${alive ? ' · 모니터링 살아 있음' : ''}`;
   });
   return [
-    '돌고 있는 업무(기억 DB status running, 이 세션은 그 모니터링을 모른다. <id>는 bg: 뒤 글자):',
+    '돌고 있는 업무(업무 장부 상태 진행, 이 세션은 그 모니터링을 모른다. <id>는 bg: 뒤 글자):',
     ...rows,
     unwatched === 0
       ? '모두 모니터링이 살아 있으니 다시 띄우지 않는다(겹친다).'

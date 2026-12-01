@@ -132,9 +132,21 @@ export function renderCodeRules(scale: CodeScale = 'small'): string[] {
 const sandboxRule = (root: string) =>
   `- 업무 중 시험용 폴더(빈 환경 흉내, 설치 시험 등)는 \`${path.join(workspaceRootOf(root), SANDBOX_NAME, '<공간폴더이름>-<업무번호>') + path.sep}\`에만 만들고(업무번호를 모르면 업무 폴더 이름을 쓴다), 보고서에 만든 시험 폴더·서버·예약 작업을 모두 적고 지웠는지 적는다. 이유: 위쪽 폴더에 규칙 파일·git이 없어 시험 세션이 다른 규칙을 읽지 않는다.`;
 
-/** Irreversible steps are refused by the auto-permission check when approval arrives relayed from another session. */
-export const IRREVERSIBLE_RULE =
-  `- 되돌릴 수 없는 단계(파일·자료 삭제, 외부 업로드, 공개 게시)는 다른 작업과 한 명령·한 프로그램에 묶지 않는다. 업무 세션은 시험 실행(dry-run)과 백업·대조까지만 하고, 실행할 명령 한 줄(실행 위치 포함)과 기대 출력을 \`[질문]\`으로 넘긴다. 실행은 비서가 사용자 승인을 받아 한다. 실행 뒤 결과를 확인하고 이어서 마무리한다. 이유: 자동 권한 판단은 다른 세션이 전한 승인을 사용자 승인으로 보지 않아, 업무 세션이 실행하면 막히고 묶인 작업까지 멈춘다.`;
+/**
+ * The irreversible steps, in one line (the user's call 2026-12-01: two lines that said different things about uploads and
+ * posts). Outside work that cannot be taken back is let through or stopped per work by the secretary's hook
+ * (outward-gate/, the user's call 2026-12-01); the hook reads command text only, so a confirmation dialog in a page is the
+ * session's own to stop at. Deleting files and data is a workspace's: the auto-permission check refuses an approval
+ * relayed from another session, so the work session hands the command over and the secretary runs it.
+ * `asks`: a work session (the deleting part, and it hands over with [질문]); a run-job (answers once, in text) stops and
+ * says it in its answer.
+ */
+export function outwardRule(asks: boolean): string {
+  const handOver = asks ? '실행할 명령 한 줄과 갈래·대상을 `[질문]`으로 비서에게 넘긴다' : '거기서 멈추고 막힌 갈래·대상과 실행할 명령 한 줄을 답에 적는다';
+  const outward = `바깥 일(메일·메시지 보내기, 게시, git push·업로드, 바깥 서비스의 것 지우기, 결제)은 비서의 훅이 이 업무의 규칙대로 막거나 통과시킨다. 훅이 통과시킨 바깥 일(이 업무에서 사용자가 '바로'로 정한 것)은 그대로 한다. 훅이 막으면 다른 명령·스크립트·브라우저로 같은 일을 하지 않고 ${handOver}(막힌 것은 사용자가 아직 확인하지 않은 일이다). 화면에 확인창(보내시겠습니까 등)이 뜨면 누르지 않고 멈춘다(훅은 명령 글만 보므로 브라우저 안의 버튼은 놓칠 수 있다).`;
+  if (!asks) return `- ${outward}`;
+  return `- 되돌릴 수 없는 단계는 다른 작업과 한 명령·한 프로그램에 묶지 않는다. 파일·자료 삭제는 업무 세션이 시험 실행(dry-run)과 백업·대조까지만 하고, 실행할 명령 한 줄(실행 위치 포함)과 기대 출력을 \`[질문]\`으로 넘긴다. 실행은 비서가 사용자 승인을 받아 한다(자동 권한 판단은 다른 세션이 전한 승인을 사용자 승인으로 보지 않아, 업무 세션이 실행하면 막히고 묶인 작업까지 멈춘다). 실행 뒤 결과를 확인하고 이어서 마무리한다. ${outward}`;
+}
 
 /** Lasting things get a long-term option beside the current one so the user has more to choose from; out-of-scope finds are only reported. */
 export const LONGTERM_RULE =
@@ -262,11 +274,12 @@ export function charterBlockLines(id: string, c: CharterContext): string[] | nul
         '',
         '- 이 공간 폴더 밖은 읽기만 한다.',
         sandboxRule(root),
-        IRREVERSIBLE_RULE,
+        outwardRule(true),
         LONGTERM_RULE,
         MEMORY_READ_RULE,
         '- 방향을 바꿔야 하거나 완료 기준을 지킬 수 없으면, 추측으로 이어 가기 전에 멈추고 묻는다.',
-        '- 비용이 들거나 되돌릴 수 없는 일(결제, 외부 발송, 공개 게시, 삭제)은 먼저 확인받은 뒤에 한다.',
+        // Outside work (payment, sending, posting) is the outward line's above: the hook lets it through or stops it per work.
+        '- 비용이 들거나 되돌릴 수 없는 일(파일·자료 삭제 등)은 먼저 확인받은 뒤에 한다(바깥 일은 위 바깥 일 줄대로 한다).',
         '- 비밀번호·API 키 같은 민감정보를 파일에 쓰지 않는다(공간 폴더는 업무가 끝날 때 `git add -A`로 통째 커밋된다).',
         BACKGROUND_STOP_RULE,
         '- 같은 실행을 여러 번 되풀이하는 시험·실측(특히 안에서 `claude -p` 같은 AI를 부르는 것)은 먼저 1~3회만 돌려 회당 토큰·비용·시간을 재고, 전체 횟수로 곱한 예상치를 적어 `[질문]`으로 멈춘다. 승인받은 뒤에 나머지를 돌린다.',
@@ -611,6 +624,7 @@ function runJobBlock(root: string): string[] {
     `- 비서가 넘긴 파일은 \`${OUTPUT_DIR}/${RESEARCH_DIR}/<날짜-일이름>/\`에 있다. 파일을 만들어야 하면 그 폴더 안에만 쓴다.`,
     '- 보조 에이전트를 뒤에서 띄웠으면 모두 끝날 때까지 기다렸다가 결과를 모아 답한다.',
     BACKGROUND_STOP_RULE,
+    outwardRule(false),
     ...repeatRules(false),
     '- 확인하지 못한 값은 "확인 안 됨"으로 적는다.',
     EVIDENCE_PLACE_RULE,

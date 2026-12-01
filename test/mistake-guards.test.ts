@@ -7,17 +7,18 @@ import { test } from 'node:test';
 import { tempDir, testStore } from './helpers.ts';
 import { PROJECT_ROOT } from '../src/core/config.ts';
 import { isShieldedLocal, writeLocalJson } from '../src/core/local-settings.ts';
-import { carryOverQuestions, parseQuestions, openQuestionLines } from '../src/store/open-questions.ts';
-import { checkAnswer, checkBasisSource, checkReportJudgment, questionBlocks, questionsWithoutJudgment, checkDependentQuestions, checkInventedWords, checkReportRelay, inventedWordsIn, checkBasisUnopened, checkEnglish, checkPaths, checkRecommendBasis, hangulRatio, unbackedPicks } from '../src/mistake-guards/answer-checks.ts';
+import { carryOverQuestions, parseQuestions, openQuestionLines, writeOpenQuestionState } from '../src/store/open-questions.ts';
+import { checkAnswer, checkReportJudgment, questionBlocks, questionsWithoutJudgment, checkDependentQuestions, checkInventedWords, inventedWordsIn, checkBasisUnopened, checkEnglish, checkPaths, checkRecommendBasis, hangulRatio, unbackedPicks } from '../src/mistake-guards/answer-checks.ts';
 import { commandPlaceProblem, mentionedPaths, writePlaceProblem } from '../src/mistake-guards/folder-place.ts';
 import { labelNotice, nextLabel, noteAnswerLabels, startLabelsAfter } from '../src/store/open-questions.ts';
 import { preToolProblem } from '../src/mistake-guards/pre-tool-hook.ts';
 import { DEFAULT_LEVELS, guardsOn, readGuardSettings, type GuardSettings } from '../src/mistake-guards/mistake-guard-settings.ts';
-import { guardWarnNotice, stopGuard, FILL_HEAD } from '../src/mistake-guards/stop-guard.ts';
+import { guardWarnNotice, recordGuardMistakes, stopGuard, warnLabel } from '../src/mistake-guards/stop-guard.ts';
+import { subagentReportHook } from '../src/mistake-guards/subagent-report-hook.ts';
 import { type Line, type Turn } from '../src/mistake-guards/last-turn.ts';
 import { seenSinceCompaction } from '../src/mistake-guards/seen-sources.ts';
 import { addInventedWords, baseInventedWords, inventedWords } from '../src/mistake-guards/invented-words.ts';
-import { formatMistake } from '../src/mcp/mistake-tools.ts';
+import { formatGuardHits, formatMistake, guardSections } from '../src/mcp/mistake-tools.ts';
 
 /** A results parent folder like the real one: a few places already there. */
 function aiRootWith(...names: string[]): string {
@@ -108,65 +109,46 @@ const says = (uuid: string, text: string, extra: object = {}) => line({ type: 'a
 
 const turnOf = (answer: string, extra: Partial<Turn> = {}): Turn => ({ startUuid: 'u9', startText: 'q', tools: ['Read', 'mcp__secretary__recall'], answer, synthetic: false, lastUuid: 'a9', ...extra });
 
-// [늘 남김] 없으면 놓치는 실수: 되돌린 답을 Stop 훅이 또 막아 턴이 끝나지 않는다(훅이 턴을 잘못 막음).
-test('stop: an English answer is sent back once; the second stop lets it end, records the turn and tells the next prompt', () => {
+// [늘 남김] 없으면 놓치는 실수: Stop 훅이 턴을 막거나(사용자 결정: 막지 않고 알림·기록만), 걸린 것을 턴 기록·다음 질문 알림에서 놓친다(훅이 턴을 잘못 막음).
+test('stop: an English answer ends the turn as it is; the turn record keeps the catch and the next prompt is told once', () => {
   const store = testStore();
   const settings = roots(path.join(os.tmpdir(), 'results'));
   const first = stopGuard(store, { session_id: 's1' }, { settings, turn: turnOf("I'll wait for the background notification.") });
-  assert.match(first.block ?? '', /^\[답변 검사·Stop 훅\][^]*한국어로 다시 써서/);
-  assert.equal(store.turnTools().length, 0, 'nothing recorded while the turn goes on');
-  // Still English after being sent back: it ends now (no loop), and the next prompt is told.
-  const second = stopGuard(store, { session_id: 's1', stop_hook_active: true }, { settings, turn: turnOf('Still English, sorry.') });
-  assert.equal(second.block, undefined);
-  assert.equal(second.startText, 'q', 'the end notice reads what started the turn');
+  assert.ok(!('block' in first), 'never sent back');
+  assert.deepEqual(first.caught?.map((c) => `${c.check}:${c.level}`), ['english:block']);
+  assert.equal(first.startText, 'q', 'the end notice reads what started the turn');
   const [row] = store.turnTools();
   assert.deepEqual(row.tools, ['Read', 'mcp__secretary__recall']);
-  assert.deepEqual(row.guard, [{ check: 'english', level: 'block' }, { check: 'english', level: 'warn' }]);
+  assert.deepEqual(row.guard, [{ check: 'english', level: 'block' }]);
   assert.match(guardWarnNotice(store, 's1'), /^<secretary-answer-check>\n지난 답변 검사[^]*영어로 쓰였다/);
   assert.equal(guardWarnNotice(store, 's1'), '', 'told once');
-  // Fixed after being sent back: the record keeps the block only.
-  stopGuard(store, { session_id: 's2' }, { settings, turn: turnOf('Done.', { startUuid: 'v1' }) });
-  stopGuard(store, { session_id: 's2', stop_hook_active: true }, { settings, turn: turnOf('끝났어요.', { startUuid: 'v1' }) });
-  assert.deepEqual(store.turnTools({ sessionId: 's2' })[0].guard, [{ check: 'english', level: 'block' }]);
-  // A warn-level finding never sends the turn back (a level set to warn here).
-  const ai = settings.aiRoot;
-  const warnOnly = stopGuard(store, { session_id: 's3' }, { settings: { ...settings, levels: { ...settings.levels, 'path-pair': 'warn' } }, turn: turnOf(['결과예요.', '```', path.join(ai, 'workspaces', 'a', 'R.md'), '```'].join('\n'), { startUuid: 'w1' }) });
-  assert.equal(warnOnly.block, undefined);
-  assert.deepEqual(store.turnTools({ sessionId: 's3' })[0].guard, [{ check: 'path-pair', level: 'warn' }]);
   // Levels: off drops a check; the feature off drops all (and records nothing).
-  assert.equal(stopGuard(store, { session_id: 's4' }, { settings: { ...settings, levels: { ...settings.levels, english: 'off' } }, turn: turnOf('English.', { startUuid: 'x1' }) }).block, undefined);
-  assert.equal(stopGuard(store, { session_id: 's5' }, { settings: { ...settings, on: false }, turn: turnOf('English.') }).block, undefined);
+  assert.deepEqual(stopGuard(store, { session_id: 's4' }, { settings: { ...settings, levels: { ...settings.levels, english: 'off' } }, turn: turnOf('English.', { startUuid: 'x1' }) }).findings, []);
+  stopGuard(store, { session_id: 's5' }, { settings: { ...settings, on: false }, turn: turnOf('English.') });
   assert.equal(store.turnTools({ sessionId: 's5' }).length, 0);
   // The app's own line (usage limit) is never checked.
-  assert.equal(stopGuard(store, { session_id: 's6' }, { settings, turn: turnOf("You've hit your limit", { synthetic: true }) }).block, undefined);
+  assert.deepEqual(stopGuard(store, { session_id: 's6' }, { settings, turn: turnOf("You've hit your limit", { synthetic: true }) }).findings, []);
 });
 
-// [늘 남김] 없으면 놓치는 실수: 다시 쓴 답이나 서브에이전트의 답을 또 막거나, 알리기만 할 단계(warn)에서 턴을 막는다(훅이 턴을 잘못 막음).
-test('stop: the form checks send the turn back once (never again on the retry, never inside a subagent), and a level set to warn only tells', () => {
+// 없으면 놓치는 실수: 서브에이전트 답을 검사에서 빼먹거나, 수준(block·warn)을 잘못 붙여 실수 기록이 틀어진다.
+test('stop: the form checks tell inside a subagent too, each at its level', () => {
   const store = testStore();
   const settings = roots(path.join(os.tmpdir(), 'results'));
   const noEnd = ['테스트를 다 돌렸어요.', '```', path.join(settings.aiRoot, 'notes', 'r.md'), '```', '남은 일은 없어요.'].join('\n');
   const first = stopGuard(store, { session_id: 'f1' }, { settings, turn: turnOf(noEnd, { startUuid: 'g1' }) });
-  assert.match(first.block ?? '', /^\[답변 검사·Stop 훅\][^]*다른 PC 경로 줄이 빠졌다/);
-  // The retry still lacks it: it ends now and the next prompt is told.
-  const retry = stopGuard(store, { session_id: 'f1', stop_hook_active: true }, { settings, turn: turnOf('그래도 빠졌어요.\n둘째 줄.\n셋째 줄.', { startUuid: 'g1' }) });
-  assert.equal(retry.block, undefined);
-  assert.deepEqual(retry.caught?.map((c) => `${c.check}:${c.level}`), ['path-pair:block']);
+  assert.deepEqual(first.caught?.map((c) => `${c.check}:${c.level}`), ['path-pair:block']);
   assert.match(guardWarnNotice(store, 'f1'), /다른 PC 경로 줄이 빠졌다/);
-  // Inside a subagent nothing is sent back.
-  assert.equal(stopGuard(store, { session_id: 'f2', agent_id: 'sub1' }, { settings, turn: turnOf(noEnd, { startUuid: 'g2' }) }).block, undefined);
-  // A result path without its link line (with a phone address set) is only told by default (path-link is warn).
+  // Inside a subagent: checked and told the same way.
+  assert.deepEqual(stopGuard(store, { session_id: 'f2', agent_id: 'sub1' }, { settings, turn: turnOf(noEnd, { startUuid: 'g2' }) }).caught?.map((c) => c.check), ['path-pair']);
+  // A result path without its link line (with a phone address set) is warn by default.
   const phone = { ...settings, phoneRoot: 'https://pc.example.ts.net/share/results' };
   const at = path.join(settings.aiRoot, 'notes', 'a.md');
   const NOTE = 'https://pc.example.ts.net/share/results/notes/a.md';
   const paths = ['노트를 정리했어요.', '```', at, '```', '```', `${OTHER}\\notes\\a.md`, '```', '', '다음 행동 및 순서: 없음'].join('\n');
-  const linkMissing = stopGuard(store, { session_id: 'f3' }, { settings: phone, turn: turnOf(paths, { startUuid: 'g3' }) });
-  assert.equal(linkMissing.block, undefined);
-  assert.deepEqual(linkMissing.caught?.map((c) => `${c.check}:${c.level}`), ['path-link:warn']);
-  assert.equal(stopGuard(store, { session_id: 'f4' }, { settings: phone, turn: turnOf(paths.replace('```\n\n', `\`\`\`\n[${NOTE}](${NOTE})\n\n`), { startUuid: 'g4' }) }).block, undefined);
-  // A level set to warn (levels in the mistake-guards key of this-secretary.local.json) only tells.
+  assert.deepEqual(stopGuard(store, { session_id: 'f3' }, { settings: phone, turn: turnOf(paths, { startUuid: 'g3' }) }).caught?.map((c) => `${c.check}:${c.level}`), ['path-link:warn']);
+  assert.deepEqual(stopGuard(store, { session_id: 'f4' }, { settings: phone, turn: turnOf(paths.replace('```\n\n', `\`\`\`\n[${NOTE}](${NOTE})\n\n`), { startUuid: 'g4' }) }).caught, []);
+  // A level set to warn (levels in the mistake-guards key of this-secretary.local.json) is kept as warn.
   const warned = stopGuard(store, { session_id: 'f5' }, { settings: { ...settings, levels: { ...settings.levels, 'path-pair': 'warn' } }, turn: turnOf(noEnd, { startUuid: 'g5' }) });
-  assert.equal(warned.block, undefined);
   assert.deepEqual(warned.caught?.map((c) => `${c.check}:${c.level}`), ['path-pair:warn']);
 });
 
@@ -225,45 +207,24 @@ test('basis-unopened: a basis naming a file, line, report or command it did not 
   assert.ok(checkAnswer(ask('a.md(안 봄)'), roots('C:\\r')).some((f) => f.check === 'basis-unopened'));
 });
 
-// [늘 남김] 없으면 놓치는 실수: 되돌린 답 뒤에 이어 쓴 줄이 앞 답과 따로 저장되거나 빠져, 남은 질문과 실수 기록이 그 줄을 못 읽는다.
-test('stop hook end to end: lines added after an answer sent back are logged with it as one row (open questions and mistakes read it)', { skip: !guardsOn() && 'feature mistake-guards is off here' }, () => {
-  const dir = tempDir();
-  const db = path.join(dir, 'hook.db');
-  const transcript = path.join(dir, 't.jsonl');
-  const env = { ...process.env, SECRETARY_DB: db, SECRETARY_SEMANTIC_SEARCH: 'off' };
-  const hook = (input: object) => execFileSync(process.execPath, ['--no-warnings', path.join(PROJECT_ROOT, 'src', 'cli.ts'), 'hook', 'stop'], { input: JSON.stringify(input), encoding: 'utf8', env });
-  const first = '알림을 고쳤어요.\n\n이제 9시에 와요.\n\nC. 주말에도 보낼까요?\n1. 예 (추천)\n2. 기타 (직접 입력)';
-  fs.writeFileSync(transcript, [userSays('u1', '알림 고쳐 줘'), says('a1', first)].join('\n') + '\n');
-  const out = JSON.parse(hook({ session_id: 's1', transcript_path: transcript }));
-  assert.equal(out.decision, 'block');
-  assert.ok(String(out.reason).startsWith(FILL_HEAD));
-  const added = 'C. 주말에도 보낼까요?\n1. 예 (추천)\n   근거: 확인할 자료 없음(짐작)\n2. 기타 (직접 입력)\n\n다음 행동 및 순서:\n1. 남은 질문에 답해 주세요: C(주말 알림)';
-  fs.appendFileSync(transcript, [userSays('f1', `Stop hook feedback:\n${out.reason}`), says('a2', added)].join('\n') + '\n');
-  assert.equal(hook({ session_id: 's1', transcript_path: transcript, stop_hook_active: true }), '');
-  const store = testStore(db);
-  assert.deepEqual(store.logAfter(0).map((e) => e.content), ['알림 고쳐 줘', `${first}\n\n${added}`], 'the hook\'s reason is not logged as the user\'s; the answer is one row');
-  assert.deepEqual(openQuestionLines(store), ['- C. 주말에도 보낼까요? 1. 예 (추천) 근거: 확인할 자료 없음(짐작) 2. 기타 (직접 입력)']);
-  assert.deepEqual(store.listMistakes().map((m) => [m.group_name, m.log_ids]).sort(), [['확인 없이 추천', '1,2']]);
-});
-
-// [늘 남김] 없으면 놓치는 실수: 실제 훅 프로세스가 막기 JSON을 잘못 내거나, 막힌 턴을 끝난 턴으로 대화에 저장한다(훅이 턴을 잘못 막음).
-test('stop hook end to end: the block goes out as {decision: block} and the turn is logged only when it really ends', { skip: !guardsOn() && 'feature mistake-guards is off here' }, () => {
+// [늘 남김] 없으면 놓치는 실수: 실제 훅 프로세스가 막기 JSON을 내거나, 걸린 턴을 대화에 저장하지 않거나, block 수준의 걸림을 실수 기록에서 놓친다(훅이 턴을 잘못 막음, 대화 저장).
+test('stop hook end to end: a caught turn is never sent back, is logged at once, and its block-level catch goes into the mistakes record', { skip: !guardsOn() && 'feature mistake-guards is off here' }, () => {
   const dir = tempDir();
   const db = path.join(dir, 'hook.db');
   const transcript = path.join(dir, 't.jsonl');
   const env = { ...process.env, SECRETARY_DB: db, SECRETARY_SEMANTIC_SEARCH: 'off' };
   const hook = (input: object) => execFileSync(process.execPath, ['--no-warnings', path.join(PROJECT_ROOT, 'src', 'cli.ts'), 'hook', 'stop'], { input: JSON.stringify(input), encoding: 'utf8', env });
   fs.writeFileSync(transcript, [userSays('u1', '상태 알려 줘'), says('a1', 'Everything is running fine.')].join('\n') + '\n');
-  const out = JSON.parse(hook({ session_id: 's1', transcript_path: transcript }));
-  assert.equal(out.decision, 'block');
-  assert.match(out.reason, /한국어로 다시/);
+  assert.equal(hook({ session_id: 's1', transcript_path: transcript }), '', 'nothing written: no {decision: block}');
   const store = testStore(db);
-  assert.equal(store.logAfter(0).length, 0, 'not logged yet');
-  fs.appendFileSync(transcript, `${says('a2', '모두 잘 돌고 있어요.')}\n`);
-  assert.equal(hook({ session_id: 's1', transcript_path: transcript, stop_hook_active: true }), '');
-  assert.deepEqual(store.logAfter(0).map((e) => e.content), ['상태 알려 줘', '모두 잘 돌고 있어요.'], 'the replaced English answer is not kept');
+  assert.deepEqual(store.logAfter(0).map((e) => e.content), ['상태 알려 줘', 'Everything is running fine.']);
   assert.deepEqual(store.turnTools()[0].guard, [{ check: 'english', level: 'block' }]);
   assert.deepEqual(store.listMistakes().map((m) => [m.group_name, m.found_by, m.log_ids]), [['영어 답', '장치', '1,2']], 'the catch is in the mistakes record');
+  // A warn-level catch waits for the next answer: not in the mistakes record yet.
+  const first = '알림을 고쳤어요.\n\n이제 9시에 와요.\n\nC. 주말에도 보낼까요?\n1. 예 (추천)\n2. 기타 (직접 입력)';
+  fs.appendFileSync(transcript, [userSays('u2', '알림 고쳐 줘'), says('a2', first)].join('\n') + '\n');
+  assert.equal(hook({ session_id: 's1', transcript_path: transcript }), '');
+  assert.deepEqual(store.listMistakes().map((m) => m.group_name).sort(), ['영어 답', '확인 없이 추천'], 'recommend-basis is block: recorded now');
 });
 
 // ---- question labels ------------------------------------------------------------------------------------------------
@@ -281,7 +242,7 @@ test('question labels: a new session starts after the carried questions, its ans
   // A compaction keeps the session id: the label goes on.
   assert.match(labelNotice(store, 's1'), /다음 질문 알파벳: AM/);
   // A new session (or /clear) with two carried questions: A and B are theirs, the next one is C.
-  store.setJson('open_questions', {
+  writeOpenQuestionState(store, {
     lastLogId: 0,
     open: ['G', 'AK'],
     defs: { G: { text: 'G. 알림 시각은요?', session: 's1', at: new Date().toISOString(), logId: 7 }, AK: { text: 'AK. 이름은요?', session: 's1', at: new Date().toISOString(), logId: 9 } },
@@ -399,7 +360,7 @@ test('mistakes: recorded with every column, a second of the same group counts as
   assert.deepEqual(store.listMistakes({ group: '영어 답' }).map((m) => m.id), [b.id, a.id]);
 });
 
-// ---- 2026-11-13 askback fixes: basis sources opened, made-up words, a question leaning on another, a report passed on --
+// ---- 2026-11-13 askback fixes: made-up words, a question leaning on another, a report passed on ---------------------
 
 const parsedLines = (...ls: string[]) => ls.map((l) => JSON.parse(l) as Line);
 const toolWith = (uuid: string, id: string, name: string, input: object) => line({ type: 'assistant', uuid, message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
@@ -407,59 +368,6 @@ const resultOf = (uuid: string, id: string, text: string) => line({ type: 'user'
 const pick = (...basis: string[]) => ['G. 어떻게 할까요?', '1. 고친다 (추천)', ...basis.map((b) => `   > 근거: ${b}`), '2. 기타 (직접 입력)'].join('\n');
 
 const compactLine = (uuid: string) => line({ type: 'system', subtype: 'compact_boundary', uuid, compactMetadata: { trigger: 'manual' } });
-
-// 없으면 놓치는 실수: 추천 근거에 파일·기억 번호를 적었지만 이 대화에서 열지 않았는데 아무도 모른다(사용자가 되물어 추천이 바뀐 일의 주 원인). 또는 연 자료를 안 연 것으로 잘못 알린다.
-test('basis-source: a source the conversation never opened since its last compaction, or a basis with no source and no "not seen" form, is told; opened ones pass', () => {
-  const seen = seenSinceCompaction(
-    parsedLines(
-      userSays('u0', '압축 전 질문'),
-      toolWith('z0', 'z1', 'Read', { file_path: String.raw`C:\s\src\old\before-compact.ts` }),
-      compactLine('c1'),
-      userSays('u1', '옛 질문'),
-      toolWith('a0', 'x0', 'Read', { file_path: String.raw`C:\s\src\old\four-turns-ago.ts` }),
-      userSays('u2', '두 번째'),
-      says('a1', '답'),
-      userSays('u3', '세 번째'),
-      says('a2', '답'),
-      userSays('u4', '이번 질문'),
-      toolWith('a3', 't1', 'Read', { file_path: String.raw`C:\s\src\hooks\run-hook.ts` }),
-      resultOf('r1', 't1', '119 store.linkTurnMemories(input.session_id);'),
-      toolWith('a4', 't2', 'mcp__secretary__recall', { ids: [900163] }),
-      resultOf('r2', 't2', '#900163 decision: ...'),
-      toolWith('a5', 't3', 'PowerShell', { command: 'git log --oneline -3' }),
-      resultOf('r3', 't3', '1234567 커밋'),
-    ),
-  );
-  assert.equal(checkBasisSource(pick('run-hook.ts 119줄을 열어 보니 Stop 훅이 잇는다. 기억 #900163, `git log --oneline -3`의 `1234567`'), seen), null);
-  // Opened four turns ago in the same conversation: seen (the window was the last three turns until 2026-11-18).
-  assert.equal(checkBasisSource(pick('four-turns-ago.ts 21줄'), seen), null);
-  // Opened before the compaction: the summary is all that is left of it.
-  const missed = checkBasisSource(pick('before-compact.ts 21줄과 기억 #900999'), seen);
-  assert.equal(missed?.check, 'basis-source');
-  assert.match(missed!.reason, /이 대화\(마지막 압축 뒤\)[^]*연 흔적이 없다[^]*before-compact\.ts[^]*#900999/);
-  assert.match(checkBasisSource(pick('이 방식이 더 깔끔해 보인다'), seen)?.reason ?? '', /추론만 있다/);
-  // The two forms for "not seen", the judge's line and the user's own words are no bare reasoning; a line reference or value in backticks is no command.
-  for (const b of ['확인할 자료 없음(짐작)', '자료 있음, 못 봄(폰 화면, 이유: 볼 수 없음)', '사용자 말(이번 질문)대로', 'run-hook.ts의 `:119`와 `{"open":[]}`']) assert.equal(checkBasisSource(pick(b), seen), null, b);
-  // No transcript read (a test turn, an unreadable file): nothing said.
-  assert.equal(checkBasisSource(pick('어디에도 없는 a.ts'), null), null);
-});
-
-// 없으면 놓치는 실수: 서브에이전트·run-job 보고에 나온 경로를 열어 보지 않고 사용자에게 옮긴다.
-test('report-relay: an answer passing on a report names its paths the secretary never opened', () => {
-  const after = (...extra: string[]) =>
-    seenSinceCompaction(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사' }), resultOf('r1', 't1', String.raw`보고: C:\w\out\REPORT.md 와 C:\w\out\scenes.jsonl 에 썼다`), ...extra));
-  const answer = String.raw`조사가 끝났어요.
-
-${'```'}
-C:\w\out\REPORT.md
-${'```'}`;
-  assert.match(checkReportRelay(answer, after())?.reason ?? '', /열어 보지 않고 전했다[^]*REPORT\.md/);
-  assert.equal(checkReportRelay(answer, after(toolWith('a2', 't2', 'Read', { file_path: String.raw`C:\w\out\REPORT.md` }))), null);
-  // A path the report never named is not this check's.
-  assert.equal(checkReportRelay(String.raw`${'```'}
-C:\w\other\notes.md
-${'```'}`, after()), null);
-});
 
 // 없으면 놓치는 실수: 서브에이전트·업무 세션 보고가 올린 질문을 비서 판단 없이 그대로 옮겨 묻는다(2026-11-18 사용자 결정: 질문마다 "비서 판단:" 줄). 또는 보고가 없는 턴이나 뒤에서 돈 명령이 끝난 알림에도 알린다.
 test('report-judgment: questions in a turn that received a report each want a "비서 판단:" line; other turns are left alone', () => {
@@ -498,7 +406,28 @@ test('report-judgment: questions in a turn that received a report each want a "�
   const bgDone = seenSinceCompaction(parsedLines(userSays('n1', '<task-notification><summary>Background command "npm test" completed</summary></task-notification>')));
   assert.equal(bgDone.reports.length, 1);
   assert.equal(checkReportJudgment(answer, bgDone), null);
-  assert.equal(DEFAULT_LEVELS['report-judgment'], 'warn');
+  assert.equal(DEFAULT_LEVELS['report-judgment'], 'block');
+  // Read off the structure (2026-11-28): a background subagent's launch confirmation is no report, nor a wait still
+  // running or with no record (by its output file's first line); a wait's end line and another session's message are.
+  const launched = seenSinceCompaction(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사', run_in_background: true }), resultOf('r1', 't1', 'Async agent launched successfully.\nagentId: x')));
+  assert.equal(checkReportJudgment(answer, launched), null);
+  const dir = tempDir('guards-wait-');
+  const waited = (first: string) => {
+    const out = path.join(dir, `${first.length}.txt`);
+    fs.writeFileSync(out, `${first}\n출력 마지막 줄: …\n`);
+    return seenSinceCompaction(
+      parsedLines(
+        userSays('u0', '기다려 줘'),
+        toolWith('a0', 'w1', 'PowerShell', { command: String.raw`scripts\run-job\wait-job.ps1 -Id 7`, run_in_background: true }),
+        userSays('n1', `<task-notification><tool-use-id>w1</tool-use-id><output-file>${out}</output-file><summary>Background command "업무7(소개) 기다리기" completed (exit code 0)</summary></task-notification>`),
+      ),
+    );
+  };
+  assert.equal(checkReportJudgment(answer, waited('아직 도는 중(55분 기다림, 시작 뒤 166분): run-job.ps1 7')), null);
+  assert.equal(checkReportJudgment(answer, waited('종료: 뒤에서 띄운 일 7 의 기록이 없어요(x).')), null);
+  assert.equal(checkReportJudgment(answer, waited('끝: run-job.ps1 7 (종료 코드 0, 12분)'))?.check, 'report-judgment');
+  const peer = seenSinceCompaction(parsedLines(userSays('m1', 'Another Claude session sent a message:\n<agent-message from="w">보고: 끝났어요</agent-message>')));
+  assert.equal(checkReportJudgment(answer, peer)?.check, 'report-judgment');
 });
 
 // 없으면 놓치는 실수: 사용자가 되물은 지어낸 말("칸", "두 꼴")을 질문·선택지에 또 쓴다(한 번 지적받은 "칸"이 다시 나온 적이 있다). 또는 "틀린"처럼 다른 낱말 속 글자나 괄호로 푼 말에 걸린다.
@@ -528,4 +457,88 @@ test('dependent-question: a question or option leaning on another question of th
   // Two questions on their own, or a label from an earlier answer: nothing.
   assert.equal(checkDependentQuestions(['A. 알림 시각은?', '1. 9시 (추천)', '', 'B. 주말에도?', '1. 예 (추천)'].join('\n')), null);
   assert.equal(checkDependentQuestions(['B. 주말에도?', '1. 지난번 A1이면 예 (추천)'].join('\n')), null);
+});
+
+// ---- how often each warning was right -------------------------------------------------------------------------------
+
+// 없으면 놓치는 실수: 알림만 하는 검사가 맞게 걸렸는지(다음 답이 바로잡았는지) 세지 못해, 쓸모없는 검사를 줄일 근거가 없다(사용자 결정 2026-11-26).
+test('warn outcome: a warning the next answer sets right counts as right, one it does not as not fixed, per check', () => {
+  const store = testStore();
+  const base = roots(path.join(os.tmpdir(), 'results'));
+  const settings = { ...base, levels: { ...base.levels, 'path-pair': 'warn' as const } };
+  const caught = ['결과예요.', '```', path.join(base.aiRoot, 'workspaces', 'a', 'R.md'), '```'].join('\n');
+  const label = warnLabel('path-pair');
+  const run = (session: string, first: string, next: string) => {
+    recordGuardMistakes(store, session, stopGuard(store, { session_id: session }, { settings, turn: turnOf(caught, { startUuid: first }) }));
+    assert.match(guardWarnNotice(store, session), new RegExp(`\\[${label}\\]`));
+    recordGuardMistakes(store, session, stopGuard(store, { session_id: session }, { settings, turn: turnOf(next, { startUuid: `${first}-next` }) }));
+  };
+  run('o1', 't1', `> 바로잡음(${label}): 다른 PC 경로 줄을 빠뜨렸다.\n\n고쳐 적었어요.`);
+  run('o2', 't2', '다시 보니 맞았어요.');
+  const outcome = (session: string) => store.turnTools({ sessionId: session }).find((t) => !t.turn_uuid.endsWith('-next'))?.guard.find((g) => g.check === 'path-pair')?.outcome;
+  assert.equal(outcome('o1'), 'fixed');
+  assert.equal(outcome('o2'), 'unfixed');
+  // A warning whose next answer has not come yet is caught but not decided.
+  recordGuardMistakes(store, 'o3', stopGuard(store, { session_id: 'o3' }, { settings, turn: turnOf(caught, { startUuid: 't3' }) }));
+  assert.deepEqual(
+    store.warnPrecision('2000-01-01T00:00:00Z').find((r) => r.check === 'path-pair'),
+    { check: 'path-pair', caught: 3, fixed: 1, unfixed: 1 },
+  );
+  assert.match(guardSections(store).join('\n'), /path-pair[^\n]*50%[^\n]*판정 전 1/);
+});
+
+// 없으면 놓치는 실수: Stop 훅이 턴을 막지 않게 바뀐 뒤에도 실수 목록이 Stop 검사의 block 수준을 "막음"으로 보여 사용자가 아직 막는 줄로 안다.
+test('guard hits: a Stop check at block reads as recorded at once, a tool hook\'s block as refused', () => {
+  const at = new Date().toISOString();
+  const [stop, tool] = formatGuardHits([
+    { hook: 'Stop', check: 'english', level: 'block', n: 2, last_at: at },
+    { hook: 'PreToolUse', check: 'folder-place', level: 'block', n: 1, last_at: at },
+  ]);
+  assert.match(stop, /english, 바로 기록\)/);
+  assert.match(tool, /folder-place, 막음\)/);
+});
+
+// ---- the subagent report check --------------------------------------------------------------------------------------
+
+/** A subagent transcript: its first prompt, then the given lines. */
+function agentTranscript(dir: string, prompt: string, extra: object[] = []): string {
+  const file = path.join(dir, 'agent-x1.jsonl');
+  const lines = [{ type: 'user', cwd: dir, message: { role: 'user', content: prompt } }, ...extra];
+  fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return file;
+}
+
+// [늘 남김] 없으면 놓치는 실수: 비서 지시서로 맡기지 않은 서브에이전트(web-fetch·Explore)의 보고를 막거나, 같은 서브에이전트를 두 번 넘게 막아
+// 보고가 끝나지 않는다(훅이 도구를 잘못 막음). 반대로 근거 줄이 없는 보고, 지시서 항목이 빠진 보고, 하위 결과 없이 내는 보고를 그대로 보낸다.
+test('subagent report: a briefed subagent\'s report with a missing line, part or background result is sent back once; others pass', () => {
+  const dir = tempDir('subagent-report-');
+  fs.writeFileSync(path.join(dir, 'a.ts'), 'one\ntwo\nthree\n');
+  const brief = path.join(dir, 'BRIEF.md');
+  fs.writeFileSync(brief, '일: 시험\n- 보고(한국어, 짧게): 결론, 근거, "묻지 않고 대신 정한 것·가정", "기억할 것".\n');
+  const good = `결론: 됐다. 근거 \`${path.join(dir, 'a.ts')}:2-3\`, ./a.ts:1\n\n묻지 않고 대신 정한 것·가정: 없음\n\n기억할 것: 없음`;
+  const handback = (agent: string, transcript: string, message: string) =>
+    subagentReportHook({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message }, session_id: 'm1', agent_id: agent, transcript_path: transcript, cwd: dir }, { projectRoot: dir });
+  const briefed = agentTranscript(dir, `먼저 ${brief} 를 읽고 그 지시를 따르라.`);
+  assert.equal(handback('g1', briefed, good), '', 'a right report goes out');
+  // Wrong line, missing part, a background subagent not back yet: sent back with each, once.
+  const launched = agentTranscript(dir, `먼저 ${brief} 를 읽고 그 지시를 따르라.`, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Agent', input: { description: '하위 조사' } }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: 'Async agent launched successfully.\nagentId: sub9' }] }] } },
+  ]);
+  const out = handback('b1', launched, `결론: 됐다. 근거 a.ts:9\n\n기억할 것: 없음`);
+  const reason = JSON.parse(out).hookSpecificOutput;
+  assert.equal(reason.permissionDecision, 'deny');
+  assert.match(reason.permissionDecisionReason, /하위 작업 1개\(하위 조사\)[^]*묻지 않고 대신 정한 것[^]*a\.ts:9[^]*3줄까지/);
+  assert.equal(handback('b1', launched, '결론만.'), '', 'never twice for the same subagent');
+  // Its end noticed: no longer waited for.
+  fs.appendFileSync(launched, JSON.stringify({ type: 'attachment', attachment: { prompt: '<task-notification>\n<tool-use-id>tu1</tool-use-id>\n<status>completed</status>' } }) + '\n');
+  assert.equal(handback('b2', launched, good), '');
+  // A report ending on waiting, given as the last answer (SubagentStop): sent back; after a handback the stop is left alone.
+  const stop = (agent: string, transcript: string, msg: string) =>
+    subagentReportHook({ hook_event_name: 'SubagentStop', agent_transcript_path: transcript, last_assistant_message: msg, session_id: 'm1', agent_id: agent, cwd: dir }, { projectRoot: dir });
+  assert.equal(JSON.parse(stop('w1', briefed, `${good}\n\n하위 결과가 오면 정리하겠다.`)).decision, 'block');
+  const handed = agentTranscript(dir, `먼저 ${brief} 를 읽고 그 지시를 따르라.`, [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h1', name: 'SubagentHandback', input: { message: good } }] } }]);
+  assert.equal(stop('w2', handed, '끝.'), '');
+  // A subagent given no brief file (web-fetch, Explore): left alone.
+  assert.equal(handback('n1', agentTranscript(dir, 'https://example.com 페이지를 요약해 줘'), '요약: …'), '');
 });

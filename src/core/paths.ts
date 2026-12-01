@@ -74,6 +74,8 @@ export const SCRIPTS = {
   installNtfy: 'scripts/phone-push/install-ntfy.ps1',
   /** Before and after delegating (feature 'mistake-guards'): a brief against the decisions, a report against the files. */
   delegateCheck: 'scripts/delegate-check/delegate-check.ts',
+  /** Google Calendar OAuth (feature 'calendar'): login once, then an access token for programs that read or write events. */
+  googleCalendarOauth: 'scripts/calendar/google-calendar-oauth.ts',
 } as const;
 
 export type ScriptName = keyof typeof SCRIPTS;
@@ -120,6 +122,7 @@ export const ENTRY_POINTS = {
   'idle-jobs.ps1': 'idleJobs',
   'dashboard.mjs': 'dashboard',
   'delegate-check.mjs': 'delegateCheck',
+  'google-calendar-oauth.mjs': 'googleCalendarOauth',
 } as const satisfies Record<string, ScriptName>;
 
 export type EntryName = keyof typeof ENTRY_POINTS;

@@ -7,6 +7,7 @@ import { ingestTranscript } from '../src/log/ingest-transcript.ts';
 import { QUARANTINE_FILE, quarantinePath } from '../src/log/log-delete.ts';
 import { findAbandoned, REWIND_REASON, rewindNotice, cleanRewound, mayHaveRewind } from '../src/log/rewind.ts';
 import { tempDir, tempStore } from './helpers.ts';
+import { readOpenQuestionState, writeOpenQuestionState } from '../src/store/open-questions.ts';
 
 /** Fake transcript lines in Claude Code's shape (parentUuid first, as the real files have it). */
 /** Lines are a second apart, starting just before now (memories saved in a branch are matched by time). */
@@ -60,7 +61,7 @@ test('a rewound branch: its rows go, its memories are invalidated and reported o
   const file = write([...first, ...old]);
   ingestTranscript(s, file);
   s.linkTurnMemories('s1', [kept, doomed]);
-  s.setMainAgenda({ name: '시험 일', state: '진행 중', sourceLogId: s.logInfoByUuids(['p2'])[0].id });
+  const work = s.createWork({ title: '시험 일', mainAgenda: true, sourceLogId: s.logInfoByUuids(['p2'])[0].id }).work.id;
   assert.equal(s.stats().logEntries, 6);
 
   // The user rewinds to a1 and asks again: a sibling of p2 under the same stop line.
@@ -75,6 +76,7 @@ test('a rewound branch: its rows go, its memories are invalidated and reported o
   assert.equal(s.getMemory(doomed)?.invalid_reason, REWIND_REASON);
   assert.equal(s.getMemory(kept)?.valid_to, null);
   assert.equal(s.mainAgenda()[0].source_log_id, null);
+  assert.deepEqual(s.workEvents(work).map((e) => e.source_log_id), [null, null]);
 
   const notice = rewindNotice(s);
   assert.match(notice, new RegExp(`<secretary-rewind>.*#${doomed}[^0-9]`));
@@ -96,15 +98,14 @@ test('a rewound branch: its rows go, its memories are invalidated and reported o
 });
 
 // [늘 남김] 없으면 놓치는 실수: 되감은 가지의 상황판·남은 질문이 남거나, 지운 대화 글이 DB 파일 안에 그대로 남는다.
-test('a rewound branch takes its board and open questions along, and leaves no text in the DB file', () => {
+test('a rewound branch takes its open questions along, and leaves no text in the DB file', () => {
   const s = tempStore();
   const { kept, old } = rewoundTurn(999);
   const file = write([...kept, ...old]);
   ingestTranscript(s, file);
   const [p2] = s.logInfoByUuids(['p2']);
   const [a1] = s.logInfoByUuids(['a1']);
-  s.setJson('situation_board', { text: '요약: 버려질 이야기', lastLogId: p2.id + 3, updatedAt: new Date().toISOString() });
-  s.setJson('open_questions', {
+  writeOpenQuestionState(s, {
     lastLogId: p2.id + 3,
     open: ['A', 'B'],
     defs: { A: { text: 'A. 버려진 질문?', session: 's1', at: p2.created_at, logId: p2.id + 1 }, B: { text: 'B. 남을 질문?', session: 's1', at: a1.created_at, logId: a1.id } },
@@ -112,12 +113,10 @@ test('a rewound branch takes its board and open questions along, and leaves no t
 
   append(file, [marker('p2', 'a1'), prompt('p2b', 's1', '다시'), answer('a2b', 'p2b', '새 답')]);
   const plan = cleanRewound(s, file, { dryRun: true });
-  assert.equal(plan.boardReset, true);
   assert.deepEqual(plan.questions, ['A']);
   ingestTranscript(s, file);
 
-  assert.equal(s.getJson<{ text: string }>('situation_board')!.text, '', 'emptied for a rewrite');
-  assert.deepEqual(s.getJson<{ open: string[] }>('open_questions')!.open, ['B']);
+  assert.deepEqual(readOpenQuestionState(s)!.open, ['B']);
   s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const bytes = fs.readFileSync(s.db.location()!).toString('utf8');
   assert.ok(!bytes.includes('버려질'), 'text left in the main DB file');

@@ -36,6 +36,8 @@ const OTHER_MEANING = new Set([
   "src/workspace/skill-links.ts|'skills'", // the old skills/ folder
   "src/core/paths.ts|'dashboard'", // a SCRIPTS key (the bin entry dashboard.mjs), the same word as the feature
   "src/phone-push/ntfy.ts|'phone-push'", // the folder src/phone-push, the same word as the feature
+  "src/phone-push/channel-settings.ts|'server'", // a phone message kind (the server's stuck states), the same word as the server's task id
+  "src/phone-push/channel-settings.ts|'ntfy'", // the channel id (its file channels/ntfy.ts), the same word as the ntfy server's task id
 ]);
 
 /**

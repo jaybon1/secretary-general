@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { checkPendingQuotes, findQuote, missingQuoteWarning, QUOTE_MAX_CHARS, quoteFormProblem, quoteLine, quoteNote, quoteOf, saveQuote } from '../src/memory/source-quote.ts';
 import { droppedLabel, EMPTY_MEMORY_BLOCK, promptContext } from '../src/hooks/prompt-memory.ts';
 import { sessionStartContext } from '../src/hooks/session-start.ts';
-import { recall } from '../src/memory/recall.ts';
+import { coverageMode, makeHeuristicReranker, recall } from '../src/memory/recall.ts';
 import { estimateTokens } from '../src/core/token-estimate.ts';
 import { redactSecrets } from '../src/core/secret-mask.ts';
 import { rememberedIds, rememberedText } from '../src/log/turn-memories.ts';
@@ -46,6 +46,21 @@ test('budget is a hard cap no matter how many memories match', async () => {
   assert.ok(r.tokens <= 500, `used ${r.tokens}`);
   assert.ok(estimateTokens(r.text) <= 500);
   assert.ok(r.droppedForBudget > 0);
+});
+
+// 없으면 놓치는 실수: 시험 설정(SECRETARY_RECALL_COVERAGE)의 두 기준이 드문 낱말 하나(기억 하나에만 있음)에 끌려 나머지 낱말을 다 가진 기억을
+// 떨어뜨리는 일을 못 고치거나, 설정 없이 기본 기준이 바뀐다.
+test('recall coverage modes: one rare query word no longer drops the memories holding every other word', async () => {
+  const s = tempStore();
+  for (let i = 0; i < 30; i++) s.remember({ kind: 'note', content: `상황판 칸 ${i}번을 정리했다${i < 18 ? ', 결정 칸도 봤다' : ''}` });
+  for (let i = 0; i < 3; i++) s.remember({ kind: 'note', content: `다른 이야기 ${i}번` });
+  s.remember({ kind: 'note', content: '가장 최근 이야기' });
+  const ids = async (mode?: 'idf' | 'cap' | 'common') => (await recall(s, '상황판 결정 최근', { budgetTokens: 20_000, semantic: null, ...(mode ? { reranker: makeHeuristicReranker(mode) } : {}) })).items.length;
+  assert.equal(await ids(), 1, 'the default stays as it was');
+  assert.ok((await ids('cap')) > 1);
+  assert.ok((await ids('common')) > 1);
+  assert.equal(coverageMode(undefined), 'idf');
+  assert.equal(coverageMode('common'), 'common');
 });
 
 // [늘 남김] 없으면 놓치는 실수: 예산 때문에 빠진 기억이 있다는 것을 비서가 모르거나, 자동 주입이 쓰인 횟수로 세어져 순위가 틀어진다(기억 주입).
@@ -219,7 +234,6 @@ test('the DB cleanup previews every change with an approval code and writes only
   assert.deepEqual(applyCleanup(s, [`${old}:${now}`], plan.code), { brackets: [tagged], retired: [old], unlinked: 1 });
   assert.equal(s.getMemory(tagged)?.content, '모종은 사람이 고른다.');
   assert.deepEqual(s.tagsOf(tagged), ['텃밭', '모종', '업무', '3']);
-  assert.deepEqual(s.tagChecksDue(5).due.map((m) => m.id), [tagged], 'words taken one by one go to the consolidation to set the boundaries');
   assert.equal(s.getMemory(tagged)?.source_log_id, 1, 'a memory that is not a summary keeps its link');
   assert.equal(s.getMemory(old)?.superseded_by, now);
   assert.equal(s.getMemory(old)?.source_session, null);

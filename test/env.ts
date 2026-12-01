@@ -29,6 +29,8 @@ Object.assign(process.env, {
   SECRETARY_TEST_REPEAT_HOOK_STATE_DIR: path.join(ENV_DIR, 'repeat'),
   // What the PreToolUse and PostToolUse hooks caught, per session, until the Stop hook takes it (src/mistake-guards/tool-hook-hits.ts).
   SECRETARY_TEST_TOOL_HOOK_HITS_DIR: path.join(ENV_DIR, 'tool-hook-hits'),
+  // The subagents a report check already sent back once (src/mistake-guards/subagent-report-hook.ts).
+  SECRETARY_TEST_SUBAGENT_REPORT_MARKS_DIR: path.join(ENV_DIR, 'subagent-report-marks'),
   // The record of failed tests, for a run-tests.mjs a test starts (test/test-failures.ts), otherwise this secretary's records folder.
   SECRETARY_TEST_FAILURES_FILE: path.join(ENV_DIR, 'test-failures.jsonl'),
   // Where the searches the semantic-search server did not answer are recorded (src/semantic-search/misses.ts), otherwise this secretary's records folder.

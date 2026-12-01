@@ -1,6 +1,6 @@
 /**
- * The secretary server's stuck states, told to the phone once (feature 'phone-push', the same ntfy settings as the end notice:
- * src/phone-push/ntfy.ts). The server window (scripts/remote-server/remote-server.ps1) calls it when Claude's login is gone
+ * The secretary server's stuck states, told to the phone once (feature 'phone-push', through the channels set for the
+ * server message: src/phone-push/channels.ts, ntfy as the end notice by default). The server window (scripts/remote-server/remote-server.ps1) calls it when Claude's login is gone
  * or the server keeps restarting without connecting; the user mostly uses the secretary from a phone, where the server
  * only shows as offline, with no reason.
  *
@@ -18,7 +18,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PROJECT_ROOT } from '../../src/core/config.ts';
 import { NO_MODEL_ENV } from '../../src/core/no-model-calls.ts';
-import { clickUrl, notifyOn, postNotice, readNotifySettings, readToken, type Notice, type NotifySettings } from '../../src/phone-push/ntfy.ts';
+import { CLAUDE_CODE_URL, clickUrl, notifyOn, readNotifySettings, type Notice, type NotifySettings } from '../../src/phone-push/ntfy.ts';
+import { channelsFor, readPushSection } from '../../src/phone-push/channel-settings.ts';
+import { sendPush } from '../../src/phone-push/channels.ts';
 import { readJsonStrict } from '../../src/core/json-file.ts';
 
 export const SERVER_PROBLEMS = ['login', 'restart-loop'] as const;
@@ -52,10 +54,12 @@ export function serverNotice(server: string, problem: ServerProblem, exitCode?: 
 export interface AlertDeps {
   root?: string;
   env?: NodeJS.ProcessEnv;
-  /** Instead of this PC's phone-push section. */
+  /** Instead of this PC's ntfy settings (the tap's address comes from them). */
   settings?: NotifySettings | null;
-  /** Instead of the POST (a test). */
-  send?: (settings: NotifySettings, notice: Notice) => Promise<boolean>;
+  /** Instead of reading whether any channel is set for the server message; default: the settings decide when given. */
+  channelSet?: boolean;
+  /** Instead of the channels (a test): true when one took it. */
+  send?: (notice: Notice) => Promise<boolean>;
   now?: number;
 }
 
@@ -67,11 +71,13 @@ export async function alertServer(stateFile: string, server: string, problem: Se
   if (env[NO_MODEL_ENV]) return '안 보냄: 시험 실행';
   if (!notifyOn(root)) return '안 보냄: 기능 phone-push 꺼짐';
   const settings = d.settings !== undefined ? d.settings : readNotifySettings(root).settings;
-  if (!settings) return '안 보냄: phone-push 설정 없음';
-  const click = clickUrl(settings, undefined);
+  const anySet = d.channelSet ?? (d.settings !== undefined ? !!d.settings : channelsFor(readPushSection(root), 'server').length > 0);
+  if (!anySet) return '안 보냄: phone-push 설정 없음';
+  // The tap: ntfy's click setting as before ("session" here is the Claude app's code page: no session to point at).
+  const click = settings ? clickUrl(settings, undefined) : CLAUDE_CODE_URL;
   const notice = { ...serverNotice(server, problem, exitCode), ...(click ? { click } : {}) };
-  const sent = await (d.send ?? ((s, n) => postNotice(s, n, { token: readToken(s.tokenFile) })))(settings, notice);
-  if (!sent) return `못 보냄(${problem}): ntfy가 받지 않음(notify.log), 다음에 다시 시도`;
+  const sent = await (d.send ?? (async (n: Notice) => (await sendPush('server', n, { root, env })).sent.length > 0))(notice);
+  if (!sent) return `못 보냄(${problem}): 알림 통로가 받지 않음(notify.log), 다음에 다시 시도`;
   try {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     fs.writeFileSync(stateFile, JSON.stringify({ problem, at: new Date(d.now ?? Date.now()).toISOString() }));

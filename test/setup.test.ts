@@ -12,6 +12,7 @@ import { baseTaskNames, scheduledTaskNames } from '../src/core/features.ts';
 import { ensureSecretaryId, SECRETARY_ID_ALPHABET, SECRETARY_ID_FILE, newSecretaryId, readSecretaryId, taskNameWith } from '../src/core/secretary-id.ts';
 import { MODEL_FILES } from '../src/semantic-search/client.ts';
 import { fixSkillLinks } from '../src/workspace/skill-links.ts';
+import { missingReleaseFiles } from '../src/setup/release-files.ts';
 import {
   checkSetup,
   taskNamesFor,
@@ -160,4 +161,30 @@ test('secretary id: made once (4 letters, no look-alikes), kept, read back; a br
   assert.equal(names['idle-jobs'], 'Secretary Idle Jobs (A3F9)');
   assert.ok(Object.values(names).every((n) => n.endsWith(' (A3F9)')));
   assert.equal(taskNamesFor(root)['idle-jobs'], 'Secretary Idle Jobs (A3F9)');
+});
+
+// 없으면 놓치는 실수: 배포판이 .agents/skills-off/에 실은 꺼진 기능의 스킬을 사용자가 켜서 skill-links가 .agents/skills/로 옮기면(끈 경우는 거꾸로)
+// 설치 점검이 그 파일을 "빠진 비서 파일"로 세어 훅이 답마다 "설치가 덜 됐어요" 줄을 붙인다. 정말 빠진 파일은 계속 잡아야 한다.
+test('release files: a feature skill moved by turning its feature on or off is not missing; a file really gone still is', () => {
+  const root = tempDir();
+  const features = (calendarOn: boolean, notesOn: boolean) =>
+    JSON.stringify({ features: [
+      { id: 'calendar', enabled: calendarOn, files: ['.agents/skills/calendar/'] },
+      { id: 'notes', enabled: notesOn, files: ['.agents/skills/notes/'] },
+    ] });
+  const list = { version: 'v0.0.1', files: {
+    '.agents/skills-off/calendar/SKILL.md': 'h', '.agents/skills-off/calendar/references/a.md': 'h',
+    '.agents/skills/notes/SKILL.md': 'h', 'README.md': 'h',
+  } };
+  // Turned calendar on (moved to .agents/skills) and notes off (moved to .agents/skills-off).
+  write(path.join(root, 'features.json'), features(true, false));
+  write(path.join(root, '.agents', 'skills', 'calendar', 'SKILL.md'), '#');
+  write(path.join(root, '.agents', 'skills', 'calendar', 'references', 'a.md'), '#');
+  write(path.join(root, '.agents', 'skills-off', 'notes', 'SKILL.md'), '#');
+  write(path.join(root, 'README.md'), '#');
+  assert.deepEqual(missingReleaseFiles(root, list), []);
+  // Gone from both places, and a file outside any skill: still missing.
+  fs.rmSync(path.join(root, '.agents', 'skills', 'calendar', 'references'), { recursive: true });
+  fs.rmSync(path.join(root, 'README.md'));
+  assert.deepEqual(missingReleaseFiles(root, list).sort(), ['.agents/skills-off/calendar/references/a.md', 'README.md']);
 });

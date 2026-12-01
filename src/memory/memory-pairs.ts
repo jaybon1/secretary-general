@@ -11,10 +11,10 @@
 import { createHash } from 'node:crypto';
 import { VECTOR_KEY } from '../semantic-search/config.ts';
 import { formatMemory } from './recall.ts';
+import { unreadableProblem } from './label-words.ts';
+import { lostValuesProblem } from './kept-values.ts';
 import type { Memory, Store } from '../store/store.ts';
 
-/** Memories whose tag boundaries one consolidation run sets at most (get_tag_checks; the ones migration 21 split by spaces). */
-export const TAG_CHECKS_PER_RUN = 20;
 /** Pairs one consolidation run judges at most. */
 export const PAIRS_PER_RUN = 10;
 /** How close in meaning (vector dot of the content+tags embedding) two memories of a topic must be to be judged as a pair. */
@@ -103,8 +103,10 @@ export interface PairJudgement {
   /** Who or what each memory's text is about, copied from it (a lookalike name shows, as in judge_memory). */
   olderAbout: string;
   newerAbout: string;
-  /** repeats/changes: what in the older memory still holds after the newer one. */
-  rest?: string;
+  /** changes: the newer memory written again with what still holds in the older one merged in (empty: nothing else holds). */
+  merged?: string;
+  /** Values of the memory ended given up on purpose (memory/kept-values.ts): any other value lost is refused. */
+  dropped?: string;
 }
 
 /** The pairs one consolidation server handed out (P1, P2…): only those are judged. */
@@ -128,8 +130,14 @@ export class PairBook {
     return lines.join('\n');
   }
 
-  /** The verdict carried out: unrelated keeps both, repeats/changes replace the older one with the newer (its rest kept). */
-  judge(store: Store, key: string, j: PairJudgement): { ok: boolean; text: string; superseded?: number[]; rests?: number[] } {
+  /**
+   * The verdict carried out (the user's call, 2026-11-26): unrelated keeps both. repeats keeps the older one, the day it
+   * was first decided, and ends the newer one as a restatement. changes replaces the older one by the newer; what still
+   * holds in the older one is not kept as a memory of its own (a fragment ranks low in meaning search and a vaguer memory
+   * comes in instead) but merged into the newer one, written again as one memory (`merged`).
+   * `saved`: the merged memory; `superseded`: what was replaced.
+   */
+  judge(store: Store, key: string, j: PairJudgement): { ok: boolean; text: string; superseded?: number[]; saved?: number } {
     const h = this.handed.get(key);
     if (!h) return { ok: false, text: `받은 짝 ${key}가 없음(get_memory_pairs가 준 짝 번호로 판정한다). 받은 짝: ${[...this.handed.keys()].join(', ') || '없음'}` };
     const [older, newer] = [store.getMemory(h.older), store.getMemory(h.newer)];
@@ -137,22 +145,40 @@ export class PairBook {
     if (j.verdict !== 'unrelated' && older.kind === 'event') {
       return { ok: false, text: `#${older.id}은 지난 사건(event)이라 그 뒤 상태가 바뀌어도 그때 일로 참이다. unrelated로 판정한다.` };
     }
-    const rest = j.rest?.trim();
-    if (rest && rest === older.content.trim()) return { ok: false, text: `#${older.id}의 rest가 옛 기억 글 그대로다. 바뀐 면이 없으면 unrelated, 있으면 rest에는 바뀌지 않은 나머지만 쓴다.` };
+    const merged = j.merged?.trim();
+    if (merged && j.verdict !== 'changes') return { ok: false, text: `merged는 changes에만 쓴다(repeats면 옛 기억을 그대로 두고 새 기억만 무효로 한다). merged를 비우고 다시 부른다.` };
+    const unreadable = unreadableProblem(merged, 'merged');
+    if (unreadable) return { ok: false, text: unreadable };
+    if (merged && merged === older.content.trim()) return { ok: false, text: `merged가 옛 기억 글 그대로다. 바뀐 면이 없으면 repeats나 unrelated, 바뀌었으면 merged에는 새 기억 글에 옛 기억의 바뀌지 않은 나머지를 합쳐 쓴다.` };
+    // The memory ended keeps no value unsaid (memory/kept-values.ts): repeats ends the newer one, changes the older one.
+    const lost =
+      j.verdict === 'repeats'
+        ? lostValuesProblem(newer.id, newer.content, [older.content], j.dropped, '남는 옛 기억 글(숫자가 다르면 repeats가 아니라 changes)')
+        : j.verdict === 'changes'
+          ? lostValuesProblem(older.id, older.content, [merged || newer.content], j.dropped, merged ? 'merged' : '새 기억 글(여전히 맞는 나머지는 merged)')
+          : '';
+    if (lost && !older.valid_to && !newer.valid_to) return { ok: false, text: lost };
     this.handed.delete(key);
+    const about = ` · 대상: 옛 "${j.olderAbout}" / 새 "${j.newerAbout}"`;
     if (j.verdict === 'unrelated' || older.valid_to || newer.valid_to) {
       store.recordPairCheck(older.id, newer.id, 'unrelated');
       const gone = older.valid_to || newer.valid_to ? ' (그 사이 한쪽이 이미 무효라 건드리지 않음)' : '';
       return { ok: true, text: `짝 ${key}: 둘 다 그대로 둠${gone}` };
     }
-    const r = store.rememberJudged({ replaceWith: { by: newer.id, ids: [older.id] }, rests: rest ? [{ id: older.id, content: rest }] : [] });
     store.recordPairCheck(older.id, newer.id, j.verdict);
-    const rests = r.rests.map((x) => x.id);
-    return {
-      ok: true,
-      text: `짝 ${key}: #${older.id} → #${newer.id}로 대체(${j.verdict})${rests.length ? ` · 옛 기억의 나머지를 새 기억 #${rests.join(', #')}로 남김` : ''} · 대상: 옛 "${j.olderAbout}" / 새 "${j.newerAbout}"`,
-      superseded: r.superseded,
-      rests,
-    };
+    if (j.verdict === 'repeats') {
+      const r = store.rememberJudged({ replaceWith: { by: older.id, ids: [newer.id] }, rests: [] });
+      return { ok: true, text: `짝 ${key}: 같은 내용이라 처음 정한 옛 기억 #${older.id}을 남기고 새 기억 #${newer.id}을 무효로 함(repeats)${about}`, superseded: r.superseded };
+    }
+    if (!merged) {
+      const r = store.rememberJudged({ replaceWith: { by: newer.id, ids: [older.id] }, rests: [] });
+      return { ok: true, text: `짝 ${key}: #${older.id} → #${newer.id}로 대체(changes)${about}`, superseded: r.superseded };
+    }
+    const r = store.rememberJudged({
+      save: { kind: newer.kind, content: merged, tags: store.tagsOf(newer.id), importance: Math.max(older.importance, newer.importance), validFrom: newer.valid_from, sourceSession: newer.source_session ?? undefined, sourceLogId: newer.source_log_id ?? undefined, supersedes: [older.id, newer.id], origin: newer.origin ?? null },
+      rests: [],
+      carryFrom: newer.id,
+    });
+    return { ok: true, text: `짝 ${key}: #${older.id}·#${newer.id} → 합쳐 다시 쓴 새 기억 #${r.saved}(changes, 옛 기억의 바뀌지 않은 나머지를 합침)${about}`, superseded: r.superseded, saved: r.saved };
   }
 }

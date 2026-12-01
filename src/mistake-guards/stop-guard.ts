@@ -1,18 +1,20 @@
 /**
  * The Stop hook's part of the mistake guards (feature 'mistake-guards'): checks the answer the turn ends with
- * (answer-checks.ts), sends the turn back once with the reason when a blocking check finds something, and when the turn
- * really ends records its tool names and check results (turn_tools), keeps the warnings for the next prompt, and (once the
- * turn is logged, run-hook.ts) puts each block into the mistakes record, and a warning only once the answer after its
- * notice sets it right (recordGuardMistakes).
+ * (answer-checks.ts) and never sends the turn back (the user's call 2026-11-28: the Stop hook only tells and records). It
+ * records the turn's tool names and check results (turn_tools), keeps what it caught for the next prompt, and (once the
+ * turn is logged, run-hook.ts) puts each catch of a block-level check into the mistakes record right away, and a warning
+ * only once the answer after its notice sets it right (recordGuardMistakes).
  *
- * Two ways of sending back: an English answer (or any other blocking check) is written again whole; when only closing or
- * path lines are missing (answer-check-table.ts `fill`) the answer already on the screen stays and only the missing lines are written
- * after it, and the retry checks, logs and notifies the first answer and the added lines together.
- *
- * Sent back only once per stop: with stop_hook_active (the model is already writing again because of this hook) it never
- * blocks again, so a check that keeps failing cannot loop. What still fails then is told on the next prompt instead.
- * Never sent back inside a subagent (agent_id): its findings are only told.
+ * With the answer tool (feature answer-compose, deps.compose): the secretary writes the answer itself from the fields the
+ * tool passed (the user's call 2026-11-28). The answer is held against the turn's last passed fields: a question's label
+ * line, an option, a recommendation's basis line, a report question's judgment line or a next step it leaves out is caught
+ * as 'compose-mismatch'; a first line that is not the conclusion, a label the fields lack or more "(확인 안 됨)"/"(짐작)"
+ * marks than they have as 'compose-added'; it gets the usual checks too (an answer the same as the kept Markdown,
+ * whitespace aside, gets none). An answer the turn made without the tool is caught as 'compose-missing', one whose calls
+ * never passed with the turn's own id (all refused, an earlier turn's id, none) as 'compose-unpassed'; both get the usual
+ * checks too.
  */
+import type { ItemSink } from '../core/turn-items.ts';
 import type { GuardHit, Store } from '../store/store.ts';
 import { checkAnswer, type Finding } from './answer-checks.ts';
 import { splitFences } from './fences.ts';
@@ -22,12 +24,12 @@ import { readGuardSettings, type GuardSettings } from './mistake-guard-settings.
 import { readLastTurn, type Turn } from './last-turn.ts';
 import { readSeen, type Seen } from './seen-sources.ts';
 import { inventedWords } from './invented-words.ts';
-import { userWords } from '../store/user-title.ts';
 import { takeToolHookHits } from './tool-hook-hits.ts';
-import { TAG } from '../core/names.ts';
+import { TAG, TOOL } from '../core/names.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 
 export const WARN_PREFIX = 'guard_warn:';
+/** The state of a turn this hook sent back, before it stopped sending back (2026-11-28): only dropped now. */
 export const TURN_PREFIX = 'guard_turn:';
 /** The turns whose catches are already in the mistakes record (recordGuardMistakes). */
 export const MISTAKE_MARK_PREFIX = 'guard_mistakes:';
@@ -39,13 +41,17 @@ export const GUARD_SESSION_PREFIXES = [WARN_PREFIX, TURN_PREFIX, LABELS_PREFIX, 
 /**
  * A warn-level catch kept until the answer after the one its notice reached (the user's call 2026-11-18): it goes into the
  * mistakes record only when that answer sets it right with a "> 바로잡음(<분류>): …" line (correctedWarns). A catch the
- * secretary checked and found right is no mistake; the turn record (turn_tools) keeps every catch either way.
+ * secretary checked and found right is no mistake; the turn record (turn_tools) keeps every catch either way, and with it
+ * how that answer took the catch (GuardHit outcome: set right or not), so how often each warning is right can be counted.
  */
 interface PendingWarn {
   check: string;
   reason: string;
   /** The log rows of the turn it caught (its prompt and answer). */
   logIds: number[];
+  /** The turn it caught, whose record keeps the outcome (missing in a warn kept before outcomes were). */
+  sessionId?: string;
+  turnUuid?: string;
 }
 
 interface PendingWarns {
@@ -81,7 +87,7 @@ export interface StopInput {
   session_id?: string;
   transcript_path?: string;
   stop_hook_active?: boolean;
-  /** Set when the hook fires inside a subagent: nothing is sent back there. */
+  /** Set when the hook fires inside a subagent (the answer tool's checks are not for it). */
   agent_id?: string;
 }
 
@@ -96,27 +102,43 @@ function formatRule(check: string): string {
   return rule ? ` 형식: ${rule.replace(/\s*\n\s*/g, ' ')}` : '';
 }
 
-/** The head of a send-back that asks only for the missing lines (the tests know it by this). */
-export const FILL_HEAD = '[답변 검사·Stop 훅] 앞 답은 이미 사용자 화면에 보이니 다시 쓰지 않는다. 아래에서 빠진 줄만 이어서 쓰고(남은 질문은 다음 행동 및 순서의 번호 단계 하나에만 모아) 답을 끝낸다. 앞 답과 이어 쓴 줄을 합쳐 다시 검사한다.';
-const REWRITE_HEAD = '[답변 검사·Stop 훅] 답을 끝내기 전에 바로잡는다.';
-
-/** The block issued in the turn still running (kept from the stop that sent it back to the next one). */
-interface TurnState {
-  turnUuid: string;
-  blocks: string[];
-  /** Their reasons, in the same order (for the mistakes record). */
-  reasons?: string[];
-  /** The last transcript line of the answer sent back. */
-  afterUuid: string;
-  /**
-   * How it was sent back: 'rewrite' (the answer written again whole: only what comes after afterUuid is the answer) or
-   * 'fill' (only the missing lines added: the answer is `answer` plus what comes after). Missing in a state written
-   * before this field: 'rewrite'.
-   */
-  mode?: 'rewrite' | 'fill';
-  /** With 'fill': the answer sent back, which stays on the screen. */
-  answer?: string;
+/** What the Stop hook knows of the answer tool for the turn (answer-compose/stop-compare.ts composeView). */
+export interface ComposeView {
+  /** The turn called the tool. */
+  called: boolean;
+  /** The turn's id from the prompt hook. */
+  turnId?: string;
+  /** The tool's last passed call for the turn (its kept row and the Markdown made of it), when one passed. */
+  draft?: { id: number; markdown: string };
+  /** How many times the tool refused the turn's fields (the turn record keeps the count). */
+  refused: number;
+  /** Where each refused call sent the secretary back to (json, check, act, restart), one list per call. */
+  backs?: string[][];
+  /** What of the passed fields the answer leaves out, in words (answer-compose/stop-compare.ts missingFromAnswer). */
+  missing?: string[];
+  /** What the answer adds to or changes from the passed fields, in words (answer-compose/stop-compare.ts addedToAnswer). */
+  added?: string[];
 }
+
+/** An answer as compared with a draft: whitespace alone never makes two differ. */
+export function normalizeAnswer(s: string): string {
+  return s
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/[ \t\u00a0]+$/, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** The first line where an answer and its draft differ (1-based), with both lines; undefined when they are the same. */
+export function firstDifference(answer: string, draft: string): { line: number; answer: string; draft: string } | undefined {
+  const a = normalizeAnswer(answer).split('\n');
+  const d = normalizeAnswer(draft).split('\n');
+  for (let i = 0; i < Math.max(a.length, d.length); i++) if (a[i] !== d[i]) return { line: i + 1, answer: a[i] ?? '(없음)', draft: d[i] ?? '(없음)' };
+  return undefined;
+}
+
 
 /** One check that caught the turn, as the mistakes record takes it. */
 export interface GuardCatch {
@@ -126,78 +148,96 @@ export interface GuardCatch {
 }
 
 export interface StopVerdict {
-  /** Send the turn back with this reason; undefined lets it end. */
-  block?: string;
   findings: Finding[];
   /** The answer the turn ended with, when the checks read it (the end notice uses it: phone-push/ntfy.ts). */
   answer?: string;
-  /** When the turn really ended: each check that caught it, once (blocked earlier in the turn, or warned now). */
+  /** Each check that caught the turn, once, at its level (block: recorded as a mistake now; warn: only once set right). */
   caught?: GuardCatch[];
   /** Transcript uuids of the turn's start and of its last answer line (their log rows are the evidence). */
   turnUuid?: string;
   answerUuid?: string;
   /** What started the turn (the end notice passes over a routine progress turn a background notification started). */
   startText?: string;
-  /**
-   * The turn ended with lines added after an answer sent back for missing lines: `answer` is the two together, and the
-   * log row of answerUuid is to hold them together too (run-hook.ts → ingestTranscript).
-   */
-  filled?: boolean;
   /** The last turn's warnings this answer set right ("> 바로잡음(…): …"): they go into the mistakes record now. */
   corrected?: PendingWarn[];
+  /** The answer tool's draft the answer was compared with, and whether it went out as the draft (the run hook settles it). */
+  composed?: { draftId: number; same: boolean };
 }
 
-/**
- * Decides on the turn that just stopped. With `block` set the caller writes {decision: block} and logs nothing yet (the
- * answer is about to be replaced; the next stop logs the turn whole).
- */
-export function stopGuard(store: Store, input: StopInput, deps: { settings?: GuardSettings; turn?: Turn | null; seen?: Seen | null } = {}): StopVerdict {
+/** Decides on the turn that just stopped: what caught it, recorded and kept for the next prompt. The turn always ends. */
+export function stopGuard(store: Store, input: StopInput, deps: { settings?: GuardSettings; turn?: Turn | null; seen?: Seen | null; compose?: (turn: Turn) => ComposeView | undefined } = {}): StopVerdict {
   const settings = deps.settings ?? readGuardSettings();
   const sessionId = input.session_id;
   if (!settings.on || !sessionId) return { findings: [] };
-  const turnKey = TURN_PREFIX + sessionId;
-  // Going on after this hook sent the turn back: the same turn, and only what was written since counts as the answer.
-  const prior = input.stop_hook_active ? store.getJson<TurnState>(turnKey) : undefined;
-  const turn = deps.turn !== undefined ? deps.turn : input.transcript_path ? readLastTurn(input.transcript_path, prior?.afterUuid ?? '') : null;
+  // A turn this hook sent back before it stopped doing so (2026-11-28) left its state: dropped.
+  store.deleteMeta(TURN_PREFIX + sessionId);
+  const turn = deps.turn !== undefined ? deps.turn : input.transcript_path ? readLastTurn(input.transcript_path) : null;
   if (!turn) return { findings: [] };
-  // Only the missing lines were added: the answer is the first one and those lines together.
-  const filled = prior?.mode === 'fill' && !!prior.answer;
-  const answer = filled ? [prior.answer, turn.answer].filter((t) => t?.trim()).join('\n\n') : turn.answer;
-  // What this conversation opened since its last compaction (tool calls, the hooks' injections), for the basis and report checks.
+  const answer = turn.answer;
+  // What this conversation opened since its last compaction (tool calls, the hooks' injections), for the report check.
   const seen = deps.seen !== undefined ? deps.seen : deps.turn === undefined && input.transcript_path ? readSeen(input.transcript_path) : null;
   // A memory injected earlier in this session (since its last /clear or compaction) is still in the conversation: as seen as one opened this turn.
   const injected = seen ? [...store.injectedIds(sessionId)] : [];
   if (seen && injected.length) seen.results.push({ tool: 'injected-session', text: injected.map((id) => `#${id}`).join(' ') });
-  const findings = turn.synthetic
-    ? []
-    : checkAnswer(answer, settings, { seen, inventedWords: inventedWords(store), userWords: userWords(store.db) }).filter((f) => (settings.levels[f.check] ?? 'off') !== 'off');
-  const blocksSoFar = prior?.blocks ?? [];
-  const turnUuid = prior?.turnUuid || turn.startUuid;
+  const on = (f: Finding) => (settings.levels[f.check] ?? 'off') !== 'off';
+  const usual = () => (turn.synthetic ? [] : checkAnswer(answer, settings, { seen, inventedWords: inventedWords(store) }).filter(on));
+  // The answer tool: never inside a subagent or on the app's own line.
+  const view = !turn.synthetic && !input.agent_id && deps.compose ? deps.compose(turn) : undefined;
+  let composed: StopVerdict['composed'];
+  let findings: Finding[];
+  if (view?.called && view.draft) {
+    // The kept Markdown as it is: nothing else is read. Written from the fields: held against them, and the usual checks.
+    const same = !!view.draft.markdown && !firstDifference(answer, view.draft.markdown);
+    composed = { draftId: view.draft.id, same };
+    const mismatch = view.missing?.length
+      ? [
+          {
+            check: 'compose-mismatch' as const,
+            reason: `낸 답에 통과한 마감 JSON(#${view.draft.id})의 ${view.missing.slice(0, 6).join(', ')}${view.missing.length > 6 ? ` 외 ${view.missing.length - 6}개` : ''}이(가) 없다. 다음 답부터 통과한 JSON의 질문 알파벳·선택지·추천 근거 줄·비서 판단 줄·다음 행동 단계를 빠짐없이 답에 쓴다.`,
+          },
+        ]
+      : [];
+    const added = view.added?.length
+      ? [
+          {
+            check: 'compose-added' as const,
+            reason: `낸 답이 통과한 마감 JSON(#${view.draft.id})에 없는 것을 더하거나 바꿨다: ${view.added.slice(0, 4).join(', ')}. 다음 답부터 첫 줄은 conclusion 그대로, 질문은 통과한 알파벳만, "(확인 안 됨)"·"(짐작)"은 JSON에 있는 만큼만 쓴다(더할 것이 있으면 JSON에 넣어 다시 검사받는다).`,
+          },
+        ]
+      : [];
+    findings = same ? [] : [...mismatch, ...added, ...usual()].filter(on);
+  } else if (view?.called && view.turnId && !view.draft && answer.trim()) {
+    // Called but never passed this turn (every call refused, an earlier turn's id, no id): the answer went out unchecked.
+    findings = [
+      {
+        check: 'compose-unpassed' as const,
+        reason: `이 턴에 compose_answer를 불렀지만 이 턴 id(${view.turnId ?? '없음'})로 통과한 호출 없이 답을 냈다${view.refused ? `(거절 ${view.refused}번)` : ''}. 다음 답부터 그 턴의 <${TAG.turn}> id로 불러 통과한 JSON을 보고 답을 쓴다(도구 서버 오류였으면 바로잡지 않는다).`,
+      },
+      ...usual(),
+    ].filter(on);
+  } else if (view && !view.called && answer.trim()) {
+    findings = [
+      {
+        check: 'compose-missing' as const,
+        reason: `이 답은 compose_answer를 거치지 않았다. 다음 답부터 할 일을 마친 뒤 그 턴의 <${TAG.turn}> id로 compose_answer의 칸을 채워 검사받고, 통과한 JSON을 보고 답을 쓴다.`,
+      },
+      ...usual(),
+    ].filter(on);
+  } else findings = usual();
+  const turnUuid = turn.startUuid;
+  const levelOf = (check: string): 'block' | 'warn' => (settings.levels[check] === 'block' ? 'block' : 'warn');
 
-  const blocking = findings.filter((f) => settings.levels[f.check] === 'block');
-  if (blocking.length && !input.stop_hook_active && !input.agent_id) {
-    // Fixed by lines added after the answer (answer-check-table.ts `fill`) only when every blocking catch is.
-    const fill = blocking.every((f) => answerCheck(f.check)?.fill && !f.rewrite);
-    store.setJson(turnKey, {
-      turnUuid,
-      blocks: blocking.map((f) => f.check),
-      reasons: blocking.map((f) => f.reason),
-      afterUuid: turn.lastUuid,
-      mode: fill ? 'fill' : 'rewrite',
-      ...(fill ? { answer: turn.answer } : {}),
-    } satisfies TurnState);
-    const reason = fill
-      ? [FILL_HEAD, ...blocking.map((f, i) => `${i + 1}. ${f.reason}${answerCheck(f.check)?.fill ?? ''}${formatRule(f.check)}`)].join('\n')
-      : [REWRITE_HEAD, ...blocking.map((f, i) => `${i + 1}. ${f.reason}${formatRule(f.check)}`)].join('\n');
-    return { block: reason, findings };
-  }
-
-  // The turn ends: record it, keep what is still wrong for the next prompt, note the labels it asked with.
-  store.deleteMeta(turnKey);
-  const guard: GuardHit[] = [...blocksSoFar.map((check) => ({ check, level: 'block' as const })), ...findings.map((f) => ({ check: f.check, level: 'warn' as const }))];
+  // Record the turn, keep what it caught for the next prompt, note the labels it asked with.
+  const guard: GuardHit[] = findings.map((f) => ({ check: f.check, level: levelOf(f.check) }));
   // What the PreToolUse and PostToolUse hooks caught since the last turn ended (tool-hook-hits.ts) is kept with it.
-  if (turnUuid) store.saveTurnTools({ sessionId, turnUuid, tools: turn.tools, guard: [...guard, ...takeToolHookHits(sessionId)] });
-  // Each warning carries its label: the next answer names it in its "바로잡음(…)" line.
+  // The answer tool's refusals of the turn's fields count in the turn record only (the user's call 2026-11-28).
+  // Each refused call counts once, and once for each place it sent the secretary back to (compose-back-json, -check, -act, -restart).
+  const refusals: GuardHit[] = [
+    ...Array.from({ length: view?.refused ?? 0 }, () => ({ check: 'compose-refused', level: 'warn' as const, tool: TOOL.composeAnswer })),
+    ...(view?.backs ?? []).flat().map((b) => ({ check: `compose-back-${b}`, level: 'warn' as const, tool: TOOL.composeAnswer })),
+  ];
+  if (turnUuid) store.saveTurnTools({ sessionId, turnUuid, tools: turn.tools, guard: [...guard, ...refusals, ...takeToolHookHits(sessionId)] });
+  // Each catch carries its label: the next answer names it in its "바로잡음(…)" line.
   if (findings.length) store.setJson(WARN_PREFIX + sessionId, findings.map((f) => `[${warnLabel(f.check)}] ${f.reason}${formatRule(f.check)}`));
   noteAnswerLabels(store, sessionId, turn.allText || answer);
   // The warnings told before this answer: those it sets right are mistakes; the rest were found right (or let be) and are dropped.
@@ -207,11 +247,28 @@ export function stopGuard(store: Store, input: StopInput, deps: { settings?: Gua
   if (pending?.told) {
     corrected = correctedWarns(answer, pending.warns);
     store.deleteMeta(pendingKey);
+    keepWarnOutcomes(store, pending.warns, corrected);
   }
   const caught = new Map<string, GuardCatch>();
-  blocksSoFar.forEach((check, i) => caught.set(check, { check, level: 'block', reason: prior?.reasons?.[i] ?? '' }));
-  for (const f of findings) if (!caught.has(f.check)) caught.set(f.check, { check: f.check, level: 'warn', reason: f.reason });
-  return { findings, answer, caught: [...caught.values()], turnUuid, answerUuid: turn.lastUuid, startText: turn.startText, ...(filled ? { filled } : {}), ...(corrected.length ? { corrected } : {}) };
+  for (const f of findings) if (!caught.has(f.check)) caught.set(f.check, { check: f.check, level: levelOf(f.check), reason: f.reason });
+  return { findings, answer, caught: [...caught.values()], turnUuid, answerUuid: turn.lastUuid, startText: turn.startText, ...(corrected.length ? { corrected } : {}), ...(composed ? { composed } : {}) };
+}
+
+/**
+ * Puts on the caught turn's record how the answer after the notice took each warning: set right ('fixed', the check was
+ * right) or not ('unfixed'). The turn is the warning's own (a /clear moves the waiting warnings to the new session, not
+ * their turn).
+ */
+function keepWarnOutcomes(store: Store, warns: readonly PendingWarn[], corrected: readonly PendingWarn[]): void {
+  const byTurn = new Map<string, { sessionId: string; turnUuid: string; outcomes: Record<string, 'fixed' | 'unfixed'> }>();
+  for (const w of warns) {
+    if (!w.sessionId || !w.turnUuid) continue;
+    const key = `${w.sessionId}\0${w.turnUuid}`;
+    const t = byTurn.get(key) ?? { sessionId: w.sessionId, turnUuid: w.turnUuid, outcomes: {} };
+    t.outcomes[w.check] = corrected.includes(w) ? 'fixed' : 'unfixed';
+    byTurn.set(key, t);
+  }
+  for (const t of byTurn.values()) store.markWarnOutcomes(t.sessionId, t.turnUuid, t.outcomes);
 }
 
 /**
@@ -241,7 +298,7 @@ function recordOne(store: Store, sessionId: string, c: { check: string; level: '
   const row = answerCheck(c.check);
   store.recordMistake({
     sessionId,
-    what: `${row?.name ?? c.check}(${c.level === 'block' ? '막음: 되돌려 고쳐 씀' : '알림: 다음 답에서 바로잡음'})${first ? `: ${first.slice(0, 200)}` : ''}`,
+    what: `${row?.name ?? c.check}(${c.level === 'block' ? '바로 기록: 다음 질문에 알림' : '알림: 다음 답에서 바로잡음'})${first ? `: ${first.slice(0, 200)}` : ''}`,
     madeBy: '비서',
     foundBy: '장치',
     group: row?.group ?? c.check,
@@ -255,7 +312,7 @@ function recordOne(store: Store, sessionId: string, c: { check: string; level: '
 /**
  * After the turn is logged (run-hook.ts), what goes into the mistakes record, found by '장치', named, grouped and tied to
  * its rule as answer-check-table.ts says (the group is the check id unless the row says):
- * - each check that sent this turn back (block), with the turn's log rows (its prompt and answer) as evidence;
+ * - each block-level check that caught this turn, with the turn's log rows (its prompt and answer) as evidence;
  * - each warning of the last turn this answer set right (v.corrected), with that turn's rows and this answer's.
  * This turn's warnings wait (PendingWarns) until the answer after their notice says whether they were real (the user's call
  * 2026-11-18: a warning the secretary checked and found right is no mistake). Once per turn and check: a hook run again on
@@ -278,7 +335,8 @@ export function recordGuardMistakes(store: Store, sessionId: string, v: StopVerd
   for (const w of v.corrected ?? []) once(`${turnMark}:fixed:${w.check}`, () => recordOne(store, sessionId, { ...w, level: 'warn' }, [...new Set([...w.logIds, ...logIds])]));
   const warns = (v.caught ?? []).filter((c) => c.level === 'warn');
   if (warns.length && !(turnMark && done.includes(`${turnMark}:pending`))) {
-    store.setJson(PENDING_WARN_PREFIX + sessionId, { told: false, warns: warns.map((c) => ({ check: c.check, reason: c.reason, logIds })) } satisfies PendingWarns);
+    const turn = v.turnUuid ? { sessionId, turnUuid: v.turnUuid } : {};
+    store.setJson(PENDING_WARN_PREFIX + sessionId, { told: false, warns: warns.map((c) => ({ check: c.check, reason: c.reason, logIds, ...turn })) } satisfies PendingWarns);
     if (turnMark) done.push(`${turnMark}:pending`);
   }
   // The marks of the last turns are enough to stop a repeat.
@@ -294,10 +352,15 @@ export function addGuardWarnings(store: Store, sessionId: string, reasons: strin
 }
 
 /** Prompt hook: what the last answer still had wrong (told once). */
-export function guardWarnNotice(store: Store, sessionId: string): string {
+export function guardWarnNotice(store: Store, sessionId: string, sink?: ItemSink): string {
   const key = WARN_PREFIX + sessionId;
   const reasons = store.getJson<string[]>(key);
   if (!reasons?.length) return '';
+  // Each finding is an item of the turn's list (answer-compose/turn-items.ts): set right with its label, or found right.
+  reasons.forEach((r, i) => {
+    const label = /^(?:\([^)]*\)\s*)?\[([^\]]+)\]/.exec(r)?.[1] ?? '';
+    sink?.({ kind: 'answer-check', key: `check:${label}:${i}:${r.length}:${r.slice(-12)}`, text: r.replace(/\s+/g, ' ').slice(0, 120), ...(label ? { label } : {}) });
+  });
   store.deleteMeta(key);
   // The answer to this prompt decides whether the waiting warnings were real (stopGuard).
   const pendingKey = PENDING_WARN_PREFIX + sessionId;

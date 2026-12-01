@@ -7,7 +7,7 @@ import type { LogEntry } from '../store/store.ts';
 import { redactSecrets } from '../core/secret-mask.ts';
 import { HOOK_FEEDBACK } from '../mistake-guards/last-turn.ts';
 import { promptSource, relayedLogText } from '../core/prompt-sender.ts';
-import { QUEUED_PREFIX } from '../store/conversation-log.ts';
+import { QUEUED_PREFIX, RECAP_PREFIX } from '../store/conversation-log.ts';
 import { parseLine } from '../core/transcript.ts';
 
 export type Entry = Omit<LogEntry, 'id'>;
@@ -169,7 +169,7 @@ function formatAnswers(r: TranscriptLine['toolUseResult']): string | null {
 function formatRecap(b: ContentBlock): string | null {
   if (b?.type !== 'tool_use' || !b.name?.endsWith('wrap_up') || typeof b.input?.recap !== 'string') return null;
   const ask = typeof b.input.ask === 'string' ? `\n[질문] ${b.input.ask}` : '';
-  return `[턴 요약] ${b.input.recap}${ask}`;
+  return `${RECAP_PREFIX} ${b.input.recap}${ask}`;
 }
 
 /**

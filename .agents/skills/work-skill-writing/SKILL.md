@@ -8,6 +8,7 @@ description: 사용자가 가르친 업무 처리 기준·절차를 업무 스�
 ## 어디에 쓰는가
 - 공통 스킬 폴더 `../workspaces/_skills/common-<업무>/SKILL.md`에 쓴다. 폴더 이름과 머리말(`---`)의 `name`이 같은 `common-<업무>`다.
 - 스킬 목록도 매 세션 읽히므로 업무 분야마다 스킬 하나로 묶는다.
+- 예외: 비서가 한 업무 공간에서 직접 일하며 배운 그 공간의 기준은 그 공간의 스킬(`.agents/skills/`)에 쓴다(`delegate` 스킬 `references/who-and-brief.md`). 여러 공간이 같은 기준을 쓰게 되면 그때 공통 스킬로 옮긴다.
 
 ## 비서가 직접 하는 업무의 스킬
 - 비서 폴더 맨 위 `common-skills.json`의 `skills`에 그 이름(`common-<업무>`)을 넣고 `node src/cli.ts skill-links`를 돌린다. 같은 이름의 `.agents/skills/common-<업무>` 링크(정션)와 Antigravity용 `.agents/skills.json`이 생긴다.

@@ -11,9 +11,14 @@ import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { personText } from '../core/prompt-sender.ts';
 import type { Store } from '../store/store.ts';
 import { formatLocal } from '../core/kst-time.ts';
-import { TAG } from '../core/names.ts';
+import { NOTICE_SOURCE, TAG } from '../core/names.ts';
+import { closesWithNothingNext } from '../store/open-questions.ts';
 
 const REPORTS_KEY = 'consolidate_reports';
+/**
+ * Before the notices table a report's line was marked shown per session under this prefix; now the report's row says it
+ * (one row for all sessions: once an answer showed it, no session asks for it again). Old marks are pruned by the idle tick.
+ */
 const NOTICED_PREFIX = 'consolidate_noticed:';
 const NUDGED_PREFIX = 'consolidate_nudged:';
 /** Per-session "told once" marks of this file, for the idle tick's housekeeping. */
@@ -42,9 +47,30 @@ export function unseenReports(store: Store): ConsolidateReport[] {
   return store.getJson<ConsolidateReport[]>(REPORTS_KEY) ?? [];
 }
 
-/** Keeps a finished consolidation's report until "기억 정리 확인". */
+/** Keeps a finished consolidation's report until "기억 정리 확인", and its row in the secretary's notices. */
 export function saveConsolidateReport(store: Store, report: ConsolidateReport): void {
   store.setJson(REPORTS_KEY, [...unseenReports(store), report]);
+  reportRow(store, report);
+}
+
+/**
+ * A report's row in the secretary's notices (one per report, its time the key): pending until an answer carries the line
+ * (consolidateLineShown: seen), acked once "기억 정리 확인" handed the reports over. This notice tells it, not the
+ * secretary-notices one (secretary-notices/render.ts leaves this source out): its line has its own place in the answer.
+ */
+function reportRow(store: Store, r: ConsolidateReport) {
+  return store.addNotice({
+    kind: 'notify',
+    source: NOTICE_SOURCE.memoryConsolidation,
+    title: r.ok ? '기억 정리 끝남' : '기억 정리 실패',
+    body: `${r.by === 'manual' ? '/consolidate' : r.by === 'idle' ? '쉬는 시간 정리' : '정리'} · 대화 #${r.fromLogId + 1}~#${r.throughLogId}${r.ok ? '' : ` · ${r.text.slice(0, 200)}`}`,
+    dedupeKey: r.at,
+  }).notice;
+}
+
+/** The reports' rows not shown in an answer yet (a report kept before the table gets its row here). */
+function unshownRows(store: Store, reports: ConsolidateReport[]) {
+  return reports.map((r) => reportRow(store, r)).filter((n) => n.status === 'pending');
 }
 
 const RULES_SIZE_KEY = 'consolidate_rules_chars';
@@ -84,6 +110,11 @@ export function consolidateNotice(store: Store, sessionId: string, prompt: strin
   if (reports.length === 0) return '';
   // The person's typed words only: a report or task notice may quote "기억 정리 확인".
   if (isConsolidateConfirm(personText(prompt))) {
+    const at = new Date().toISOString();
+    for (const r of reports) {
+      const row = reportRow(store, r);
+      if (row.status !== 'acked') store.updateNotice(row.id, { status: 'acked', acked_at: at, ...(row.seen_at ? {} : { seen_at: at }), delivered_session: row.delivered_session ?? sessionId }, at);
+    }
     store.deleteMeta(REPORTS_KEY);
     return [
       `<${TAG.consolidateReport}>`,
@@ -95,7 +126,7 @@ export function consolidateNotice(store: Store, sessionId: string, prompt: strin
       `</${TAG.consolidateReport}>`,
     ].join('\n');
   }
-  if ((store.getMeta(NOTICED_PREFIX + sessionId) ?? '') >= reports[reports.length - 1].at) return '';
+  if (!unshownRows(store, reports).length) return '';
   const failed = reports.filter((r) => !r.ok);
   const line = failed.length
     ? `기억 정리가 실패했어요(${failed[failed.length - 1].text.slice(0, 80)}). 필요하신 경우 ${REPORT_LINE_END}`
@@ -109,11 +140,44 @@ export function consolidateNotice(store: Store, sessionId: string, prompt: strin
  */
 export function consolidateLineShown(store: Store, sessionId: string, answer: string): void {
   const reports = unseenReports(store);
-  if (reports.length && answer.includes(REPORT_LINE_END)) store.setMeta(NOTICED_PREFIX + sessionId, reports[reports.length - 1].at);
+  if (reports.length && answer.includes(REPORT_LINE_END)) {
+    const at = new Date().toISOString();
+    for (const row of unshownRows(store, reports)) store.updateNotice(row.id, { status: 'seen', seen_at: at, delivered_session: sessionId }, at);
+  }
   if (answer.includes(NUDGE_LINE_END)) {
     const step = Math.floor(store.stats().unconsolidated / CONSOLIDATE_STEP);
     store.setMeta(NUDGED_PREFIX + sessionId, `${store.consolidatedThrough()}:${step}`);
   }
+}
+
+/**
+ * "The latest answer ended with '다음 행동 및 순서: 없음' and no prompt came since": the idle jobs start a consolidation on it
+ * as on 30 quiet minutes (idle/idle-jobs.ts), since talk that goes on may never pause that long, and such an answer
+ * closes a topic, so the decisions in it have settled. Holds the answer's log id: an answer the last consolidation
+ * already read does not start another.
+ */
+const NOTHING_NEXT_KEY = 'consolidate_nothing_next';
+export interface NothingNextMark {
+  logId: number;
+  at: string;
+}
+
+/** Stop hook, once the turn is logged: marks an answer that ends with "없음", clears the mark for any other answer. */
+export function noteNothingNext(store: Store, sessionId: string, answer: string): void {
+  const row = closesWithNothingNext(answer) ? store.lastAnswer(sessionId) : undefined;
+  if (row) store.setJson(NOTHING_NEXT_KEY, { logId: row.id, at: row.created_at } satisfies NothingNextMark);
+  else store.deleteMeta(NOTHING_NEXT_KEY);
+}
+
+/** Prompt hook: a new prompt (in any session) reopens the talk, so the answer before it no longer closes anything. */
+export function clearNothingNext(store: Store): void {
+  store.deleteMeta(NOTHING_NEXT_KEY);
+}
+
+/** The mark when its answer is newer than what the last consolidation read; else undefined. */
+export function nothingNextMark(store: Store): NothingNextMark | undefined {
+  const m = store.getJson<NothingNextMark>(NOTHING_NEXT_KEY);
+  return m && typeof m.logId === 'number' && m.logId > store.consolidatedThrough() ? m : undefined;
 }
 
 /**
@@ -123,7 +187,7 @@ export function consolidateLineShown(store: Store, sessionId: string, answer: st
 export const CONSOLIDATE_STEP = 60;
 /**
  * The /consolidate nudge is only a fallback for the idle consolidation: at every CONSOLIDATE_STEP entries, starting at
- * twice the step, when the idle job has evidently not run (talk never paused 30 minutes, the scheduled task is missing,
+ * twice the step, when the idle job has evidently not run (talk never paused 30 minutes nor rested after a "없음" answer, the scheduled task is missing,
  * or it keeps failing); told on every prompt until an answer of the session carries it (consolidateLineShown).
  */
 const FALLBACK_STEPS = 2;
@@ -141,5 +205,5 @@ export function consolidateNudge(store: Store, sessionId: string): string {
   const last = store.getMeta(NUDGED_PREFIX + sessionId);
   if (last && covered(last)) return '';
   const line = `정리 안 된 대화가 ${pending}건 쌓였는데 자동 정리가 아직 안 돌았어요. 적당할 때 ${NUDGE_LINE_END}`;
-  return `<${TAG.consolidate}>정리 안 된 대화가 ${pending}건인데 쉬는 시간 자동 정리가 아직 돌지 않았다(대화가 30분 넘게 멈춘 적이 없거나, 예약 작업 'Secretary Idle Jobs (비서 고유 번호)'가 없거나 실패). ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`;
+  return `<${TAG.consolidate}>정리 안 된 대화가 ${pending}건인데 쉬는 시간 자동 정리가 아직 돌지 않았다(대화가 30분 넘게 멈춘 적도 "다음 행동 및 순서: 없음" 답 뒤 쉰 적도 없거나, 예약 작업 'Secretary Idle Jobs (비서 고유 번호)'가 없거나 실패). ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`;
 }

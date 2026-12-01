@@ -3,7 +3,7 @@
 # 작업 폴더(-Folder)를 안 주면 workspaces\_run-job-home에서 돈다(공통 규칙은 그 AGENTS.md, 일마다 output/research/<날짜-일이름>/, 보고서는 남기고 받아 온 큰 재료만 다 쓰면 비서가 지운다).
 # workspaces는 SECRETARY_WORKSPACE_ROOT, 없으면 비서 폴더 옆(src/core/config.ts WORKSPACE_ROOT와 같다). 그 폴더가 없으면 오류로 멈춘다
 # (node src/cli.ts workspace-aux-folders가 만든다). 비서 폴더에는 업무 파일을 만들지 않는다. 긴 지시는 -PromptFile로.
-# -Staff <이름>: 반복 일 담당자(src/staff/<이름>.json, src/staff/staff.ts, 예: memory-consolidation, situation-board)로 돈다.
+# -Staff <이름>: 반복 일 담당자(src/staff/<이름>.json, src/staff/staff.ts, 예: memory-consolidation, memory-review)로 돈다.
 #   작업 폴더는 workspaces\_staff\<이름>이고, 공급자·모델·effort·새 세션·기억 도구·허용/금지 도구를
 #   그 파일에서 읽는다(허용 도구 목록은 그 파일 한 곳). 같은 값을 따로 주면 오류다.
 # -EvalProvider <공급자>: -Staff와 함께, 담당자 설정 파일의 provider를 그 실행에서만 바꾼다(평가 세트가 시험용 DB로 담당자를 돌릴 때).
@@ -29,8 +29,10 @@
 #   작업 폴더 기준 상대 경로도 된다). 그런 run-job은 이 폴더와 작업 폴더의 AGENTS.md, 공통 스킬만 읽는다(providers.ps1 Resolve-RunJobReadDir).
 #   그런 공급자로 보내는 지시에 사용자 호칭·기억/대화 번호·다른 작업 공간 이름이 있으면 돌리지 않고 멈춘다(providers.ps1 Assert-PrivateFreeBrief).
 #
-# 예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-job/run-job.ps1 [-Provider <이름>] -Model <opus|sonnet|haiku|공급자 models의 이름> [-Effort <low|medium|high|xhigh|max>] [-Folder <폴더> | -ReadDir <결과 폴더>] [-McpConfig <파일>] [-Resume <세션 id> | -New] [-RawJson <파일>] [-ReportFile <파일|폴더> [-Force]] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
+# 예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-job/run-job.ps1 [-Provider <이름>] -Model <opus|sonnet|haiku|공급자 models의 이름> [-Effort <low|medium|high|xhigh|max>] [-Folder <폴더> | -ReadDir <결과 폴더>] [-McpConfig <파일>] [-Resume <세션 id> | -New] [-RawJson <파일>] [-ReportFile <파일|폴더> [-Force]] [-Work <업무 번호>] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
 #     담당자로: run-job.ps1 -Staff <이름> [-EvalProvider <공급자>] [-RawJson <파일>] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
+# -Work <업무 번호>: 이 일이 업무 장부의 어느 업무인지. 바깥 일 훅(src/outward-gate/hook.ts)이 그 업무의 규칙(보내기·게시·올리기·지우기·결제를
+#   바로 할지 멈출지)으로 판단한다(claude 프로세스의 환경변수 SECRETARY_OUTWARD_WORK, 그 세션의 모델은 바꿀 수 없다). 없으면 바깥 일은 늘 멈춘다.
 
 param(
   [string]$Provider,
@@ -42,6 +44,7 @@ param(
   [string]$Resume,
   [switch]$New,
   [string]$Staff,
+  [int]$Work,
   [string]$EvalProvider,
   [string]$RawJson,
   [string]$ReportFile,
@@ -63,6 +66,7 @@ $claude = Initialize-ClaudeScript
 $workspaceRoot = Get-WorkspaceRoot
 $memoryWrite = $false
 $staffConfig = $null
+$compactMode = $null
 if ($Staff) {
   if ($Staff -notmatch '^[a-z0-9]+(-[a-z0-9]+)*$') { throw "담당자 이름이 아니에요: $Staff" }
   $staffFile = Join-Path $SecretaryRoot "src\staff\$Staff.json"
@@ -75,6 +79,8 @@ if ($Staff) {
   $Model = $staffConfig.model; $Effort = $staffConfig.effort
   $New = [switch][bool]$staffConfig.newSession
   $memoryWrite = $staffConfig.memory -eq 'write'
+  # 기억 정리 담당의 서버가 검수 담당도 같은 시험 공급자로 띄우게 한다(scripts/lib/memory-mcp.ps1이 시험용 DB일 때만 서버에 넘긴다).
+  if ($EvalProvider) { $env:SECRETARY_STAFF_EVAL_PROVIDER = $EvalProvider }
   # 담당자 폴더는 workspaces\_staff\<담당자 이름>(src/staff/staff.ts staffFolder와 같다).
   $Folder = Join-Path (Join-Path $workspaceRoot '_staff') $Staff
   # 담당자 폴더는 비서 코드가 만든다(node src/cli.ts workspace-aux-folders). 없으면 빈 폴더만 만들어 돌린다.
@@ -151,9 +157,14 @@ if (-not $Effort) {
 }
 if (-not $Effort) { $Effort = $info.Effort }
 $effortArg = if ($Effort) { @('--effort', $Effort) } else { @() }
-# 자동 판단(auto) 모드는 구독에서만 동작하므로, 다른 공급자는 start-worker.ps1과 같은 허용 목록으로 돌린다.
+# 자동 판단(auto) 모드는 구독과 Anthropic API 키에서 동작한다(API 키는 2026-11-27 확인). 게이트웨이 같은 다른 공급자는 start-worker.ps1과 같은 허용 목록으로 돌린다.
 # 같은 종류 조작이 한 턴에 여러 번 되풀이되면 막지 않고 알리는 훅(common.ps1 Get-RepeatHook). 담당자(-Staff)는 도구가 정해져 있어 넣지 않는다.
 $repeatHooks = if ($staffConfig) { @() } else { @(Get-RepeatHook) }
+# 바깥 일(보내기·게시·올리기·지우기·결제)은 -Work 업무의 규칙대로 막거나 통과시킨다(common.ps1 Get-OutwardHook). 담당자는 셸·바깥 도구가 없어 넣지 않는다.
+$outwardHooks = if ($staffConfig) { @() } else { @(Get-OutwardHook) }
+if ($Work -gt 0) { $env:SECRETARY_OUTWARD_WORK = "$Work" } else { Remove-Item Env:SECRETARY_OUTWARD_WORK -ErrorAction SilentlyContinue }
+# 바깥 일 훅이 막은 것을 훅 걸림 기록에 'run-job'에서 막혔다고 남기게 한다(src/outward-gate/gate.ts RUN_JOB_ENV, -Work가 없어도).
+$env:SECRETARY_RUN_JOB = '1'
 # 설정 파일은 내용이 같으면 다시 쓰지 않아, 동시에 도는 run-job이 반쯤 쓴 파일을 읽지 않는다.
 # 이름 끝에 내용의 해시를 붙여, 폴더마다 다른 훅(작업 폴더 경로가 든 폴더 훅)을 넣은 run-job끼리 서로의 파일을 덮어쓰지 않는다.
 function Write-RunJobSettings([string]$Name, $Settings) {
@@ -163,13 +174,13 @@ function Write-RunJobSettings([string]$Name, $Settings) {
   if (-not (Test-Path $file) -or [IO.File]::ReadAllText($file) -ne $text) { Write-Utf8File $file $text }
   $file
 }
-$permArg = if ($info.Type -eq 'claude-subscription') {
-  @('--permission-mode', 'auto') + $(if ($repeatHooks.Count) { @('--settings', (Write-RunJobSettings 'run-job-hooks' (New-ClaudeRunSettings -RepeatHooks $repeatHooks))) } else { @() })
+$permArg = if ($info.Type -in @('claude-subscription', 'claude-api-key')) {
+  @('--permission-mode', 'auto') + $(if ($repeatHooks.Count -or $outwardHooks.Count) { @('--settings', (Write-RunJobSettings 'run-job-hooks' (New-ClaudeRunSettings -RepeatHooks $repeatHooks -OutwardHooks $outwardHooks))) } else { @() })
 } else {
   # 웹 검색 도구는 다른 공급자에 없다. Bing 결과 페이지는 WebFetch로 읽힌다. 담당자는 웹 도구가 꺼져 있어 지시를 그대로 둔다(평가가 실제 지시로 재도록).
   if (-not $staffConfig) { $Prompt += "`n`n(웹 검색 도구가 없으니, 검색이 필요하면 WebFetch로 https://www.bing.com/search?q=<검색어> 를 가져와 결과를 보라.)" }
   # 허용 목록과, 개인정보를 보내지 않는 공급자면 작업 폴더 훅(읽기 제한 포함)을 넣은 설정(providers.ps1 Get-RunJobPermissions).
-  @('--permission-mode', 'dontAsk', '--settings', (Write-RunJobSettings 'run-job-permissions' (Get-RunJobPermissions $info (Get-Location).ProviderPath $repeatHooks $ReadDir)))
+  @('--permission-mode', 'dontAsk', '--settings', (Write-RunJobSettings 'run-job-permissions' (Get-RunJobPermissions $info (Get-Location).ProviderPath $repeatHooks $ReadDir $outwardHooks)))
 }
 # claude -p는 마지막 턴 뒤 10분이 지나면 뒤에서 도는 보조 에이전트를 멈춘다. 끝날 때까지 기다리게 한다.
 $env:CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = '0'
@@ -190,12 +201,19 @@ if ($staffConfig) {
     $allowed += $MemoryReadTools
   }
   if ($mcpFiles) { $mcpArg += @('--mcp-config') + $mcpFiles }
-  # 내장 도구는 설정의 tools만 남긴다(기억 정리는 지연 로딩된 MCP 도구를 불러오는 ToolSearch만, 상황판은 없음).
+  # 내장 도구는 설정의 tools만 남긴다(기억 정리는 지연 로딩된 MCP 도구를 불러오는 ToolSearch만).
   # 빈 목록은 --tools ""(내장 도구 없음)다. PowerShell 5.1은 빈 인자를 빼고 넘기므로 따옴표 두 개를 글자로 넘긴다.
   # --tools만으로는 Bash가 남는 것을 봐서(2026-11-05 시험) 설정의 deniedTools를 금지 목록에도 넣는다.
   $mcpArg += @('--tools', $(if (@($staffConfig.tools).Count) { @($staffConfig.tools) -join ',' } else { '""' }))
   if ($allowed.Count) { $mcpArg += @('--allowedTools', ($allowed -join ',')) }
   if (@($staffConfig.deniedTools).Count) { $mcpArg += @('--disallowedTools', (@($staffConfig.deniedTools) -join ',')) }
+  # 기억 정리의 배치 크기와 compact(src/memory/consolidate-settings.ts와 같은 키·환경변수, 환경변수가 먼저).
+  if ($Staff -eq 'memory-consolidation') {
+    $compactMode = if ($env:SECRETARY_CONSOLIDATE_COMPACT -in 'none', 'plain', 'focused') { $env:SECRETARY_CONSOLIDATE_COMPACT } else { "$($staffConfig.compact)" }
+    $batchTokens = if ("$env:SECRETARY_CONSOLIDATE_BATCH_TOKENS" -match '^\d+$') { [int]$env:SECRETARY_CONSOLIDATE_BATCH_TOKENS } else { [int]$staffConfig.batchTokens }
+    # 큰 배치는 기억 도구의 답 하나가 Claude Code의 MCP 답 한도(기본 25000토큰)를 넘으므로 그 프로세스에서만 한도를 올린다.
+    if ($batchTokens -gt 20000) { $env:MAX_MCP_OUTPUT_TOKENS = [string]($batchTokens * 2) }
+  }
 } else {
   if (Test-MemoryMcp $info) { $mcpFiles += New-MemoryMcpConfig }
   if ($McpConfig) { $mcpFiles += $McpConfig }
@@ -226,6 +244,15 @@ elseif (-not $Resume) {
 
 function Invoke-Claude([string]$sessionId) {
   $resumeArg = if ($sessionId) { @('--resume', $sessionId) } else { @() }
+  # 배치마다 compact하는 담당자(설정의 compact, src/memory/consolidate-settings.ts)는 한 claude 프로세스를 이어 쓰는 src/staff/compact-turns.ts로 돌린다.
+  # 결과는 claude -p --output-format json과 같은 꼴로 나온다(compact 기록이 더 붙는다).
+  if ($compactMode -and $compactMode -ne 'none') {
+    $turns = Join-Path $SecretaryRoot 'src\staff\compact-turns.ts'
+    $notes = Join-Path $SecretaryRoot $staffConfig.compactNotes
+    $out = ($Prompt | & node --no-warnings $turns --mode $compactMode --notes $notes -- $claude @permArg @modelArg @effortArg @mcpArg @resumeArg) -join "`n"
+    $script:code = $LASTEXITCODE
+    return $out
+  }
   # 세션 id를 얻으려고 json으로 받되, 화면에는 예전처럼 결과 글만 내고 끝에 세션 id 한 줄을 붙인다.
   $out = ($Prompt | & $claude -p @permArg @modelArg @effortArg @mcpArg @resumeArg --output-format json) -join "`n"
   $script:code = $LASTEXITCODE

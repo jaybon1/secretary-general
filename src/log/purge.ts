@@ -18,8 +18,8 @@
  *   is append-only (triggers) and only a temporary keep: missing, it is made again; the user may delete it any time.
  * - In the main DB the rows and their search index go (freed pages zeroed, index merged, WAL written back), their
  *   identifiers go on purged_log_ids (no content) so ingest never logs them again, memories saved in those turns
- *   are invalidated, a board that had read them is emptied for a rewrite, and open questions asked in them leave
- *   the list. raw_log ids are never handed out again (AUTOINCREMENT), so no watermark moves.
+ *   are invalidated, and open questions asked in them leave the list (the situation board keeps nothing: it is made
+ *   from the DB when shown). raw_log ids are never handed out again (AUTOINCREMENT), so no watermark moves.
  * - Transcript files are not touched.
  *
  * Nothing reads the quarantine except restorePurged (run directly from the CLI): not search, recall, the board,
@@ -29,7 +29,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { boardReflects } from '../store/board-state.ts';
 import { dropQuestionsFrom } from '../store/open-questions.ts';
 import { deleteLogRows, type PurgeResult } from './log-delete.ts';
 import { ingestTranscript } from './ingest-transcript.ts';
@@ -87,7 +86,6 @@ export interface PurgePlan {
   otherSession: number;
   /** Still-valid memories saved in these turns. */
   memoryIds: number[];
-  boardReset: boolean;
   questions: string[];
   notes: string[];
 }
@@ -263,7 +261,6 @@ export function planPurge(store: Store, spec: PurgeSpec, opts: PlanOptions = {})
     rows,
     otherSession,
     memoryIds: turnMemories(store, sessionId, rows, opts),
-    boardReset: boardReflects(store, ids[0]),
     questions: dropQuestionsFrom(store, ids, true),
     notes,
   };
@@ -382,7 +379,6 @@ export function formatPlan(plan: PurgePlan): string {
   for (const r of rows.slice(0, LIST_ROWS)) lines.push(rowLine(r));
   if (rows.length > LIST_ROWS) lines.push(`- … 외 ${rows.length - LIST_ROWS}줄`);
   lines.push(`무효 처리할 기억(그 턴에 저장된 것): ${plan.memoryIds.map((i) => `#${i}`).join(', ') || '없음'}`);
-  lines.push(`상황판: ${plan.boardReset ? '이 대화를 이미 읽었으니 비우고 다시 써요' : '그대로'}`);
   lines.push(`남은 질문에서 뺄 것: ${plan.questions.join(', ') || '없음'}`);
   return lines.join('\n');
 }
@@ -390,7 +386,7 @@ export function formatPlan(plan: PurgePlan): string {
 export function formatResult(r: PurgeResult): string {
   return [
     `지운 줄 ${r.deleted.length}개 (#${r.deleted[0]}~#${r.deleted.at(-1)}), 무효 처리한 기억: ${r.forgotten.map((i) => `#${i}`).join(', ') || '없음'}`,
-    `상황판: ${r.boardReset ? '비웠어요(쉬는 시간이나 새 세션 첫 질문 때 다시 써요)' : '그대로'} · 남은 질문에서 뺀 것: ${r.questions.join(', ') || '없음'}`,
+    `남은 질문에서 뺀 것: ${r.questions.join(', ') || '없음'}`,
     `지운 줄 보관(격리 DB, 비서는 읽지 않고 언제 지워도 돼요): ${r.quarantine}`,
   ].join('\n');
 }
@@ -419,7 +415,6 @@ export function formatPreview(plan: PurgePlan, code: string, s: PreviewLines = {
     lines.push(`무효 처리할 기억(그 턴에 저장된 것) ${plan.memoryIds.length}개:`);
     plan.memoryIds.forEach((id, i) => lines.push(`기억 #${id}${s.memories?.[i] ?? ''}`));
   }
-  lines.push(`상황판: ${plan.boardReset ? '이 대화를 이미 읽었으니 비우고 다시 써요' : '그대로'}`);
   lines.push(`남은 질문에서 뺄 것: ${plan.questions.join(', ') || '없음'}`);
   lines.push(`승인 코드: ${code}`);
   lines.push(`지우려면 ${CODE_MAX_MS / 60000}분 안에 이 코드만 보내세요(앞뒤에 다른 글자 없이). 안 지우려면 그냥 두면 돼요.`);

@@ -2,18 +2,24 @@
  * Every answer check the Stop hook runs (feature 'mistake-guards'), one row each: the one place to add, change or take out
  * a check. The checks themselves are in answer-checks.ts (checkAnswer runs them); everything else about a check is read
  * from here:
- *   level   its default level (block | warn; this PC may change it: mistake-guard-settings.ts levels)
+ *   level   its default level (block | warn; this PC may change it: mistake-guard-settings.ts levels). Neither sends the
+ *           turn back (the user's call 2026-11-28): both are told on the next prompt; a block-level catch goes into the
+ *           mistakes record right away, a warn-level one only once the next answer sets it right
  *   name    what it is about, for the mistakes record (stop-guard.ts recordGuardMistakes)
  *   rule    the rule it stands for, for the mistakes record
  *   group   the mistakes-record group when it is not the check's id (where people already recorded the same slip)
- *   fill    when its catch is fixed by lines added after the answer (stop-guard.ts 'fill'): how, said after its reason.
- *           Without it a blocking catch has the answer written again whole.
  *   format  .agents/hook-notices/answer-format.md has a `## <check id>` piece for it, said after its reason (the text
  *           stays in that file, which every CLI reads: core/hook-notice-text.ts)
  *
  * Levels (decided 2026-11-07): English and the answer's form block; a path in a sentence only warns (that check can be
  * wrong about a path: a rule quoted, a settings file). The checks for two PCs' paths in one code block, a missing closing
  * "다음 행동 및 순서:" line and a missing "남은 질문" were taken out (2026-11-12, the user's call); the rules stay in AGENTS.md.
+ * The checks that a basis's source and a relayed report's paths were opened were taken out (2026-11-27, the user's call:
+ * few of their catches were right).
+ */
+/**
+ * A check's level. `block` keeps its old name though the Stop hook no longer sends a turn back: it is stored in the turn
+ * record (turn_tools.guard) and in this PC's levels setting, and now means "into the mistakes record right away".
  */
 export type Level = 'block' | 'warn' | 'off';
 
@@ -35,7 +41,6 @@ export interface AnswerCheck {
   name: string;
   rule: string;
   group?: string;
-  fill?: string;
   format?: true;
 }
 
@@ -64,20 +69,18 @@ export const ANSWER_CHECKS = {
     name: '경로 짝 빠짐',
     rule: 'AGENTS.md 답 쓰는 법 > 경로(결과물 경로 줄)',
     group: PATH_FORM,
-    fill: ' 빠진 다른 PC 경로 줄만 자기 코드 블록으로 이어 쓴다(경로 하나에 코드 블록 하나, 링크 줄도 빠졌으면 그 블록 바로 아래 블록 밖에 붙인다).',
     format: true,
   },
   // Such a result path lacks its tap-to-open link to the phone address ([주소](주소), outside the code blocks; only when
   // the dashboard gives a phone address), or its link is named other than the address (no phone address code line since
   // 2026-11-07).
   'path-link': {
-    // Only told (2026-11-15, the user's call): the answer is already on the user's screen, and one missing link line is
-    // not worth sending the turn back.
+    // Warn (2026-11-15, the user's call): the answer is already on the user's screen, and one missing link line is not
+    // worth a mistake record unless the next answer sets it right.
     level: 'warn',
     name: '경로 링크 줄 빠짐·이름이 주소 아님',
     rule: 'AGENTS.md 답 쓰는 법 > 경로(경로 아래 누르면 열리는 링크 줄)',
     group: PATH_FORM,
-    fill: ' 빠진 링크 줄만 이어 쓴다(이름이 주소가 아닌 링크였으면 이름을 주소 그대로 쓴 링크 줄을, 코드 블록 밖에. 폰 주소는 이 링크 줄로만 쓴다).',
     format: true,
   },
   // An option marked "(추천)" has no "근거:" line right under it or its indented details (short answers aside; decided
@@ -89,7 +92,6 @@ export const ANSWER_CHECKS = {
     name: '근거 없는 추천',
     rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(추천 선택지 아래 추천 근거)',
     group: RECOMMEND_UNCHECKED,
-    fill: ' 추천 근거(`> 근거:` 줄)는 추천 선택지 바로 아래에 있어야 하므로, 이것은 예외로 그 질문 블록(질문 줄과 선택지 전체)을 같은 질문 알파벳으로 다시 적고 추천 선택지 줄 바로 아래에 추천 근거를 넣는다(다시 적은 블록으로 검사한다).',
   },
   // A "근거:" line names something one could open (a file, a line number, a report, a command) and says it was not looked
   // at ("확인 안 함", "안 봄"; decided 2026-11-10), or writes "자료 있음, 못 봄(<무엇>)" without the reason it could not be
@@ -103,36 +105,19 @@ export const ANSWER_CHECKS = {
   },
   // A "근거:" line says it was not looked at ("확인 안 함(짐작)", "자료 있음, 안 봄(…)" and the like) and names nothing to
   // open: written now as "자료 있음, 못 봄(<무엇>, 이유: <못 연 이유>)" or "확인할 자료 없음(짐작)" (with something to open
-  // it is basis-unopened's, never both; quoted words are not the basis's own). Only told, so the two forms take its place
-  // without sending a turn back.
+  // it is basis-unopened's, never both; quoted words are not the basis's own). Warn, so the two forms take its place
+  // without a mistake record for each old one.
   'basis-old-form': {
     level: 'warn',
     name: '옛 형식 근거',
     rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(추천 근거 두 형식)',
   },
-  // A "근거:" line cites a file, a #number, a commit or a command that no tool call of this conversation since its last
-  // compaction shows (its input or result, or a hook's injection), or cites nothing at all: no source, neither form for
-  // "not seen", no check said in words, no line number, none of the user's words (seen-sources.ts, P1 of the 2026-11-13
-  // askback review: the cited source was often never opened). Only told: "opened" is read off the words of a tool call.
-  'basis-source': {
-    level: 'warn',
-    name: '근거 자료 안 열어 봄·출처 없는 근거',
-    rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(이 턴이나 이 대화에서 실제로 확인한 것)',
-    group: RECOMMEND_UNCHECKED,
-  },
-  // An answer passing on a report (subagent, run-job, work session) names paths the report gave that the secretary's own
-  // tools never opened (seen-sources.ts, P5). Only told.
-  'report-relay': {
-    level: 'warn',
-    name: '보고의 경로를 안 열고 전함',
-    rule: 'AGENTS.md 일하는 순서와 확인 > 정확성(업무 세션·run-job의 보고)',
-    group: '보고 검수 없이 전함',
-  },
   // The turn received a report (a subagent's, a work session's, a run-job's) and the answer asks "A. …?" questions, some
   // with no "비서 판단:" line of the secretary's own (the user's call 2026-11-18: a question a report raised is not passed
-  // on bare). Only told.
+  // on bare). Blocks (2026-11-27, the user's call): told only on the next turn, the slip kept coming back after the user
+  // had already chosen.
   'report-judgment': {
-    level: 'warn',
+    level: 'block',
     name: '보고에서 온 질문에 비서 판단 없음',
     rule: 'AGENTS.md 답 쓰는 법 > 질문(보고에서 나온 질문마다 질문 줄 바로 아래 "> 비서 판단:" 줄)',
     group: '보고 질문에 비서 판단 없음',
@@ -152,6 +137,39 @@ export const ANSWER_CHECKS = {
     name: '다른 질문의 답에 딸린 질문을 같이 물음',
     rule: 'AGENTS.md 답 쓰는 법 > 질문(다른 질문의 답에 따라 달라지는 질문은 다음 턴에)',
     group: '딸린 질문',
+  },
+  // The answer tool (feature answer-compose) was not called in the turn: told on the next prompt and recorded.
+  'compose-missing': {
+    level: 'block',
+    name: '마감 도구를 거치지 않은 답',
+    rule: 'AGENTS.md 답 쓰는 법(답은 compose_answer의 검사를 통과한 JSON을 보고 쓴다)',
+    group: '마감 도구 안 거친 답',
+  },
+  // The answer the secretary wrote from the passed fields leaves out a question's label line, an option, a recommendation's
+  // basis line, a report question's judgment line or a next step (the user's call 2026-11-28: told and recorded, never sent
+  // back; the wording is free).
+  'compose-mismatch': {
+    level: 'block',
+    name: '마감 JSON과 어긋난 답',
+    rule: 'AGENTS.md 답 쓰는 법(통과한 JSON을 보고 답을 쓴다)',
+    group: '마감 JSON과 다른 답',
+  },
+  // The answer adds to or changes the passed fields: its first line (the phone's) is not the conclusion, it asks a label
+  // the fields do not have, or it has more "(확인 안 됨)"/"(짐작)" marks than they do (the user's call 2026-11-28). Warn:
+  // rewording can trip it, so it is recorded only once the next answer sets it right.
+  'compose-added': {
+    level: 'warn',
+    name: '마감 JSON에 없는 것을 더한 답',
+    rule: 'AGENTS.md 답 쓰는 법(통과한 JSON을 보고 답을 쓴다)',
+    group: '마감 JSON과 다른 답',
+  },
+  // The turn called the answer tool, but no call passed with the turn's own id (every call refused, an earlier turn's id,
+  // no id): the answer went out unchecked (the user's call 2026-11-28). Warn: a tool server down looks the same.
+  'compose-unpassed': {
+    level: 'warn',
+    name: '마감 도구를 통과하지 못한 답',
+    rule: 'AGENTS.md 답 쓰는 법(답은 compose_answer의 검사를 통과한 JSON을 보고 쓴다)',
+    group: '마감 도구 안 거친 답',
   },
 } as const satisfies Record<string, AnswerCheck>;
 

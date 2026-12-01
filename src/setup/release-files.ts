@@ -7,7 +7,8 @@
  *   user's (a warning). Without the list it falls back to features.json.
  * - scripts/update.mjs (release only): a file whose hash still matches the user's list was not changed by the user,
  *   even where the git tag of that version differs (it keeps its own copy of fileHash; a test compares them).
- * - the install check (setup/check-items.ts, item 'release-files'): listed files that are gone.
+ * - the install check (setup/check-items.ts, item 'release-files'): listed files that are gone (a feature skill moved by
+ *   turning its feature on or off is not gone).
  * - node bin/release-build.mjs check: the list matches the folder.
  *
  * The hash is SHA-256 of the content as an update compares it: a UTF-8 text without its BOM and with LF line ends
@@ -17,6 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonFile } from '../core/json-file.ts';
+import { featureSkillPath, featureSkills } from './feature-skills.ts';
 
 export const RELEASE_FILES = 'release-files.json';
 
@@ -41,9 +43,20 @@ export function readReleaseFiles(root: string): ReleaseFiles | null {
   return list && typeof list.files === 'object' && list.files ? list : null;
 }
 
-/** Listed files not in root (the install check: a half-unpacked zip, a file removed by mistake). */
+/**
+ * Listed files not in root (the install check: a half-unpacked zip, a file removed by mistake). An optional feature's
+ * skill file counts as there in either place (.agents/skills or .agents/skills-off, setup/feature-skills.ts): the list
+ * gives the place the release shipped it in, and turning the feature on or off moves the folder (skill-links), as the
+ * update lines them up too (scripts/update.mjs).
+ */
 export function missingReleaseFiles(root: string, list: ReleaseFiles): string[] {
-  return Object.keys(list.files).filter((p) => !fs.existsSync(path.join(root, ...p.split('/'))));
+  const skills = featureSkills(root);
+  const has = (rel: string) => fs.existsSync(path.join(root, ...rel.split('/')));
+  return Object.keys(list.files).filter((p) => {
+    if (has(p)) return false;
+    const at = featureSkillPath(p, skills);
+    return !at || !(has(at.target) || has(at.other));
+  });
 }
 
 /** Listed files whose content differs from the list's hash: the ones the user changed. */

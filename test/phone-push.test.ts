@@ -65,7 +65,7 @@ test('server alert: a stuck state is sent once until it clears, a failed send is
   const state = path.join(tempDir('server-alert-'), 'server-a', 'phone-alert.json');
   const sent: Notice[] = [];
   let ok = true;
-  const d = { env: LIVE_ENV, root: ON.root, settings: { ...SETTINGS, click: 'https://claude.ai/code' }, send: async (_s: NotifySettings, n: Notice) => (sent.push(n), ok) };
+  const d = { env: LIVE_ENV, root: ON.root, settings: { ...SETTINGS, click: 'https://claude.ai/code' }, send: async (n: Notice) => (sent.push(n), ok) };
   assert.match(await alertServer(state, '비서', 'login', undefined, d), /^보냄\(login\)/);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].title, '비서');

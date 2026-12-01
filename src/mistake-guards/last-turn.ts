@@ -11,6 +11,8 @@ export interface Turn {
   startUuid: string;
   /** What started it, as the user line says (empty for a tool result). */
   startText: string;
+  /** When the line that started it was written (ISO, from the transcript; missing when it has no time). */
+  startAt?: string;
   /** Tool names in call order; a skill call is "Skill:<name>". */
   tools: string[];
   /** The text the turn ends with: every text block after its last tool call. */
@@ -19,7 +21,7 @@ export interface Turn {
   allText?: string;
   /** The last assistant line was written by the app, not the model (usage limit, API error). */
   synthetic: boolean;
-  /** uuid of the turn's last assistant line ('' when none): where an answer sent back by the Stop hook ended. */
+  /** uuid of the turn's last assistant line ('' when none): the answer's row in the turn record. */
   lastUuid: string;
 }
 
@@ -29,6 +31,7 @@ export interface Line {
   isMeta?: boolean;
   isSidechain?: boolean;
   isApiErrorMessage?: boolean;
+  timestamp?: string;
   message?: { model?: string; content?: unknown };
 }
 
@@ -45,7 +48,7 @@ const COMPACTION_MARK = Buffer.from('"compact_boundary"');
 
 /**
  * The transcript's lines from its last compaction line on (that line included), or every line when there is none (a
- * /clear starts a new file): what a check over the conversation so far reads, the basis-source check
+ * /clear starts a new file): what a check over the conversation so far reads, the report check
  * (seen-sources.ts readSeen). Read whole, not cut at a byte count: a cut tail did not hold the sources opened earlier in a
  * long session and called them never opened. The compaction line is looked for from the end; a line that only quotes
  * the mark (a message about compactions) is passed over.
@@ -66,8 +69,8 @@ export function linesSinceCompaction(file: string): string[] {
 }
 
 /**
- * What a Stop hook that sent the turn back says to the model (the app's own words, or this hook's reason, whose head is
- * "[답변 검사·Stop 훅]": stop-guard.ts FILL_HEAD).
+ * What a Stop hook that sent the turn back says to the model (the app's own words, or this hook's reason, whose head was
+ * "[답변 검사·Stop 훅]" while it still sent turns back, before 2026-11-28: kept for the transcripts of that time).
  */
 export const HOOK_FEEDBACK = /^\s*(Stop hook feedback|\[답변 검사·Stop 훅\])/;
 
@@ -89,10 +92,9 @@ export function toolName(b: Block): string {
 }
 
 /**
- * The last turn of a transcript's lines (JSON strings). With afterUuid (the last line of an answer the Stop hook sent
- * back) the answer is only what was written after that line.
+ * The last turn of a transcript's lines (JSON strings).
  */
-export function lastTurn(lines: string[], afterUuid = ''): Turn {
+export function lastTurn(lines: string[]): Turn {
   const parsed = parseLines(lines) as Line[];
   let start = -1;
   for (let i = parsed.length - 1; i >= 0; i--) {
@@ -104,6 +106,7 @@ export function lastTurn(lines: string[], afterUuid = ''): Turn {
   const turn: Turn = { startUuid: '', startText: '', tools: [], answer: '', synthetic: false, lastUuid: '' };
   if (start >= 0) {
     turn.startUuid = parsed[start].uuid ?? '';
+    if (parsed[start].timestamp) turn.startAt = parsed[start].timestamp;
     turn.startText = blocks(parsed[start].message?.content)
       .filter((b) => b?.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text)
@@ -124,17 +127,15 @@ export function lastTurn(lines: string[], afterUuid = ''): Turn {
         all.push(b.text);
       }
     }
-    // The answer that was sent back ends here: what counts is written after it.
-    if (afterUuid && o.uuid === afterUuid) texts = [];
   }
   turn.answer = texts.join('\n\n').trim();
   turn.allText = all.join('\n\n').trim();
   return turn;
 }
 
-export function readLastTurn(transcriptPath: string, afterUuid = ''): Turn | null {
+export function readLastTurn(transcriptPath: string): Turn | null {
   try {
-    return lastTurn(turnTailLines(transcriptPath), afterUuid);
+    return lastTurn(turnTailLines(transcriptPath));
   } catch {
     return null;
   }

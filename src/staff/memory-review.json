@@ -1,0 +1,22 @@
+{
+  "about": "기억 정리 검수 담당: 기억 정리 담당이 배치를 끝내기 전에(그리고 배치 뒤 단계를 마치기 전에) 그 정리가 채운 칸과 새로 저장·대체·무효로 만든 기억을 근거 원문 대화와 견주어 본다(src/memory/consolidate-review.ts가 정리 담당의 기억 서버 안에서 부른다). 실행 폴더는 workspaces/_staff/<이 파일 이름>이다. 값은 이 파일 한 곳에서만 정한다. 고치지 않고 문제 목록만 답한다(쓰기 도구 없음). 지시는 instructions 파일과 코드가 붙이는 검수 자료다.",
+  "provider": "subscription",
+  "model": "haiku",
+  "effort": "medium",
+  "newSession": true,
+  "memory": "read",
+  "tools": ["ToolSearch"],
+  "mcpTools": ["recall", "search_log"],
+  "deniedTools": ["Bash", "PowerShell", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Monitor"],
+  "timeoutMinutes": 10,
+  "instructions": ".agents/skills/consolidate/references/review.md",
+  "role": [
+    "# 기억 정리 검수 담당",
+    "",
+    "개인 비서의 기억 정리를 검수하는 담당이 도는 빈 폴더다. 할 일과 검수 자료는 실행할 때 지시로 받는다.",
+    "",
+    "- 사람이 보고 있지 않으니 묻지 말고 지시대로 검수 결과 줄만 답한다.",
+    "- 기억은 고치지 않는다(읽기 도구 recall·search_log만 있다). 문제는 정리 담당이 고친다.",
+    "- 이 폴더의 runs-<비서 번호>.jsonl은 비서가 남기는 실행 기록이다."
+  ]
+}

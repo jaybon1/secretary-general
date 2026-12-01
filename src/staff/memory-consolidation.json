@@ -9,8 +9,9 @@
   "mcpTools": [
     "get_unconsolidated_log",
     "mark_consolidated",
-    "get_missed_answers",
-    "set_missed_answer_reason",
+    "list_decisions",
+    "fill_decision_cells",
+    "fill_todo_cells",
     "search_log",
     "recall",
     "propose_memory",
@@ -18,20 +19,26 @@
     "remember",
     "get_profile",
     "update_profile",
-    "list_main_agenda",
-    "set_main_agenda",
+    "list_works",
     "list_memories",
     "list_topics",
+    "get_topic_update",
+    "keep_topic_summary",
     "get_memory_pairs",
     "judge_memory_pair",
-    "get_tag_checks",
-    "set_memory_tags",
-    "merge_tags",
-    "get_text_todos",
-    "judge_text_todo"
+    "get_talk_todos",
+    "judge_talk_todo",
+    "review_fix",
+    "answer_review"
   ],
   "deniedTools": ["Bash", "PowerShell", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Monitor"],
-  "timeoutMinutes": 45,
+  "timeoutMinutes": 60,
+  "review": false,
+  "summaryReview": false,
+  "batchTokens": 6000,
+  "compact": "none",
+  "trimSavedTurns": false,
+  "compactNotes": ".agents/skills/consolidate/references/compact.md",
   "retryAfterFailMinutes": 60,
   "instructions": ".agents/skills/consolidate/references/procedure.md",
   "role": [
@@ -42,6 +49,8 @@
     "- 사람이 보고 있지 않으니 묻지 말고 받은 절차를 끝까지 한다.",
     "- 도구는 비서 기억 도구(secretary)만 쓴다. 정리 결과는 기억과 마지막 답에만 남긴다(이 폴더에는 비서가 남기는 실행 기록만 둔다).",
     "- 마지막 답은 절차에 적힌 형식의 보고만 쓴다(비서가 나중에 사용자와 함께 읽는다).",
-    "- 이 폴더의 runs-<비서 번호>.jsonl은 비서가 남기는 실행 기록이다."
+    "- 업무 장부와 주요 현안은 읽기만 하고, 바뀐 듯한 것은 보고에 제안만 한다(업무 장부는 비서가 고치고, 주요 현안 표시는 사용자가 정한다).",
+    "- 이 폴더의 runs-<비서 번호>.jsonl은 비서가 남기는 실행 기록이다.",
+    "- 이 폴더의 transcripts/는 비서가 남기는 이 담당의 지난 대화 기록 사본이다(지난 정리를 다시 볼 때 쓴다)."
   ]
 }

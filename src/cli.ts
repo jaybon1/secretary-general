@@ -12,8 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionHandoffWake } from './session-continuity/session-handoff.ts';
-import { BEFORE_TODO_KEY, runBoardUpdate, spawnBoardJobAfterUpdate } from './session-continuity/situation-board.ts';
-import { readBoard, type Board } from './store/board-state.ts';
+import { boardBlock } from './session-continuity/situation-board.ts';
 import { catchUpTranscripts } from './log/catch-up.ts';
 import { currentHookSession, hookFailureOutput, runHook } from './hooks/run-hook.ts';
 import { noteHookError } from './core/hook-errors.ts';
@@ -45,14 +44,14 @@ import { subscriptionPick } from './usage/subscription-routing.ts';
 import { subscriptionAdd, subscriptionRemove } from './usage/subscription-command.ts';
 import { CLI } from './core/names.ts';
 import { ACTION_OWNERS, ANSWER_REASON_KINDS, ACTION_STATES, CLOSE_KINDS, CLOSE_WORDS, normalizeReview, parseCondition, type ActionInput, type ActionOwner, type ActionState, type CloseKind } from './store/store.ts';
-import { todoListLines } from './session-continuity/board-todos.ts';
 import { fetchCalendar } from './todo-summary/calendar.ts';
-import { buildSummary, renderSummary } from './todo-summary/todo-summary.ts';
+import { buildSummary, renderSummary, todoListLines } from './todo-summary/todo-summary.ts';
 import { markAnswered, markAskingFromTranscript } from './workspace/worker-asking.ts';
 import { WORKER_TRANSCRIPT_WHAT, workerTranscript } from './workspace/worker-transcript.ts';
 import { findAgent, readAgentsWith, readScreenWith, workerStatus } from './workspace/worker-status.ts';
 import { clearStreak, listStalls, recordStall, watchStalls, type StallInput } from './workspace/job-stalls.ts';
 import { recordBackup, type BackupRun } from './core/backup-record.ts';
+import { addStallNotice, secretaryNoticeCommand } from './secretary-notices/command.ts';
 
 /**
  * One command. `args` are the words after its name. A command with `db` opens the database and gets the store; its
@@ -186,26 +185,54 @@ const COMMANDS: Record<string, Command> = {
       else process.exitCode = 2;
     },
   },
-  // Stalled jobs in job-stalls.jsonl (workspace/job-stalls.ts): a tool that cut a stalled job records it (record) or clears
-  // its in-a-row count after a run that did not stall (ok); the watcher reads the lines after an offset as JSON (watch);
-  // the newest lines for a person (list). No database.
+  // Stalled jobs in job-stalls.jsonl (workspace/job-stalls.ts): a tool that cut a stalled job records it (record, also a row of
+  // the secretary's notices: secretary-notices/command.ts addStallNotice) or clears its in-a-row count after a run that did
+  // not stall (ok); the watcher reads the lines after an offset as JSON (watch); the newest lines for a person (list).
   [CLI.jobStall]: {
     usage: 'record|ok --file <json> | watch [--from <offset>] | list [--n <count>]',
-    run(args) {
+    async run(args) {
       const [what] = args;
       if (what === 'record' || what === 'ok') {
         const file = option(args, '--file', 1);
         if (!file) throw usageError(CLI.jobStall);
         const input = readJsonStrict<StallInput>(file);
         if (!input.source || !input.job) throw new Error(`usage: ${CLI.jobStall} ${COMMANDS[CLI.jobStall].usage} (the json needs source and job)`);
-        if (what === 'record') console.log(JSON.stringify(recordStall(input)));
-        else clearStreak(input);
+        if (what === 'ok') return clearStreak(input);
+        const rec = recordStall(input);
+        console.log(JSON.stringify(rec));
+        // The same stall as a row of the secretary's notices (after the line, which the tool waits for): a failure here is
+        // the record's own line on stderr, never a failed record.
+        try {
+          await withStore((store) => {
+            const r = addStallNotice(store, rec);
+            if (r) process.stderr.write(`비서 알림 #${r.id} (${r.kind}${r.claimable ? ', 모니터링이 가져가기를 기다림' : ''})\n`);
+          });
+        } catch (err) {
+          process.stderr.write(`비서 알림 표에 못 넣음: ${(err as Error).message}\n`);
+        }
       } else if (what === 'watch') {
         const from = option(args, '--from', 1);
         console.log(JSON.stringify(watchStalls(from === undefined ? undefined : Number(from) || 0)));
       } else if (what === 'list') {
         for (const line of listStalls(Number(option(args, '--n', 1)) || 10)) console.log(line);
       } else throw usageError(CLI.jobStall);
+    },
+  },
+  // The secretary's notices (secretary-notices/): a script or scheduled task adds one (add: a wake is delivered apart at
+  // once, a notify row waits for the next question; --if-launcher-gone <pid>: only when that Claude process no longer runs
+  // a session, for a watcher whose session is gone, and only from a folder inside this secretary), the list, one in full,
+  // closing ones the user saw (ack), one delivery now (deliver, run apart by add; without --id what the idle jobs would do),
+  // a watcher taking the pending wakes of a source for its own live session (claim: exit 2 when none), and whether a
+  // Claude process still runs a session (alive: exit 2 when not).
+  [CLI.secretaryNotice]: {
+    usage:
+      'add --kind wake|notify --source <name> --title <text> [--body <text> | --body-file <file>] [--needs-ack] [--key <dedupe>] [--no-deliver] [--if-launcher-gone <claude pid> --from-dir <folder>] | list [--open] [--source <name>] [--n <count>] | show <id> | ack <id>… | deliver [--id <id>] | claim --source <name> --session <id> | alive <claude pid>',
+    async run(args) {
+      const viewOnly = args[0] === 'list' || args[0] === 'show';
+      if (viewOnly && !fs.existsSync(DB_PATH)) return console.log(noDbLine('이 명령은 아무것도 하지 않았어요'));
+      const lines = await secretaryNoticeCommand(args, { withStore, usage: () => usageError(CLI.secretaryNotice) });
+      for (const line of lines.out) console.log(line);
+      if (lines.code) process.exitCode = lines.code;
     },
   },
   // One DB backup run's result (core/backup-record.ts), from scripts/scheduled/backup-db.ps1. No database.
@@ -359,7 +386,7 @@ const COMMANDS: Record<string, Command> = {
       for (const b of r.branches) console.log(`갈래 ${b.root.slice(0, 8)} (${b.via}, ${formatLocal(b.from)}~${formatLocal(b.to)}): 줄 ${b.uuids.length}개, remember 결과 ${b.memoryIds.map((i) => `#${i}`).join(', ') || '없음'}`);
       for (const e of r.rows) console.log(`  ${rowLine(e)}`);
       console.log(`무효 처리할 기억: ${r.memoryIds.map((i) => `#${i}`).join(', ') || '없음'}`);
-      console.log(`상황판: ${r.boardReset ? (dryRun ? '이 대화를 이미 읽었으니 비우고 다시 써요' : '비웠어요(다시 써요)') : '그대로'} · 남은 질문에서 ${dryRun ? '뺄' : '뺀'} 것: ${r.questions.join(', ') || '없음'}`);
+      console.log(`남은 질문에서 ${dryRun ? '뺄' : '뺀'} 것: ${r.questions.join(', ') || '없음'}`);
       if (!dryRun) console.log(`지운 줄 ${r.quarantine ? r.rows.length : 0}개, 무효 처리 ${r.forgotten.map((i) => `#${i}`).join(', ') || '없음'}`);
       if (r.quarantine) console.log(`지운 줄 보관(격리 DB, 비서는 읽지 않고 언제 지워도 돼요): ${r.quarantine}`);
     },
@@ -413,34 +440,16 @@ const COMMANDS: Record<string, Command> = {
       console.log(JSON.stringify({ added: catchUpTranscripts(store, undefined, 0) }));
     },
   },
-  // Rewrite the situation board. Started detached by the first prompt of a new session; the user or the secretary can also
-  // run it directly to test the rewrite. --detach (the secretary-update skill, right after an update): start it in the
-  // background and return, so the next session reads the new format.
-  [CLI.situationBoardUpdate]: {
-    usage: '[--detach]',
-    db: true,
-    async run([arg], store) {
-      if (arg === '--detach') {
-        console.log(spawnBoardJobAfterUpdate(store));
-        return;
-      }
-      if (arg !== undefined) throw usageError(CLI.situationBoardUpdate);
-      console.log(JSON.stringify(await runBoardUpdate(store)));
-    },
-  },
-  // Print the board, or (--before-todo) the last board that still had the to-do sections.
+  // Print the board a new session would get now (made from the DB; the open questions as they are, not relabelled).
   [CLI.situationBoardShow]: {
-    usage: '[--before-todo]',
+    usage: '',
     db: true,
     viewOnly: always,
-    run([arg], store) {
-      if (arg === '--before-todo') {
-        const old = store.getJson<Board>(BEFORE_TODO_KEY);
-        console.log(old ? `(${formatLocal(old.updatedAt)} 상황판, 할 일 칸이 있던 마지막 판)\n${old.text}` : '(할 일 칸이 있던 옛 상황판 없음)');
-      } else console.log(readBoard(store)?.text || '(상황판 없음)');
+    run(_args, store) {
+      console.log(boardBlock(store, { viewOnly: true }));
     },
   },
-  // Idle jobs (board rewrite and memory consolidation when talk has paused): every 5 minutes from Task Scheduler
+  // Idle jobs (memory consolidation when talk has paused, and the DB-only looks): every 5 minutes from Task Scheduler
   // ('Secretary Idle Jobs (<secretary id>)').
   [CLI.idleJobs]: {
     usage: '',
@@ -468,8 +477,8 @@ const COMMANDS: Record<string, Command> = {
       console.log(`${formatLocal(nowIso())} ${r.report === null ? running(r.running) : r.report.ok ? 'consolidate' : 'consolidate-failed'}`);
     },
   },
-  // Look back over the last days for answers to labelled questions that left no memory (memory/missed-answers.ts), the
-  // same check each consolidation run makes over the talk it read. Only reads.
+  // Look back over the last days for answers to labelled questions that left no memory, in the turns the answer tool did
+  // not deal with (memory/missed-answers.ts), the same check each consolidation run makes over the talk it read. Only reads.
   [CLI.missedAnswers]: {
     usage: '[--days <N, default 14>] [--from <log id> --to <log id>] [--all]',
     db: true,
@@ -484,7 +493,11 @@ const COMMANDS: Record<string, Command> = {
       if (!Number.isInteger(after) || !Number.isInteger(through)) throw usageError(CLI.missedAnswers);
       const { all, saved, reasoned, missed } = checkAnswers(store, after, through);
       const range = from !== undefined ? `대화 #${from}~#${to}` : `지난 ${n}일(대화 #${after + 1}부터)`;
-      console.log(`${range}: 질문 알파벳으로 답한 사용자 말 ${all.length}개, 그 답과 뒤 한 턴을 근거로 단 기억이 없는 말 ${all.length - saved.size}개`);
+      const spoken = all.filter((a) => a.spoken).length;
+      console.log(
+        `${range}: 질문 알파벳이나 짧은 승인으로 답한 사용자 말 가운데 마감 도구가 처리하지 않은 턴의 말 ${all.length}개(짧은 승인 ${spoken}개), ` +
+          `그 답과 뒤 한 턴을 근거로 단 기억이 없는 말 ${all.length - saved.size}개`,
+      );
       const counts = ANSWER_REASON_KINDS.map((k) => [k, [...reasoned.values()].filter((r) => r.reason === k).length] as const).filter(([, c]) => c);
       console.log(`정리 담당이 기억 없이 둔 이유가 있어 뺀 말 ${reasoned.size}개${counts.length ? `: ${counts.map(([k, c]) => `${REASON_WORDS[k]} ${c}`).join(' · ')}` : ''}`);
       console.log(`남은 말(기억도 이유도 없음) ${missed.length}개`);
@@ -498,13 +511,13 @@ const COMMANDS: Record<string, Command> = {
       } else if (missed.length) console.log(missedLines(missed).join('\n'));
     },
   },
-  // New session after a handoff: log the old one, rewrite and print the board.
+  // New session after a handoff: log the old one and print the board made from it.
   [CLI.sessionHandoffWake]: {
     usage: '<old session id>',
     db: true,
     async run([old], store) {
       if (!old) throw usageError(CLI.sessionHandoffWake);
-      console.log(await sessionHandoffWake(store, old));
+      console.log(sessionHandoffWake(store, old));
     },
   },
   // An action memory's owner, due date, condition, state and review date (store/memory-actions.ts), set by the secretary
@@ -577,9 +590,9 @@ const COMMANDS: Record<string, Command> = {
       console.log(r === 'skipped' ? '일정 받기 건너뜀: 키 설정 없음' : r.ok ? `일정 ${r.count}개 받음 (${r.ms}ms)` : `일정 받기 실패: ${r.error}`);
     },
   },
-  // watch-worker.ps1 at idle: when the session's transcript in that config folder ends on a [질문], its running task goes
-  // to asking (workspace/worker-asking.ts); nothing printed when nothing changed. send-worker.ps1 after a message went in
-  // (--answered): the session's asking tasks go back to running.
+  // watch-worker.ps1 at idle: when the session's transcript in that config folder ends on a [질문], its going (진행) work goes
+  // to 사용자 차례 (workspace/worker-asking.ts); nothing printed when nothing changed. send-worker.ps1 after a message went in
+  // (--answered): the session's works waiting on the user go back to 진행.
   [CLI.workerAsking]: {
     usage: '<work session id> <config folder> [<session uuid>] | <work session id> --answered',
     db: true,
@@ -642,7 +655,17 @@ function shippedCommonSkills(dry: boolean): void {
   console.log(`배포판 공통 스킬(${dir}): ${dry ? `고칠 것 (${problem})` : `${made.length ? `깖 ${made.join(', ')}` : '깐 것 없음'}${left ? ` · 남은 것 (${left})` : ''}`}`);
 }
 
-const noDbLine = (what: string) => `비서 DB가 없어요(${DB_PATH}). 보기만 하는 명령이라 새로 만들지 않고, ${what}.`;
+/** A store for a command that opens the database only for some of its work; closed after `fn`. */
+async function withStore<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
+  const store = new Store(openDb());
+  try {
+    return await fn(store);
+  } finally {
+    store.db.close();
+  }
+}
+
+const noDbLine = (what: string) =>`비서 DB가 없어요(${DB_PATH}). 보기만 하는 명령이라 새로 만들지 않고, ${what}.`;
 
 try {
   await main();

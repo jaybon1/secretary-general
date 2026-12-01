@@ -3,30 +3,30 @@
  * each question so an answer whose closing list is "다음 행동 및 순서: 없음" can end with it (the user follows the
  * secretary from a phone and sees no list of its own). What goes in (the user's calls, 2026-11-14):
  *
- *   - open questions (meta open_questions, by the closing step's short name or the whole question sentence), delegated
- *     tasks still running, stopped on a question (asking) or ready (tasks), main-agenda lines in the
- *     user's turn (main_agenda),
+ *   - open questions (session_questions, by the closing step's short name or the whole question sentence), work
+ *     sessions' works going, stopped on a question or not started yet, and the other works in the user's turn (works),
  *   - the user's action memories (live ones with an owner, memory_actions): overdue or due within 7 days from today,
- *     condition met (by code), waiting on a condition, and with neither a due date nor a condition (2026-11-18); one the board
- *     model only thinks met goes to the secretary's notice instead (2026-11-15),
+ *     condition met (by code), waiting on a condition, and with neither a due date nor a condition (2026-11-18); one a
+ *     model only thinks met (the memory consolidation's look) goes to the secretary's notice instead (2026-11-15),
  *   - calendar occurrences of today (past ones too) and of the next 7 days (calendar.ts), and since when they are known
  *     when the last fetch failed. The days are counted from today, not by calendar week.
  *
  * A heading line per part with one indented line per item, empty parts left out, "할 일 요약: 없음" when everything is empty. Within one context the same summary
  * is said again as one line ("앞과 같음"); after /clear or a compaction (usage_log context_reset) it is whole again.
  *
- * The secretary's own actions are not in the summary: when code finds one's condition met (conditions.ts), or the board
- * model thinks any action's condition met (the user's too) or an action done, the secretary is told in its own notice
- * (dueNotice): in full once per context, then in one line on each prompt until it is taken up.
+ * The secretary's own actions are not in the summary: when code finds one's condition met (conditions.ts), or the memory
+ * consolidation thinks any action's condition met (the user's too) or an action done, the secretary is told in its own
+ * notice (dueNotice): in full once per context, then in one line on each prompt until it is taken up.
  */
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { NOTICE, TAG } from '../core/names.ts';
 import { openQuestionItems } from '../store/open-questions.ts';
-import { markDroppedTold, markUnparsedTold, untoldDropped, untoldUnparsed } from '../session-continuity/board-todos.ts';
-import { conditionText, dueDate, localToUtc, type LiveAction, type Store } from '../store/store.ts';
+import { actionNote, conditionText, dueDate, localToUtc, workNote, type LiveAction, type Store } from '../store/store.ts';
 import { markMetConditions, reviewCame, type ConditionDeps } from './conditions.ts';
+import type { ItemSink } from '../core/turn-items.ts';
+import { laterKeys } from '../store/turn-later.ts';
 import { staleNote } from './calendar.ts';
 
 const SHOWN_PREFIX = 'todo_shown:';
@@ -34,8 +34,8 @@ const TOLD_PREFIX = 'todo_told:';
 /** Per-session marks of this file, for the idle tick's housekeeping. */
 export const TODO_MARK_PREFIXES = [SHOWN_PREFIX, TOLD_PREFIX];
 const SOON_DAYS = 7;
-/** How the summary says a task's status (asking: stopped on a [질문], waiting for the user). */
-const TASK_WORDS = { running: '진행 중', asking: '질문 대기', ready: '대기' } as const;
+/** How the summary says a work session's status (사용자 차례: stopped on a [질문], waiting for the user). */
+const TASK_WORDS = { 진행: '진행 중', '사용자 차례': '질문 대기', '할 일': '대기' } as const;
 const ITEM_CHARS = 40;
 
 export interface SummaryPart {
@@ -86,12 +86,13 @@ export function buildSummary(store: Store, now = Date.now()): Summary {
     '남은 질문',
     openQuestionItems(store).map((q) => `${q.label}(${q.name ?? questionSentence(q.text)})`),
   );
-  const tasks = (['running', 'asking', 'ready'] as const).flatMap((status) => store.listTasks({ status, limit: 20 }));
+  const tasks = (['진행', '사용자 차례', '할 일'] as const).flatMap((status) => store.listWorks({ status, executor: '업무 세션', limit: 20 }));
   add('도는 업무', tasks.map((t) => `업무${t.id}(${clip(t.title, 20)}) ${TASK_WORDS[t.status as keyof typeof TASK_WORDS]}`));
-  add('사용자 차례 안건', store.mainAgenda().filter((a) => a.state === '사용자 차례').map((a) => clip(a.note ? `${a.name} — ${a.note}` : a.name, 50)));
+  const userTurn = store.listWorks({ status: '사용자 차례', limit: 50 }).filter((w) => w.executor !== '업무 세션').reverse();
+  add('사용자 차례 업무', userTurn.map((w) => { const note = workNote(w); return clip(`업무${w.id}(${w.title})${note ? ` — ${note}` : ''}`, 50); }));
 
   const mine = store.liveActions().filter((a): a is LiveAction & { action: NonNullable<LiveAction['action']> } => a.action?.owner === 'user');
-  // An action the board model only thinks met is not shown to the user: the secretary checks it first (dueNotice) and
+  // An action a model only thinks met is not shown to the user: the secretary checks it first (dueNotice) and
   // closes it or brings it up, since such a line went out unchecked after the work was already done.
   const groups: Record<'overdue' | 'soon' | 'met' | 'waiting' | 'undated', LiveAction[]> = { overdue: [], soon: [], met: [], waiting: [], undated: [] };
   for (const a of mine) {
@@ -154,7 +155,7 @@ interface Shown {
  * Prompt hook: the summary for this question (whole, or "앞과 같음" when this context already has the same one), and the
  * secretary's notice when one of its actions came due. Conditions code can check are marked first.
  */
-export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}): string {
+export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}, sink?: ItemSink): string {
   const marked = markMetConditions(store, deps);
   const reset = store.lastContextReset(sessionId);
   const summary = buildSummary(store, deps.now);
@@ -168,7 +169,12 @@ export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps 
     ? `<${TAG.todoSummary}>할 일 요약: 앞과 같음. ${hookNoticeText(NOTICE.todoSummary, 'same')}</${TAG.todoSummary}>`
     : [`<${TAG.todoSummary}>`, hookNoticeText(NOTICE.todoSummary, 'summary'), '', text, '', ...ids, `</${TAG.todoSummary}>`].join('\n');
   store.logUsage('todo_summary', estimateTokens(block), { session: sessionId, same, parts: summary.parts.length, marked: marked.map((a) => a.id) });
-  return [block, dueNotice(store, sessionId, reset, deps.now)].filter(Boolean).join('\n');
+  return [block, dueNotice(store, sessionId, reset, deps.now, sink)].filter(Boolean).join('\n');
+}
+
+/** The summary as this session's last to-do notice showed it (whole, even when it said "앞과 같음"); '' before any. */
+export function shownSummary(store: Store, sessionId: string): string {
+  return store.getJson<Shown>(SHOWN_PREFIX + sessionId)?.text ?? '';
 }
 
 interface Told {
@@ -187,14 +193,13 @@ function metWhy(r: NonNullable<LiveAction['action']>, now: number): string {
 }
 
 /**
- * The secretary's own actions to take up now: its conditions met (code, or the board model thinks so), its due date
- * come or its review date come, and any action the board model thinks done. Each is told in full once per context; one
- * still not taken up (the to-do not closed, the mark not turned back, the review date not set later) is said again on
- * every prompt in one line, "미처리 N개(#…)", until it is (the user's call, 2026-11-24: a mark passed over in its turn
- * never came back before the next /clear). Then the board's new to-dos code left out as duplicates, and the new to-do
- * lines it wrote out of the form, each once in all (the first conversation that gets a prompt). '' when there is none.
+ * The secretary's own actions to take up now: its conditions met (code, or the memory consolidation thinks so), its due
+ * date come or its review date come, and any action the consolidation thinks done. Each is told in full once per
+ * context; one still not taken up (the to-do not closed, the mark not turned back, the review date not set later) is said
+ * again on every prompt in one line, "미처리 N개(#…)", until it is (the user's call, 2026-11-24: a mark passed over in its
+ * turn never came back before the next /clear). '' when there is none.
  */
-export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId), now = Date.now()): string {
+export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId), now = Date.now(), sink?: ItemSink): string {
   const key = TOLD_PREFIX + sessionId;
   const saved = store.getJson<Told>(key);
   const told = new Set(saved && saved.reset === reset ? saved.told : []);
@@ -208,6 +213,8 @@ export function dueNotice(store: Store, sessionId: string, reset = store.lastCon
     }
     lines.push(`- #${a.id} ${clip(a.content, 80)} (${why})`);
     marks.push(mark);
+    // An item of the turn's list (answer-compose/turn-items.ts): closed, its review date set, its mark turned back, or put off.
+    sink?.({ kind: 'todo-due', key: `todo:${a.id}:${mark}`, ref: a.id, text: `#${a.id} ${clip(a.content, 60)} (${why})` });
   };
   for (const a of store.liveActions()) {
     const r = a.action;
@@ -216,7 +223,7 @@ export function dueNotice(store: Store, sessionId: string, reset = store.lastCon
       r.owner === 'secretary' && r.state === 'met'
         ? `프로그램 확인: ${metWhy(r, now)}`
         : r.state === 'maybe_met'
-          ? `상황판이 본 듯: ${conditionText(r.cond_kind, r.cond_value)}${r.marked_log_id ? ` #${r.marked_log_id}` : ''}${r.owner === 'user' ? ', 사용자 할 일' : ''}`
+          ? `기억 정리가 본 듯: ${conditionText(r.cond_kind, r.cond_value)}${r.marked_log_id ? ` #${r.marked_log_id}` : ''}${r.owner === 'user' ? ', 사용자 할 일' : ''}`
           : '';
     if (why) tell(a, `${a.id}:${r.state}:${r.marked_at ?? ''}`, why);
     // A review date come, for a to-do nothing else is bringing up now (store/memory-actions.ts reviewTarget).
@@ -224,24 +231,20 @@ export function dueNotice(store: Store, sessionId: string, reset = store.lastCon
     if (r.done_at) tell(a, `${a.id}:done:${r.done_at}`, `끝난 듯${r.done_log_id ? ` #${r.done_log_id}` : ''}, ${r.owner === 'user' ? '사용자' : '비서'} 할 일`);
   }
   for (const a of lines) pending.delete(Number(/^- #(\d+)/.exec(a)?.[1]));
-  // New to-dos the board found but left out as like a memory already there (board-todos.ts): once, in the first conversation.
-  const dropped = untoldDropped(store);
-  const droppedLines = dropped.map((d) => `- "${clip(d.content, 80)}" (${d.owner === 'user' ? '사용자' : '비서'}${d.due ? `, 기한 ${d.due}` : ''}, #${d.logId}) → 비슷한 기억 ${d.similar.map((i) => `#${i}`).join(' ')}`);
-  if (dropped.length) markDroppedTold(store, dropped.map((d) => d.n), sessionId);
-  // New to-do lines the board wrote out of the form (board-todos.ts noteUnparsedTodos): once, the same way.
-  const unparsed = untoldUnparsed(store);
-  const unparsedLines = unparsed.map((d) => `- ${clip(d.line.replace(/^[-*]\s*/, ''), 300)}${d.logId ? ` (근거 #${d.logId})` : ''}`);
-  if (unparsed.length) markUnparsedTold(store, unparsed.map((d) => d.n), sessionId);
-  const left = [...pending];
+  // One put off with a reason in this context (the answer tool's handled "later", store/turn-later.ts) is not said again.
+  const later = laterKeys(store, sessionId, reset);
+  const left = [...pending].filter((id) => !later.has(`todo:${id}`));
+  for (const id of left) sink?.({ kind: 'todo-due', key: `todo:${id}`, ref: id, text: `#${id} ${clip(store.getMemory(id)?.content ?? '', 60)} (앞서 알린 할 일, 아직 처리 안 됨)` });
   const pendingLine = left.length ? `미처리 ${left.length}개(${left.map((i) => `#${i}`).join(' ')}): ${hookNoticeText(NOTICE.todoSummary, 'pending')}` : '';
-  if (!lines.length && !droppedLines.length && !unparsedLines.length && !pendingLine) return '';
+  if (!lines.length && !pendingLine) return '';
   if (lines.length) store.setJson(key, { reset, told: [...told, ...marks].slice(-200) } satisfies Told);
-  return [
-    `<${TAG.todoDue}>`,
-    ...(lines.length ? [hookNoticeText(NOTICE.todoSummary, 'due'), ...lines] : []),
-    ...(pendingLine ? [pendingLine] : []),
-    ...(droppedLines.length ? [hookNoticeText(NOTICE.todoSummary, 'dropped'), ...droppedLines] : []),
-    ...(unparsedLines.length ? [hookNoticeText(NOTICE.todoSummary, 'unparsed'), ...unparsedLines] : []),
-    `</${TAG.todoDue}>`,
-  ].join('\n');
+  return [`<${TAG.todoDue}>`, ...(lines.length ? [hookNoticeText(NOTICE.todoSummary, 'due'), ...lines] : []), ...(pendingLine ? [pendingLine] : []), `</${TAG.todoDue}>`].join('\n');
+}
+
+/** The live to-dos, one line each with their values (cli action-list; `withReview` adds the review date). */
+export function todoListLines(store: Store, withReview = false): string[] {
+  const all = store.liveActions();
+  return all.length
+    ? all.map((a) => `- #${a.id} [${a.action ? actionNote(withReview ? a.action : { ...a.action, review_at: null }) : '값 없음'}] ${clip(a.content, 120)}`)
+    : ['(없음)'];
 }

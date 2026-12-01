@@ -203,12 +203,12 @@ export const LAYERS: Array<{ layer: number; folders: string[]; what: string }> =
   { layer: 1, folders: ['src/store'], what: 'DB(표·옮기기·검색 색인 글, 기능마다 DB에 두는 값)' },
   {
     layer: 2,
-    folders: ['src/phone-push', 'src/semantic-search', 'src/usage', 'src/mistake-guards', 'src/workspace'],
-    what: '혼자 서는 기능(폰 알림, 의미 검색, 사용량, 답 검사, 업무 공간)',
+    folders: ['src/phone-push', 'src/semantic-search', 'src/usage', 'src/mistake-guards', 'src/workspace', 'src/notice-wake', 'src/outward-gate'],
+    what: '혼자 서는 기능(폰 알림, 의미 검색, 사용량, 답 검사, 업무 공간, 비서 깨우기, 바깥 일 멈춤)',
   },
-  { layer: 3, folders: ['src/staff', 'src/log', 'src/memory'], what: '정리 담당 띄우기, 대화 기록, 기억' },
+  { layer: 3, folders: ['src/staff', 'src/log', 'src/memory', 'src/secretary-notices'], what: '정리 담당 띄우기, 대화 기록, 기억, 비서 알림 표' },
   { layer: 4, folders: ['src/session-continuity', 'src/todo-summary'], what: '이어 가기(상황판·넘기기), 할 일 요약' },
-  { layer: 5, folders: ['src/setup', 'src/dashboard'], what: '여러 기능을 모아 보는 것(설치 점검, 대시보드)' },
+  { layer: 5, folders: ['src/setup', 'src/dashboard', 'src/answer-compose'], what: '여러 기능을 모아 보는 것(설치 점검, 대시보드, 답 만들기)' },
   { layer: 6, folders: ['src/hooks', 'src/mcp', 'src/idle', 'src/cli.ts'], what: '입구(훅, MCP 도구, 쉬는 시간 작업, cli)' },
   { layer: 7, folders: ['scripts', 'bin', 'test'], what: '스크립트·bin·시험(무엇이든 부를 수 있음)' },
 ];

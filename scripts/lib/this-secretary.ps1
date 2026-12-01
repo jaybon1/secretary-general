@@ -6,17 +6,20 @@
 # 비서 폴더: 이 파일이 scripts/lib/에 있으므로 두 단계 위.
 $ThisSecretaryRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
+# 기능(features.json의 id)이 켜졌는지. 파일이 없거나 못 읽거나 목록에 없으면 켜진 것으로 본다(TS 쪽 src/core/features.ts featureOn과 같다).
+function Test-FeatureOn([string]$Id, [string]$Root = $ThisSecretaryRoot) {
+  $featuresFile = Join-Path $Root 'features.json'
+  $list = $null
+  if (Test-Path -LiteralPath $featuresFile) {
+    try { $list = (Get-Content -Raw -Encoding UTF8 -LiteralPath $featuresFile | ConvertFrom-Json).features } catch { $list = $null }
+  }
+  $f = @($list | Where-Object { $_ -and $_.id -eq $Id }) | Select-Object -First 1
+  -not ($f -and -not $f.core -and $f.enabled -eq $false)
+}
+
 # 키 값(PSCustomObject·배열 등), 없으면 $null. 파일이 JSON이 아니면 예외(무엇이 틀렸는지 보이게).
 function Get-ThisSecretarySection([string]$Name, [string]$Root = $ThisSecretaryRoot) {
-  if ($Name -ne 'paths') {
-    $featuresFile = Join-Path $Root 'features.json'
-    $list = $null
-    if (Test-Path -LiteralPath $featuresFile) {
-      try { $list = (Get-Content -Raw -Encoding UTF8 -LiteralPath $featuresFile | ConvertFrom-Json).features } catch { $list = $null }
-    }
-    $f = @($list | Where-Object { $_ -and $_.id -eq $Name }) | Select-Object -First 1
-    if ($f -and -not $f.core -and $f.enabled -eq $false) { return $null }
-  }
+  if ($Name -ne 'paths' -and -not (Test-FeatureOn $Name $Root)) { return $null }
   $file = Join-Path $Root 'this-secretary.local.json'
   if (-not (Test-Path -LiteralPath $file)) { return $null }
   $all = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json

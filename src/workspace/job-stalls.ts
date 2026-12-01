@@ -7,7 +7,8 @@
  *   watches, and ends (waking the secretary) when one job stalled twice in a row. It looks at the file on every check,
  *   before it looks at the session's own output, because a session that keeps writing while it waits restarts the
  *   watcher's quiet clock and a stalled external job went unnoticed for most of an hour that way;
- * - the prompt hook adds the lines no prompt was told of yet (jobStallNotice; how far it got is job-stalls.seen).
+ * - each line is also a row of the secretary's notices (job-stall record adds it: a stall that is twice in a row wakes a
+ *   secretary session, the others are attached to the next question and sent to the phone: src/secretary-notices/).
  * A job is "the same" by its key (source, job kind, its arguments, its input file names). A run that ends without
  * stalling clears the key's count (`job-stall ok`), so stalls count as in a row only with no finished run between them,
  * and a stall more than STREAK_WINDOW_MS after the last one starts again from 1.
@@ -19,21 +20,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { secretaryStateDir } from '../core/paths.ts';
 import { formatLocal } from '../core/kst-time.ts';
-import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { appendJsonLine, readJsonStrict } from '../core/json-file.ts';
-import { NOTICE, TAG } from '../core/names.ts';
 
 /** Where the files go instead of this secretary's records folder (a test, a trial on a real device). */
 export const JOB_STALLS_DIR_ENV = 'SECRETARY_JOB_STALLS_DIR';
 export const STALLS_FILE = 'job-stalls.jsonl';
 const STREAKS_FILE = 'job-stall-streaks.json';
-const SEEN_FILE = 'job-stalls.seen';
+/** Before the notices table: how far the prompt hook had told the lines (read once into rows, then deleted). */
+export const LEGACY_SEEN_FILE = 'job-stalls.seen';
 /** A stall this long after the same job's last one counts from 1 again. */
 export const STREAK_WINDOW_MS = 24 * 3600_000;
 /** In a row this many times: the watcher wakes the secretary. */
 export const WAKE_STREAK = 2;
-/** The prompt hook shows at most this many lines (the newest); the rest are in the file. */
-const NOTICE_MAX_LINES = 5;
 const ARGS_MAX = 300;
 
 export const stallsDir = (env: NodeJS.ProcessEnv = process.env): string => env[JOB_STALLS_DIR_ENV] || secretaryStateDir();
@@ -213,36 +211,4 @@ export function watchStalls(from: number | undefined, dir = stallsDir()): { offs
 /** The newest `n` lines (for a CLI with no hook wired: `job-stall list`). */
 export function listStalls(n = 10, dir = stallsDir()): string[] {
   return readStallsFrom(0, dir).records.slice(-n).map(formatStall);
-}
-
-/**
- * The prompt hook's notice: the lines no prompt was told of yet, once. Where it got to is kept in job-stalls.seen beside
- * the file, so a new session (or another CLI) is told what the last one was not, and nothing twice. '' when nothing is new.
- */
-export function jobStallNotice(dir = stallsDir()): string {
-  const seenFile = path.join(dir, SEEN_FILE);
-  if (!fs.existsSync(path.join(dir, STALLS_FILE))) return '';
-  let seen = 0;
-  try {
-    seen = Number(fs.readFileSync(seenFile, 'utf8').trim()) || 0;
-  } catch {
-    // Never told: from the start.
-  }
-  const { records, offset } = readStallsFrom(seen, dir);
-  if (offset !== seen) {
-    try {
-      fs.writeFileSync(seenFile, String(offset));
-    } catch {
-      return ''; // Not told rather than told on every question.
-    }
-  }
-  if (!records.length) return '';
-  const shown = records.slice(-NOTICE_MAX_LINES);
-  const more = records.length - shown.length;
-  return [
-    `<${TAG.jobStall}>${hookNoticeText(NOTICE.jobStall, 'notice')}`,
-    ...shown.map((r) => `- ${formatStall(r)}`),
-    ...(more ? [`(앞의 ${more}줄은 ${path.join(dir, STALLS_FILE)}에)`] : []),
-    `</${TAG.jobStall}>`,
-  ].join('\n');
 }

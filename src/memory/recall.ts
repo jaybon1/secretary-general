@@ -8,7 +8,7 @@
 import { quoteNote } from './source-quote.ts';
 import { CANDIDATE_POOL } from '../core/config.ts';
 import { semanticClient, type SemanticHits, type SemanticSearch } from '../semantic-search/client.ts';
-import { actionNote, type Memory, type Store } from '../store/store.ts';
+import { actionNote, ORIGIN_WORDS, type Memory, type Store } from '../store/store.ts';
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { queryTerms, searchTerms } from '../store/search-terms.ts';
@@ -70,33 +70,57 @@ function isSpecific(df: number, docCount: number): boolean {
 }
 
 /**
+ * How the pass on several common terms weighs the query (a trial setting, SECRETARY_RECALL_COVERAGE; the default stays
+ * 'idf'). One rare query word (in one memory) took most of the weight, so a memory holding every other word covered
+ * under half and was dropped:
+ * - 'idf': each term by its IDF (the default);
+ * - 'cap': each term's IDF capped at that of a term at the specific line (isSpecific), so one rare word weighs no more than any specific one;
+ * - 'common': the pass on common terms counts only the query's common terms (a specific term passes on its own anyway).
+ */
+export type CoverageMode = 'idf' | 'cap' | 'common';
+export const COVERAGE_MODES: readonly CoverageMode[] = ['idf', 'cap', 'common'];
+export function coverageMode(env = process.env.SECRETARY_RECALL_COVERAGE): CoverageMode {
+  return (COVERAGE_MODES as readonly string[]).includes(env ?? '') ? (env as CoverageMode) : 'idf';
+}
+
+/**
  * Default reranker: IDF-weighted coverage of the query plus relative bm25,
  * nudged by importance and recency. Query words that appear in no memory at all
  * are ignored for coverage, since nothing could have matched them.
  */
-export const heuristicReranker: Reranker = {
-  name: 'heuristic',
-  rerank(query, candidates, corpus) {
-    const q = queryTerms(query).filter((t) => (corpus.docFreq.get(t) ?? 0) > 0);
-    if (q.length === 0 || candidates.length === 0) return [];
-    const idf = (t: string) => Math.log(1 + corpus.docCount / (corpus.docFreq.get(t) ?? 1));
-    const totalWeight = q.reduce((sum, t) => sum + idf(t), 0);
-    const best = Math.min(...candidates.map((c) => c.rank)); // bm25 is negative; most negative is best
-    const now = Date.now();
-    const out: Scored[] = [];
-    for (const c of candidates) {
-      const docTerms = new Set(searchTerms(`${c.memory.content} ${c.memory.tags}`));
-      const matched = q.filter((t) => docTerms.has(t));
-      const coverage = matched.reduce((sum, t) => sum + idf(t), 0) / totalWeight;
-      // Pass on one specific term, or on several common terms that together cover most of the query.
-      const specific = matched.some((t) => isSpecific(corpus.docFreq.get(t) ?? 0, corpus.docCount));
-      if (!specific && !(matched.length >= 2 && coverage >= 0.5)) continue;
-      const bm25 = best < 0 ? c.rank / best : 0;
-      out.push({ memory: c.memory, score: weigh(0.5 * coverage + 0.5 * bm25, c.memory, now) });
-    }
-    return out.sort((a, b) => b.score - a.score);
-  },
-};
+export const heuristicReranker: Reranker = makeHeuristicReranker();
+
+export function makeHeuristicReranker(mode?: CoverageMode): Reranker {
+  return {
+    name: 'heuristic',
+    rerank(query, candidates, corpus) {
+      const how = mode ?? coverageMode();
+      const q = queryTerms(query).filter((t) => (corpus.docFreq.get(t) ?? 0) > 0);
+      if (q.length === 0 || candidates.length === 0) return [];
+      const cap = Math.log(1 + corpus.docCount / Math.max(3, corpus.docCount * 0.1));
+      const rawIdf = (t: string) => Math.log(1 + corpus.docCount / (corpus.docFreq.get(t) ?? 1));
+      const idf = how === 'cap' ? (t: string) => Math.min(rawIdf(t), cap) : rawIdf;
+      const totalWeight = q.reduce((sum, t) => sum + idf(t), 0);
+      const common = q.filter((t) => !isSpecific(corpus.docFreq.get(t) ?? 0, corpus.docCount));
+      const commonWeight = common.reduce((sum, t) => sum + idf(t), 0);
+      const best = Math.min(...candidates.map((c) => c.rank)); // bm25 is negative; most negative is best
+      const now = Date.now();
+      const out: Scored[] = [];
+      for (const c of candidates) {
+        const docTerms = new Set(searchTerms(`${c.memory.content} ${c.memory.tags}`));
+        const matched = q.filter((t) => docTerms.has(t));
+        const coverage = matched.reduce((sum, t) => sum + idf(t), 0) / totalWeight;
+        // Pass on one specific term, or on several common terms that together cover most of the query.
+        const specific = matched.some((t) => isSpecific(corpus.docFreq.get(t) ?? 0, corpus.docCount));
+        const gate = how === 'common' && commonWeight > 0 ? matched.reduce((sum, t) => sum + idf(t), 0) / commonWeight : coverage;
+        if (!specific && !(matched.length >= 2 && gate >= 0.5)) continue;
+        const bm25 = best < 0 ? c.rank / best : 0;
+        out.push({ memory: c.memory, score: weigh(0.5 * coverage + 0.5 * bm25, c.memory, now) });
+      }
+      return out.sort((a, b) => b.score - a.score);
+    },
+  };
+}
 
 /**
  * Importance, recency and use nudge relevance; shared by word and semantic matches so their scores compare.
@@ -220,5 +244,7 @@ export function formatMemory(m: Memory, store?: ActionSource): string {
     ? ` (무효 ${formatLocal(m.valid_to, true)}${m.superseded_by ? ` → #${m.superseded_by}` : ''})`
     : '';
   const action = store && m.kind === 'action' ? store.getAction(m.id) : undefined;
-  return `#${m.id} ${m.kind} ${date}${status}: ${m.content}${tags}${action ? ` [${actionNote(action)}]` : ''}`;
+  // Who decided it, a label only: it never changes the ranking (migration 26).
+  const origin = m.origin ? `(${ORIGIN_WORDS[m.origin]})` : '';
+  return `#${m.id} ${m.kind}${origin} ${date}${status}: ${m.content}${tags}${action ? ` [${actionNote(action)}]` : ''}`;
 }

@@ -20,11 +20,9 @@ function action(s: Store, content: string, values?: Omit<ActionInput, 'by'>): nu
   return id;
 }
 
-function task(s: Store, title: string, status: 'ready' | 'running' | 'asking' | 'done') {
+function task(s: Store, title: string, status: '할 일' | '진행' | '사용자 차례' | '완료') {
   const ws = s.quickWorkspace() ?? s.createWorkspace({ kind: 'quick', name: 'quick', title: '간단', purpose: 'p', folder: path.join(tempDir(), 'q'), agents: [] });
-  const t = s.createTask({ workspaceId: ws.id, name: `t${Math.random()}`, title, goal: 'g', outputDir: `o${Math.random()}` });
-  if (status !== 'ready') s.updateTask(t.id, { status });
-  return t;
+  return s.createWork({ title, goal: 'g', executor: '업무 세션', workspaceId: ws.id, name: `t${Math.random()}`, outputDir: `o${Math.random()}`, status, ...(status === '완료' ? { evidence: '보고 확인' } : {}) }).work;
 }
 
 const event = (start: string, title: string, over: { all_day?: boolean; location?: string } = {}) => ({ uid: title, recurrence_at: start, start_at: start, end_at: null, all_day: over.all_day ?? false, title, location: over.location ?? null });
@@ -37,11 +35,11 @@ test('the summary: open questions, running tasks, the user\'s agenda lines, the 
   assert.equal(renderSummary(buildSummary(s, NOW)), '할 일 요약: 없음');
   say(s, 'q', 'assistant', 'A. 알림은 몇 시에 보낼까요?\n1. 9시\n2. 기타 (직접 입력)\n\nB. 지금은 같은 알림이 폰에 두 번 와요. 아침 알림과 저녁 알림을 하나로 합쳐서 보낼까요?\n1. 합친다\n2. 기타 (직접 입력)\n\n다음 행동 및 순서:\n1. 남은 질문에 답해 주세요: A(알림 시각), B');
   updateOpenQuestions(s, 'q', NOW);
-  const running = task(s, '영상 만들기', 'running');
-  const asking = task(s, '로고 시안', 'asking');
-  task(s, '끝난 일', 'done');
-  s.setMainAgenda({ name: '텃밭 정리', state: '사용자 차례', note: '구역 정하기' });
-  s.setMainAgenda({ name: '이사 준비', state: '진행 중' });
+  const running = task(s, '영상 만들기', '진행');
+  const asking = task(s, '로고 시안', '사용자 차례');
+  task(s, '끝난 일', '완료');
+  const garden = s.createWork({ title: '텃밭 정리', executor: '비서', status: '사용자 차례', mainAgenda: true, meta: { note: '구역 정하기' } }).work;
+  s.createWork({ title: '이사 준비', status: '진행', mainAgenda: true });
   action(s, '2026-11-10 화분 흙 사기', { owner: 'user', due: '2026-11-12' });
   action(s, '씨앗 주문하기', { owner: 'user', due: '2026-11-21T15:00+09:00' });
   action(s, '겨울 준비', { owner: 'user', due: '2026-12-30' });
@@ -69,8 +67,8 @@ test('the summary: open questions, running tasks, the user\'s agenda lines, the 
     '- 도는 업무',
     `  - 업무${running.id}(영상 만들기) 진행 중`,
     `  - 업무${asking.id}(로고 시안) 질문 대기`,
-    '- 사용자 차례 안건',
-    '  - 텃밭 정리 — 구역 정하기',
+    '- 사용자 차례 업무',
+    `  - 업무${garden.id}(텃밭 정리) — 구역 정하기`,
     '- 기한 지난 할 일',
     '  - 화분 흙 사기 (2026-11-12까지)',
     '- 7일 안 기한',

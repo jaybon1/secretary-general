@@ -2,7 +2,7 @@
 #   server        'Secretary Remote Control' 로그인할 때 server-control.ps1 -Action restart -Now로 비서 서버(remote-server.ps1) 창을 숨겨 띄운다.
 #                 비서 세션이 관리자 일(예약 작업 삭제 등)을 할 수 있게 가장 높은 권한(Highest)으로 띄우므로 관리자 PowerShell에서 등록한다.
 #   backup        'Secretary DB Backup' 매일 -At(기본 22:30)에 backup-db.ps1(기억 DB를 이 PC의 backups\에 백업, 14일 보관, 토큰 없음).
-#   idle-jobs     'Secretary Idle Jobs' -EveryMinutes(기본 5)분마다 idle-jobs.ps1(대화가 멈추면 상황판 미리 갱신, 정리 대기가 60건 넘으면 기억 정리).
+#   idle-jobs     'Secretary Idle Jobs' -EveryMinutes(기본 5)분마다 idle-jobs.ps1(정리 대기가 60건 넘고 30분 쉬었거나 "없음" 답 뒤면 기억 정리, 업무 장부 점검).
 #                 기록: %USERPROFILE%\.secretary\<고유 번호>\logs\idle-jobs.log
 #   ntfy          'Secretary ntfy Server' 로그인할 때 ntfy 서버(끝 알림, 기능 phone-push)를 창 없이 띄운다: <-NtfyExe> serve --config <-NtfyConfig>.
 #                 관리자 불필요(이 사용자, 로그온한 경우에만 실행). -Task ntfy로 고를 때만 등록한다(기본 목록에 없음). ntfy.exe가 없으면
@@ -166,7 +166,7 @@ $defs = [ordered]@{
     Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
       -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances Parallel
     RunLevel = 'Limited'
-    Description = "비서 쉬는 시간 작업: 상황판 미리 갱신, 기억 정리 ($($EveryMinutes)분마다, src/idle/idle-jobs.ts)"
+    Description = "비서 쉬는 시간 작업: 기억 정리, 업무 장부 점검 ($($EveryMinutes)분마다, src/idle/idle-jobs.ts)"
     Done = "등록됨: $($names['idle-jobs']) ($($EveryMinutes)분마다). 기록: $(Join-Path (Get-SecretaryHome) "$id\logs\idle-jobs.log")"
   }
   ntfy = @{

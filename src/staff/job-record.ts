@@ -1,5 +1,5 @@
 /**
- * A background job's record in meta (the board rewrite, the consolidation): written when it starts, rewritten with
+ * A background job's record in meta (the consolidation): written when it starts, rewritten with
  * done/ok/error/ms when it ends. A record still not done after its time limit belongs to a job that was killed or
  * crashed, so another may start; so does one whose process (pid, when recorded) is gone (2026-11-09: a dead
  * consolidation held the next one off for 46 minutes).

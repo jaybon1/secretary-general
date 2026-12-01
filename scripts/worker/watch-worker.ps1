@@ -25,9 +25,14 @@
 # 같은 작업이 연달아 두 번 멈춘 줄이 오면 "같은 작업 연달아 멈춤"으로 끝나 비서를 깨운다(업무 세션이 글을 계속 써도 잡힌다).
 # idle(대기)을 알릴 때 업무 세션의 마지막 답이 [질문]이면(worker-status의 asks) 그 업무의 상태를 running에서 asking(질문 대기)으로 바꾼다
 # (Set-AskingFromTranscript, 판정은 업무 세션의 대화 기록 jsonl로).
+# 띄운 비서 세션이 꺼진 뒤(CLAUDE_PID의 Claude 프로세스가 세션을 돌리지 않음, common.ps1 Test-LauncherAlive) 이 모니터링이 살아 있으면:
+# 비서를 깨울 결과(쉼·[질문]·승인 대기·멈춤 의심·목록에 없음·상태 못 읽음)를 비서 알림 표에 깨우기 줄로도 넣어 가장 최근 비서 세션이
+# 대신 받게 하고(Exit-Watch), 시간 끝에는 끝내지 않고 최대 $OrphanMaxHours시간까지 이어 지켜본다(다시 띄울 세션이 없다).
+# 같은 작업 연달아 멈춤은 작업 도구가 넣은 깨우기 줄(job-stall)이 있으니, 살아 있는 세션이면 그 줄을 가져가고 끝나며(claim)
+# 이미 다른 세션에 전해졌으면 끝내지 않는다.
 # 기본 -MaxMinutes는 55분이다(common.ps1의 $CacheWakeMinutes). 구독 세션의 대화 캐시는 1시간 유지되고 읽을 때마다 연장되므로, 55분에 끝나 비서를 깨우면
 # 캐시가 살아 있는 채로 읽혀 싸고 다시 1시간 늘어난다. 그때 업무가 아직 돌면 "시간 끝(55분) … 아직 일하는 중"을 내고,
-# 비서는 알림 없이 모니터링을 다시 띄운다. 비서는 백그라운드 명령의 시간제한을 이보다 조금 긴 3600000ms(60분)로 준다(모니터링이 먼저 끝나야 한다).
+# 비서는 알림 없이 모니터링을 다시 띄운다. 비서는 백그라운드 명령의 시간제한을 이보다 조금 긴 3480000ms(58분, 캐시 1시간이 끝나기 전에 깨우려고 60분보다 짧게)로 준다(모니터링이 먼저 끝나야 한다).
 #
 # 예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/worker/watch-worker.ps1 -Id <짧은 id> [-IntervalSec 120] [-MaxMinutes 55] [-StallMinutes 10]
 
@@ -104,7 +109,7 @@ function Get-ChildSample([int]$RootPid) {
   try { Get-DescendantCpu (Get-WinProcess -Property ProcessId, ParentProcessId, Name, KernelModeTime, UserModeTime) $RootPid } catch { $null }
 }
 
-# idle일 때: 업무 세션의 마지막 답이 [질문]이면 그 세션의 업무(tasks.session_ref) 가운데 running인 것을 asking(질문 대기)으로 바꾸고 바꿨다는 줄을 낸다.
+# idle일 때: 업무 세션의 마지막 답이 [질문]이면 그 세션의 업무(works.session_ref) 가운데 진행인 것을 사용자 차례(질문 대기)로 바꾸고 바꿨다는 줄을 낸다.
 # 판정 입력은 업무 세션의 대화 기록(jsonl)이다. claude logs 화면 글은 화면보다 긴 답(선택지가 많은 질문)이
 # 위로 밀려나 [질문] 줄이 남지 않아 쓰지 않는다. 기록 찾기·읽기·판정과 DB 쓰기는 node src/cli.ts worker-asking(src/workspace/worker-asking.ts)이
 # 하고, 여기서는 이 프로세스의 설정 폴더(Get-ClaudeConfigDir)와 세션 id만 넘긴다.
@@ -188,8 +193,22 @@ $evidence = @()
 $failures = 0
 # 작업 멈춤 기록은 모니터링을 띄운 뒤에 온 줄만 알린다.
 $stallFrom = (Get-JobStalls $null).offset
+# 띄운 비서 세션이 꺼진 뒤에도 이 모니터링이 살아 있으면, 시간 끝에 끝내지 않고 이만큼(시간)까지 이어 지켜본다(시간 끝을 받아 다시 띄울 세션이 없다).
+$OrphanMaxHours = 12
 
-while ((Get-Date) -lt $deadline) {
+# 모니터링을 끝내며 비서를 깨우는 글($Lines)을 낸다. 띄운 비서 세션이 이미 꺼졌으면 그 글을 비서 알림 표에 깨우기 줄로도 넣어
+# 가장 최근 비서 세션이 대신 받게 한다(common.ps1 Send-NoticeIfLauncherGone, 살아 있으면 아무것도 안 함).
+function Exit-Watch([string]$Title, [string[]]$Lines) {
+  Send-NoticeIfLauncherGone 'worker-watch' "업무 세션 $Id 모니터링: $Title" $Lines
+  $Lines
+  exit 0
+}
+
+while ($true) {
+  if ((Get-Date) -ge $deadline) {
+    if (-not (Test-LauncherAlive) -and ((Get-Date) - $started).TotalHours -lt $OrphanMaxHours) { $deadline = (Get-Date).AddMinutes($MaxMinutes); continue }
+    break
+  }
   $left = [int]($deadline - (Get-Date)).TotalSeconds
   Start-Sleep -Seconds ([Math]::Max(1, [Math]::Min($IntervalSec, $left)))
   # 작업 멈춤 기록을 업무 세션 출력보다 먼저 본다: 업무 세션이 기다리며 글을 쓰면 아래 멈춤 의심의 시계가 다시 시작돼,
@@ -201,8 +220,18 @@ while ((Get-Date) -lt $deadline) {
     $stallFrom = $js.offset
     foreach ($l in @($js.lines)) { Write-Output "작업 멈춤 기록: $l" }
     if (@($js.repeat).Count) {
-      Write-Output "같은 작업 연달아 멈춤: 작업 도구가 같은 작업을 연달아 멈춤으로 끊었어요(어느 업무의 작업인지는 줄 끝의 폴더로 본다). 업무 세션 $Id 이(가) 다시 돌리려 할 수 있으니 worker-logs.ps1로 확인하고 사용자에게 알리세요."
-      Write-Output ($js.repeat | ForEach-Object { "- $_" })
+      $out = @("같은 작업 연달아 멈춤: 작업 도구가 같은 작업을 연달아 멈춤으로 끊었어요(어느 업무의 작업인지는 줄 끝의 폴더로 본다). 업무 세션 $Id 이(가) 다시 돌리려 할 수 있으니 worker-logs.ps1로 확인하고 사용자에게 알리세요.") + @($js.repeat | ForEach-Object { "- $_" })
+      # 이 연달아 멈춤은 비서 알림 표에 깨우기 줄(job-stall)로도 들어 있다. 띄운 비서 세션이 살아 있으면 그 줄을 가져가고(claim) 끝나며
+      # 그 세션을 깨운다. 이미 다른 비서 세션에 전해졌으면(가져갈 줄 없음) 두 번 깨우지 않게 끝내지 않고 이어 지켜본다.
+      # 띄운 세션이 꺼졌으면 그 줄은 남아 쉬는 시간 작업이 가장 최근 비서 세션을 깨운다.
+      if ($env:CLAUDE_CODE_SESSION_ID -and (Test-LauncherAlive)) {
+        $claim = Invoke-SecretaryCli @('secretary-notice', 'claim', '--source', 'job-stall', '--session', "$env:CLAUDE_CODE_SESSION_ID")
+        if ($claim.code -eq 2) {
+          Write-Output '작업 멈춤 기록: 같은 작업 연달아 멈춤은 이미 비서 세션에 전해졌어요(비서 알림 표). 모니터링은 이어 가요.'
+          continue
+        }
+      }
+      $out
       exit 0
     }
   }
@@ -212,31 +241,28 @@ while ((Get-Date) -lt $deadline) {
     # 목록을 못 읽는 등 판정 명령이 실패하면 다음 확인에서 다시 본다. 세 번 이어지면 알리고 끝낸다.
     $failures++
     if ($failures -ge 3) {
-      Write-Output "모니터링 오류: 업무 세션 $Id 의 상태를 세 번 이어 읽지 못했어요(node src/cli.ts worker-status). 업무 세션은 worker-logs.ps1로 확인하고 모니터링을 다시 띄우세요."
-      if ($st.error) { Write-Output "마지막 오류: $($st.error)" }
-      exit 0
+      Exit-Watch '상태를 못 읽음' (@("모니터링 오류: 업무 세션 $Id 의 상태를 세 번 이어 읽지 못했어요(node src/cli.ts worker-status). 업무 세션은 worker-logs.ps1로 확인하고 모니터링을 다시 띄우세요.") + @(if ($st.error) { "마지막 오류: $($st.error)" }))
     }
     continue
   }
   $failures = 0
   $notes = @($st.notes | Where-Object { $_ })
-  if ($st.verdict -eq 'gone') { Write-Output "종료: 업무 세션 $Id 이(가) 목록에 없어요."; exit 0 }
+  if ($st.verdict -eq 'gone') { Exit-Watch '목록에 없음(끝남)' @("종료: 업무 세션 $Id 이(가) 목록에 없어요.") }
   if ($st.verdict -eq 'approval') {
     $what = if ($st.waitingFor -and $st.waitingFor -ne 'permission prompt') { "사람의 입력을 기다리며 멈췄어요(waitingFor=$($st.waitingFor))" } else { '승인 창에 멈췄어요' }
-    Write-Output "승인 대기: 업무 세션 $Id 이(가) $what.$(if ($st.approvalNeeds) { " 기다리는 것: $($st.approvalNeeds)" }) 마지막 출력:"
-    Write-Output ($st.summary | ForEach-Object { "- $_" })
-    if ($notes.Count) { Write-Output "참고: $($notes -join '; ')" }
-    exit 0
+    $out = @("승인 대기: 업무 세션 $Id 이(가) $what.$(if ($st.approvalNeeds) { " 기다리는 것: $($st.approvalNeeds)" }) 마지막 출력:") + @($st.summary | ForEach-Object { "- $_" })
+    if ($notes.Count) { $out += "참고: $($notes -join '; ')" }
+    Exit-Watch '승인 대기' $out
   }
   if ($st.verdict -eq 'rest') {
-    Write-Output "idle(대기): 업무 세션 $Id 이(가) 턴을 끝냈어요(status=$(if ($st.status) { $st.status } else { '없음' }), state=$($st.restState)). [질문]인지 완료인지 worker-logs.ps1로 확인하세요."
-    if ($st.asks) { Set-AskingFromTranscript $Id "$($st.sessionId)" }
+    $out = @("idle(대기): 업무 세션 $Id 이(가) 턴을 끝냈어요(status=$(if ($st.status) { $st.status } else { '없음' }), state=$($st.restState)). [질문]인지 완료인지 worker-logs.ps1로 확인하세요.")
+    if ($st.asks) { $out += @(Set-AskingFromTranscript $Id "$($st.sessionId)") }
     if ($st.leftover.Count) {
-      Write-Output "뒤에서 도는 명령이 $($st.leftover.Count)개 남아 있어 목록에는 busy로 보여요. 업무를 끝내면 worker-done.ps1이 세션과 함께 꺼요:"
-      Write-Output ($st.leftover | ForEach-Object { "- $_" })
+      $out += "뒤에서 도는 명령이 $($st.leftover.Count)개 남아 있어 목록에는 busy로 보여요. 업무를 끝내면 worker-done.ps1이 세션과 함께 꺼요:"
+      $out += @($st.leftover | ForEach-Object { "- $_" })
     }
-    if ($notes.Count) { Write-Output "참고: $($notes -join '; ')" }
-    exit 0
+    if ($notes.Count) { $out += "참고: $($notes -join '; ')" }
+    Exit-Watch $(if ($st.asks) { '[질문]으로 멈춤' } else { '턴을 끝냄(완료인지 [질문]인지 확인)' }) $out
   }
 
   # busy: 출력이 바뀌었으면 일하는 중. 안 바뀌었으면 자식 명령·결과 폴더를 본다.
@@ -264,15 +290,13 @@ while ((Get-Date) -lt $deadline) {
 
   $quietMin = ((Get-Date) - $quietSince).TotalMinutes
   if ($quietMin -ge $StallMinutes) {
-    Write-Output ("멈춤 의심: 업무 세션 $Id 이(가) busy인데 {0:N0}분 동안 출력 변화도, 움직이는 명령·바뀐 결과 파일도 없어요. worker-logs.ps1 -Screen으로 지금 화면을 확인하고 정말 멈췄으면 알리세요." -f $quietMin)
-    Write-Output '확인한 항목:'
-    Write-Output ($evidence | ForEach-Object { "- $_" })
-    if ($st.source -eq 'jsonl') { Write-Output '마지막 기록(대화 기록 jsonl):' }
-    elseif ($st.source -eq 'screen') { Write-Output '마지막 출력(claude logs 화면, 대화 기록을 못 읽음):' }
-    else { Write-Output '마지막 출력: 대화 기록도 화면도 못 읽었어요.' }
-    Write-Output ($st.summary | ForEach-Object { "- $_" })
-    if ($notes.Count) { Write-Output "참고: $($notes -join '; ')" }
-    exit 0
+    $out = @(("멈춤 의심: 업무 세션 $Id 이(가) busy인데 {0:N0}분 동안 출력 변화도, 움직이는 명령·바뀐 결과 파일도 없어요. worker-logs.ps1 -Screen으로 지금 화면을 확인하고 정말 멈췄으면 알리세요." -f $quietMin), '확인한 항목:') + @($evidence | ForEach-Object { "- $_" })
+    if ($st.source -eq 'jsonl') { $out += '마지막 기록(대화 기록 jsonl):' }
+    elseif ($st.source -eq 'screen') { $out += '마지막 출력(claude logs 화면, 대화 기록을 못 읽음):' }
+    else { $out += '마지막 출력: 대화 기록도 화면도 못 읽었어요.' }
+    $out += @($st.summary | ForEach-Object { "- $_" })
+    if ($notes.Count) { $out += "참고: $($notes -join '; ')" }
+    Exit-Watch '멈춤 의심' $out
   }
 }
 # 여기까지 오면 마지막 확인에서 업무 세션이 아직 일하고 있었다(idle·멈춤 의심·승인 대기·목록에 없음은 위에서 끝난다).

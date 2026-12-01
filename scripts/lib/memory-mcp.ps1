@@ -39,6 +39,11 @@ function New-MemoryMcpConfig([switch]$Writable, [string]$Staff) {
     # 시험용 DB의 의미 검색 실패 기록 파일(src/semantic-search/misses.ts)과 모델 폴더도 그 DB 쪽 값을 그대로 넘긴다(비서 기록 폴더에 섞이지 않게).
     if ($env:SECRETARY_SEMANTIC_SEARCH_MISS_LOG) { $server.env.SECRETARY_SEMANTIC_SEARCH_MISS_LOG = $env:SECRETARY_SEMANTIC_SEARCH_MISS_LOG }
     if ($env:SECRETARY_SEMANTIC_SEARCH_MODEL_DIR) { $server.env.SECRETARY_SEMANTIC_SEARCH_MODEL_DIR = $env:SECRETARY_SEMANTIC_SEARCH_MODEL_DIR }
+    # 정리 담당의 서버가 검수 담당(run-job -Staff memory-review)을 띄울 때 같은 시험 공급자와 workspaces 폴더로 띄우게 넘긴다(src/memory/consolidate-review.ts).
+    if ($env:SECRETARY_STAFF_EVAL_PROVIDER) { $server.env.SECRETARY_STAFF_EVAL_PROVIDER = $env:SECRETARY_STAFF_EVAL_PROVIDER }
+    if ($env:SECRETARY_WORKSPACE_ROOT) { $server.env.SECRETARY_WORKSPACE_ROOT = $env:SECRETARY_WORKSPACE_ROOT }
+    if ($env:SECRETARY_CONSOLIDATE_REVIEW) { $server.env.SECRETARY_CONSOLIDATE_REVIEW = $env:SECRETARY_CONSOLIDATE_REVIEW }
+    if ($env:SECRETARY_CONSOLIDATE_SUMMARY_REVIEW) { $server.env.SECRETARY_CONSOLIDATE_SUMMARY_REVIEW = $env:SECRETARY_CONSOLIDATE_SUMMARY_REVIEW }
   }
   $config = [ordered]@{ mcpServers = [ordered]@{ secretary = $server } }
   $json = $config | ConvertTo-Json -Depth 5

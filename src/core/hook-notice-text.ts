@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
-import { NOTICE } from './names.ts';
+import { NOTICE, NOTICE_SOURCE } from './names.ts';
 
 export const HOOK_NOTICES_DIR = '.agents/hook-notices';
 
@@ -27,8 +27,9 @@ export interface NoticeMarks {
  */
 export const HOOK_NOTICE_KEYS: Record<string, string[]> = {
   [NOTICE.situationBoard]: ['reading'],
-  [NOTICE.todoSummary]: ['summary', 'same', 'due', 'pending', 'dropped'],
-  [NOTICE.jobStall]: ['notice'],
+  [NOTICE.todoSummary]: ['summary', 'same', 'due', 'pending'],
+  [NOTICE_SOURCE.jobStall]: ['notice'],
+  [NOTICE.secretaryNotices]: ['attach', 'woken', 'wake-failed', 'ack', 'waiting', 'watch-orphan'],
   'memory-consolidation-report': ['todo'],
   'semantic-search-misses': ['todo', 'ask', 'queue'],
   'hook-error': ['todo', 'stop', 'summary', 'repeat'],

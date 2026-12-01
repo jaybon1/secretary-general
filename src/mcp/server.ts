@@ -1,6 +1,6 @@
 /**
- * 비서 기억을 Claude Code에 내놓는 MCP 서버(stdio). 서버를 만들고 도구 파일(기억 memory-tools, 주요 현안 main-agenda-tools,
- * 위임 delegate-tools, 실수 기록 mistake-tools, 정리 담당 판정 consolidate-tools)의 등록 함수를 부른다. --readonly면 recall·search_log만
+ * 비서 기억을 Claude Code에 내놓는 MCP 서버(stdio). 서버를 만들고 도구 파일(기억 memory-tools,
+ * 업무·공간 delegate-tools, 실수 기록 mistake-tools, 정리 담당 판정 consolidate-tools, 마감 도구 compose-tools, 바깥 일 멈춤 outward-tools)의 등록 함수를 부른다. --readonly면 recall·search_log만
  * 등록하고, 정리 담당 판정 도구는 --staff memory-consolidation일 때만 등록한다.
  *
  * MCP server exposing the secretary's memory to Claude Code (stdio transport).
@@ -13,17 +13,22 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { DatabaseSync } from 'node:sqlite';
 import { DB_PATH, PROJECT_ROOT } from '../core/config.ts';
 import { openDb } from '../store/schema.ts';
-import { registerMainAgendaTools } from './main-agenda-tools.ts';
 import { fail, ok, type ToolContext } from './tool-common.ts';
 import { registerDelegateTools } from './delegate-tools.ts';
 import { registerLogTools, registerMemoryTools } from './memory-tools.ts';
 import { registerMistakeTools } from './mistake-tools.ts';
 import { registerConsolidateTools } from './consolidate-tools.ts';
+import { registerComposeTools } from './compose-tools.ts';
+import { registerOutwardTools } from './outward-tools.ts';
+import { gateOn } from '../outward-gate/settings.ts';
+import { composeOn } from '../answer-compose/turns.ts';
 import { Store } from '../store/store.ts';
 import { addToTally } from '../memory/consolidate-tally.ts';
 import { CandidateBook, nearbySearch, SEMANTIC_WAIT_MS } from '../memory/consolidate-verdicts.ts';
 import { allowServerStart, noteMiss, SEARCH_TIMEOUT_MS, semanticClient, semanticReady } from '../semantic-search/client.ts';
 import { STAFF } from '../core/names.ts';
+import { jobReviewer, ReviewBook, REVIEW_LOG_DIR, reviewLog, reviewOn, summaryReviewOn } from '../memory/consolidate-review.ts';
+import { readStaff, staffFolder } from '../staff/staff.ts';
 
 /**
  * `--readonly`: memory reading for work sessions and run-jobs on subscription providers.
@@ -99,12 +104,26 @@ const ctx: ToolContext = {
       }
     : undefined,
 };
+// Another Haiku reads what each batch did before it is marked (memory/consolidate-review.ts), unless turned off, and
+// each topic summary before it is saved when that is turned on.
+// What each round showed and answered goes to reviews/ in the consolidation's run folder (outside git), to look at later.
+if (consolidation && (reviewOn() || summaryReviewOn()))
+  ctx.review = new ReviewBook(store, jobReviewer(), ctx.tally, {
+    batches: reviewOn(),
+    summaries: summaryReviewOn(),
+    log: reviewLog(path.join(staffFolder(readStaff(STAFF.memoryConsolidation)), REVIEW_LOG_DIR)),
+    // Under each new memory the reviewer sees the live memories close to it, to tell a double by.
+    search: semanticClient(SEARCH_TIMEOUT_MS, '검수 비슷한 기억 찾기'),
+  });
 registerMemoryTools(ctx);
 registerConsolidateTools(ctx);
-registerMainAgendaTools(ctx);
 registerLogTools(ctx);
 registerDelegateTools(ctx);
 registerMistakeTools(ctx);
+// The answer tool is the secretary's own (feature answer-compose): a staff member's server does not list it.
+if (!STAFF_ARG && composeOn()) registerComposeTools(ctx);
+// The outside-work allowances and rules are the secretary's own (feature outward-gate): never a staff member's or a work session's (--readonly).
+if (!STAFF_ARG && gateOn()) registerOutwardTools(ctx);
 
 server.registerTool('stats', { description: '기억 저장소 현황과 최근 7일 주입 토큰량.' }, async () =>
   ok(JSON.stringify(store.stats(), null, 2)),

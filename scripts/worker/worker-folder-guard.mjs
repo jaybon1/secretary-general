@@ -1,6 +1,7 @@
 // 업무 세션 PreToolUse 훅: 규칙 글로는 "드물게", 훅으로는 "거의 불가능하게" 막을 것만 막는다(Anthropic AI-native SDLC playbook).
 // start-worker.ps1(업무 세션)과, 개인정보를 넣으면 안 되는 공급자의 run-job.ps1이 설정(--settings)에 넣는다(providers.ps1 Get-FolderGuardHook):
-//   node worker-folder-guard.mjs <공간 폴더> [--lock-tests] [--secretary <비서 폴더>]...
+//   node worker-folder-guard.mjs <공간 폴더> [--lock-tests] [--outward-gate] [--secretary <비서 폴더>]...
+// --outward-gate: 바깥 일 훅(src/outward-gate/hook.ts)이 함께 붙은 세션. git push·게시·업로드·배포는 그 훅이 업무 규칙대로 정하므로 여기서 늘 막지 않는다.
 //     [--limit-reads [--read-root <폴더>]... [--private <폴더>]... [--read-scope <폴더·파일>]... [--sibling-private <폴더>]...]
 // --read-scope가 있으면 읽기는 공간 폴더 대신 그것만(run-job: 그 일의 결과 폴더와 작업 폴더의 AGENTS.md·CLAUDE.md, 쓰기는 그대로 공간 폴더 안),
 // --sibling-private <폴더>면 셸 명령이 그 폴더 옆의 다른 폴더(다른 run-job의 결과 폴더)를 적어도 막는다.
@@ -30,8 +31,10 @@ export function parseArgs(argv) {
   const siblingPrivate = [];
   let lockTests = false;
   let limitReads = false;
+  let outwardGate = false;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--lock-tests') lockTests = true;
+    else if (rest[i] === '--outward-gate') outwardGate = true;
     else if (rest[i] === '--limit-reads') limitReads = true;
     else if (rest[i] === '--secretary' && rest[i + 1]) secretary.push(rest[++i]);
     else if (rest[i] === '--read-root' && rest[i + 1]) readRoots.push(rest[++i]);
@@ -39,19 +42,20 @@ export function parseArgs(argv) {
     else if (rest[i] === '--read-scope' && rest[i + 1]) readScope.push(rest[++i]);
     else if (rest[i] === '--sibling-private' && rest[i + 1]) siblingPrivate.push(rest[++i]);
   }
-  return { folder, lockTests, secretary, limitReads, readRoots, privateDirs, readScope, siblingPrivate };
+  return { folder, lockTests, secretary, limitReads, readRoots, privateDirs, readScope, siblingPrivate, outwardGate };
 }
 
 const WRITE_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_TOOLS = /^(Bash|PowerShell)$/;
 export const TEST_FILE = /(^|[\\/])(tests?|__tests__|spec)[\\/]|[._-](test|spec)\.[a-z0-9]+$/i;
+// 셋째 칸 true: 바깥 일(올리기·게시)이라, 바깥 일 훅(src/outward-gate/hook.ts)이 함께 붙은 세션(--outward-gate)에서는 그 훅이 업무 규칙대로 정한다.
 export const BLOCKED_COMMANDS = [
-  [/\bgit\s+push\b/i, 'git push'],
-  [/\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b/i, '패키지·이미지 게시'],
-  [/\bgh\s+(release|repo|gist|pr)\s+create\b/i, 'GitHub 게시'],
-  [/(^|[;&|]\s*)(npx\s+)?(vercel|netlify\s+deploy|firebase\s+deploy|wrangler\s+(deploy|publish)|surge)\b/im, '배포'],
-  [/\bcurl\b.*\s(-T|--upload-file|-F|--form)\s|\bInvoke-(RestMethod|WebRequest)\b.*-InFile\b/i, '파일 업로드'],
-  [/\brm\s+(-\w*r\w*|--recursive)\b|\bRemove-Item\b.*-Recurse\b|\b(rmdir|rd)\s+\/s\b/i, '큰 삭제(폴더 통째 삭제)'],
+  [/\bgit\s+push\b/i, 'git push', true],
+  [/\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b/i, '패키지·이미지 게시', true],
+  [/\bgh\s+(release|repo|gist|pr)\s+create\b/i, 'GitHub 게시', true],
+  [/(^|[;&|]\s*)(npx\s+)?(vercel|netlify\s+deploy|firebase\s+deploy|wrangler\s+(deploy|publish)|surge)\b/im, '배포', true],
+  [/\bcurl\b.*\s(-T|--upload-file|-F|--form)\s|\bInvoke-(RestMethod|WebRequest)\b.*-InFile\b/i, '파일 업로드', true],
+  [/\brm\s+(-\w*r\w*|--recursive)\b|\bRemove-Item\b.*-Recurse\b|\b(rmdir|rd)\s+\/s\b/i, '큰 삭제(폴더 통째 삭제)', false],
 ];
 
 /** 원본에만 있는 기능(외부 기기)의 막기 자리: 배포판에는 그 입구가 없어 막을 것이 없다. */
@@ -270,6 +274,7 @@ export function check(
     transcriptPath,
     home,
     devices,
+    outwardGate = false,
   } = {},
 ) {
   const keyRead = READ_TOOLS.test(toolName) ? deviceKeyReadProblem(toolName, toolInput, devices, cwd ?? workspace) : null;
@@ -285,7 +290,7 @@ export function check(
   }
   if (SHELL_TOOLS.test(toolName)) {
     const cmd = String(toolInput?.command ?? '');
-    for (const [pattern, what] of BLOCKED_COMMANDS) if (pattern.test(cmd)) return `${what} 명령은 업무 세션에서 막혀 있다. 꼭 필요하면 [질문]으로 물어라.`;
+    for (const [pattern, what, outward] of BLOCKED_COMMANDS) if (!(outward && outwardGate) && pattern.test(cmd)) return `${what} 명령은 업무 세션에서 막혀 있다. 꼭 필요하면 [질문]으로 물어라.`;
     return (
       deviceExecProblem(cmd) ??
       deviceSshProblem(cmd, devices) ??

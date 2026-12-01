@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { promptNotices, boardWaitMs } from '../src/hooks/prompt-notices.ts';
-import { HOOK_ERRORS_TOLD_KEY, hookErrorsFile, hookErrorSummary, noteHookError, REPEAT_COUNT } from '../src/core/hook-errors.ts';
-import { BACKUP_TOLD_KEY, backupNotice, backupRecordFile, recordBackup } from '../src/core/backup-record.ts';
+import { promptNotices } from '../src/hooks/prompt-notices.ts';
+import { HOOK_ERRORS_TOLD_KEY, hookErrorsFile, noteHookError, REPEAT_COUNT } from '../src/core/hook-errors.ts';
+import { BACKUP_TOLD_KEY, backupRecordFile, recordBackup } from '../src/core/backup-record.ts';
+import { syncBackup, syncHookErrors } from '../src/secretary-notices/sources.ts';
+import { secretaryNoticesContext } from '../src/secretary-notices/render.ts';
 import path from 'node:path';
 import { tempStore } from './helpers.ts';
 import { HOOK_NOTICE_KEYS, hookNoticeText } from '../src/core/hook-notice-text.ts';
 import { FORMAT_NOTICE_KEYS } from '../src/mistake-guards/answer-check-table.ts';
 import { PROJECT_ROOT, PROMPT_HOOK_TIMEOUT_S, PROMPT_HOOK_BUDGET_MS } from '../src/core/config.ts';
 import { TIMEOUT_NOTE_LEAD_MS, noteTimeoutSoon } from '../src/hooks/run-hook.ts';
-import { BOARD_WAIT_MS } from '../src/session-continuity/situation-board.ts';
-import { SEARCH_TIMEOUT_MS } from '../src/semantic-search/client.ts';
 
 // 없으면 놓치는 실수: .agents/hook-notices의 파일이나 `## 항목` 이름이 바뀌어, 훅이 붙이는 안내(상황판 읽는 법, 기억 정리 보고 때 할 일, 답 형식)가 빈 채로 나간다.
 test('hook notices: every text a hook reads is in .agents/hook-notices, and a missing one is empty', () => {
@@ -39,19 +39,12 @@ test('prompt notices: one that throws is left out alone, named in a tag line fir
   assert.equal(rec.error, 'Error: database is locked');
 });
 
-// [늘 남김] 없으면 놓치는 실수: 상황판이 300초를 다 기다린 뒤 기억 검색 30초가 더해져 질문 훅 시간 제한(330초)을 넘으면 훅이 끊겨 그 질문의 안내가 모두 빠지고, 끊긴 훅은 아무 기록도 남기지 않는다. 또는 설정의 330초와 코드의 예산이 따로 바뀐다.
-test('prompt hook time: settings.json limit and the code agree, the board waits only what the budget leaves, a hook about to be cut is recorded', async () => {
+// [늘 남김] 없으면 놓치는 실수: 질문 훅이 시간 제한(330초)에 끊기면 그 질문의 안내가 모두 빠지는데, 끊긴 훅은 아무 기록도 남기지 않는다. 또는 설정의 330초와 코드의 예산이 따로 바뀐다.
+test('prompt hook time: settings.json limit and the code agree, a hook about to be cut is recorded', async () => {
   const settings = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf8'));
   const timeout = settings.hooks.UserPromptSubmit[0].hooks[0].timeout;
   assert.equal(timeout, PROMPT_HOOK_TIMEOUT_S);
   assert.ok(PROMPT_HOOK_BUDGET_MS + TIMEOUT_NOTE_LEAD_MS < timeout * 1000, 'the budget ends before the note and the cut');
-  // The board's wait plus one search fits in the budget, whenever it starts.
-  for (const elapsed of [0, 1_000, 100_000, 280_000, 400_000]) {
-    const wait = boardWaitMs(elapsed);
-    assert.ok(wait >= 0 && wait <= BOARD_WAIT_MS, `${elapsed}`);
-    if (wait > 0) assert.ok(elapsed + wait + SEARCH_TIMEOUT_MS <= PROMPT_HOOK_BUDGET_MS, `${elapsed}`);
-  }
-  assert.equal(boardWaitMs(400_000), 0);
   const file = hookErrorsFile();
   fs.rmSync(file, { force: true });
   noteTimeoutSoon('s-timeout', 1);
@@ -61,52 +54,76 @@ test('prompt hook time: settings.json limit and the code agree, the board waits 
   assert.match(rec.error, /시간 제한\(330초\)/);
 });
 
-// 없으면 놓치는 실수: 훅 실패가 기록 파일에만 쌓여 아무도 모르거나, 세션이 열릴 때마다 같은 실패를 다시 알리거나, 되풀이되는 실패를 한 번짜리와 구별하지 못한다.
-test('session start: the hook failures since the last summary, by hook and part, the repeating ones apart, once', () => {
+// 없으면 놓치는 실수: 훅 실패가 기록 파일에만 쌓여 아무도 모르거나, 세션이 열릴 때마다 같은 실패를 다시 알리거나, 되풀이되는 실패를 한 번짜리와
+// 구별하지 못하거나, Stop 훅 실패가 다음 질문에 붙지 않는다. 알림 표로 옮기기 전에 알린 실패를 다시 알린다.
+test('hook failures become notice rows: each Stop failure, the count at session start once, a repeat that waits for the user', () => {
   const dir = path.dirname(hookErrorsFile());
   for (const f of fs.readdirSync(dir)) if (f.startsWith('hook-errors')) fs.rmSync(path.join(dir, f), { force: true });
   const s = tempStore();
-  assert.equal(hookErrorSummary(s), '', 'no record: nothing');
   const now = Date.now();
-  noteHookError('prompt', new Error('old one'), 'memory-core', { now: now - 30 * 24 * 3600_000 });
+  // Before the table: the old mark told everything up to an hour ago.
+  noteHookError('prompt', new Error('old one'), 'memory-core', { now: now - 3600_000 });
+  s.setMeta(HOOK_ERRORS_TOLD_KEY, new Date(now - 3600_000).toISOString());
+  assert.deepEqual(syncHookErrors(s, { sessionStart: true, now }), [], 'nothing new since the old mark');
+  assert.equal(s.getMeta(HOOK_ERRORS_TOLD_KEY), undefined, 'the old mark is read once and dropped');
   noteHookError('prompt', new Error('database is locked'), 'situation-board', { now: now - 3000 });
-  assert.match(hookErrorSummary(s, now), /^<secretary-hook-error>지난번 알린 뒤 훅 실패 1건\(prompt·situation-board 1건\) · 마지막 [^<]*비서가 알고만 있으면/, 'the first time: the last week only');
-  assert.equal(hookErrorSummary(s, now), '', 'told once');
-  // Where it got to is in the database's meta, not in a file beside the record.
-  assert.ok(s.getMeta(HOOK_ERRORS_TOLD_KEY));
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('told')), []);
+  noteHookError('stop', new Error('boom'), undefined, { now: now - 2500, session: 's1' });
+  const perQuestion = syncHookErrors(s, { now });
+  assert.equal(perQuestion.length, 1, 'a question: the Stop failure only');
+  assert.match(s.getNotice(perQuestion[0])!.body, /Stop 훅이 실패했어요: 전체\(Error: boom\)/);
+  const atStart = syncHookErrors(s, { sessionStart: true, now });
+  assert.equal(atStart.length, 1, 'session start: the count');
+  assert.match(s.getNotice(atStart[0])!.body, /^훅 실패 2건\(/);
+  assert.deepEqual(syncHookErrors(s, { sessionStart: true, now }), [], 'counted once');
   for (let i = 1; i < REPEAT_COUNT; i++) noteHookError('prompt', new Error('database is locked'), 'situation-board', { now: now - 2000 + i });
-  noteHookError('stop', new Error('other'), undefined, { now: now - 1000 });
-  const again = hookErrorSummary(s, now);
-  assert.match(again, new RegExp(`훅 실패 ${REPEAT_COUNT}건\\(prompt·situation-board ${REPEAT_COUNT - 1}건, stop 1건\\)`));
-  assert.match(again, new RegExp(`되풀이[^:]*: prompt·situation-board "Error: database is locked" ${REPEAT_COUNT}번`));
-  assert.match(again, /고칠지 묻는다/, 'the words for a repeating failure');
-  assert.doesNotMatch(again, /stop "Error: other"/, 'once is not repeating');
+  const rep = syncHookErrors(s, { now });
+  const row = rep.map((id) => s.getNotice(id)!).find((n) => n.needs_ack === 1)!;
+  assert.match(row.body, new RegExp(`prompt·situation-board "Error: database is locked" ${REPEAT_COUNT}번`));
+  noteHookError('prompt', new Error('database is locked'), 'situation-board', { now: now - 100 });
+  assert.equal(syncHookErrors(s, { now }).length, 0, 'an open repeat row is not doubled');
+  // Attached once in full (the stop row with its words), the repeat then waits on every question in one line.
+  const text = secretaryNoticesContext(s, 'sess', '질문', now);
+  assert.match(text, /^<secretary-notice>/);
+  assert.match(text, /Stop 훅 실패[\s\S]*→ [^\n]*다음 행동 및 순서/);
+  assert.match(text, /같은 훅 실패 되풀이[\s\S]*고칠지 묻는다/);
+  const again = secretaryNoticesContext(s, 'sess', '또', now);
+  assert.match(again, new RegExp(`- #${row.id} 같은 훅 실패 되풀이`));
+  assert.doesNotMatch(again, /Stop 훅 실패/, 'a row without needs_ack is attached once');
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('told') || f.includes('pending')), [], 'no mark beside the record');
 });
 
-// 없으면 놓치는 실수: DB 백업 예약 작업이 외부 기기 연결 안 됨·설정 없음으로 조용히 끝나 며칠째 복사되지 않아도 아무도 모른다(또는 세션마다 같은 말을 되풀이한다).
-test('session start: a DB backup or device copy older than three days is told once per new run line', () => {
+// 없으면 놓치는 실수: DB 백업 예약 작업이 외부 기기 연결 안 됨·설정 없음으로 조용히 끝나 며칠째 복사되지 않아도 아무도 모른다(또는 같은 말을 되풀이하거나,
+// 알림 표로 옮기기 전에 이미 알린 실행을 다시 알린다).
+test('a DB backup or device copy older than three days is one row waiting for the user, none while it is open', () => {
   const file = backupRecordFile();
   fs.rmSync(file, { force: true });
   const s = tempStore();
-  assert.equal(backupNotice(s), '', 'no record: nothing');
   const day = 24 * 3600_000;
   const now = Date.now();
+  assert.equal(syncBackup(s, now), null, 'no record: nothing');
   recordBackup({ backup: 'ok', device: 'ok', kept: 3 }, now - 5 * day);
   recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 4 }, now - 2 * day);
-  assert.equal(backupNotice(s, now - 2.5 * day), '', 'two and a half days since the last copy: fine');
+  assert.equal(syncBackup(s, now - 2.5 * day), null, 'two and a half days since the last copy: fine');
   recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 5 }, now - 1000);
-  const told = backupNotice(s, now);
-  assert.match(told, /^외부 기기로의 백업 복사가 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 ok · 기기 복사 skipped \(기기 pc-a 연결 안 됨\) — /);
-  assert.doesNotMatch(told, /DB 백업이/, 'the backup itself went');
-  assert.ok(told.includes(file), 'the record path is told');
-  assert.equal(backupNotice(s, now), '', 'told once for this run');
-  assert.equal(s.getMeta(BACKUP_TOLD_KEY), new Date(now - 1000).toISOString(), 'kept in the database meta');
-  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.includes('told')), [], 'no told file beside the record');
+  // Told the old way already (the meta mark is this run line): a row kept as acked, not told again.
+  s.setMeta(BACKUP_TOLD_KEY, new Date(now - 1000).toISOString());
+  assert.equal(syncBackup(s, now), null);
+  assert.equal(s.getMeta(BACKUP_TOLD_KEY), undefined);
+  recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 5 }, now - 500);
+  const id = syncBackup(s, now)!;
+  const n = s.getNotice(id)!;
+  assert.equal(n.needs_ack, 1);
+  assert.match(n.body, /^외부 기기로의 백업 복사가 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 ok · 기기 복사 skipped \(기기 pc-a 연결 안 됨\)$/);
+  recordBackup({ backup: 'ok', device: 'skipped', reason: '그대로', kept: 5 }, now - 100);
+  assert.equal(syncBackup(s, now), null, 'one open row at a time');
+  const text = secretaryNoticesContext(s, 'sess', '질문', now);
+  assert.ok(text.includes(file), 'the record path is told');
+  assert.match(text, new RegExp(`secretary-notice ack ${id}`));
   // A copy without a device (a release): only the backup itself counts.
+  s.updateNotice(id, { status: 'acked' });
   fs.rmSync(file, { force: true });
   recordBackup({ backup: 'ok', kept: 3 }, now - 5 * day);
-  recordBackup({ backup: 'failed', reason: 'node 종료 코드 1' }, now - 500);
-  assert.match(backupNotice(s, now), /^DB 백업이 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 failed \(node 종료 코드 1\)/);
+  recordBackup({ backup: 'failed', reason: 'node 종료 코드 1' }, now - 50);
+  assert.match(s.getNotice(syncBackup(s, now)!)!.body, /^DB 백업이 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 failed \(node 종료 코드 1\)/);
   assert.throws(() => recordBackup({ backup: 'done' as 'ok' }), /ok\|failed/);
 });

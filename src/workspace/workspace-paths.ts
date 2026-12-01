@@ -4,6 +4,8 @@ import type { WorkspaceKind } from '../store/store.ts';
 
 export const REPORT_FILE = 'REPORT.md';
 export const TASK_FILE = 'TASK.md';
+/** The plan a work session writes before changing anything when its brief says "계획 먼저: 예" (rules-text.ts PLAN_FIRST_RULE). */
+export const PLAN_FILE = 'plan.md';
 export const OUTPUT_DIR = 'output';
 export const PRODUCTS_DIR = 'products';
 export const RECORDS_DIR = 'records';

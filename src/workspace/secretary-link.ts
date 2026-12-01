@@ -9,7 +9,7 @@
  * out of the workspace's git (.gitignore).
  *
  * Written when a workspace is made (workspace/workspace-create.ts) and put right whenever a task is handed to it
- * (create_task); the install check (setup/check-items.ts 'workspace-links') lists workspaces whose file is missing or
+ * (create_work); the install check (setup/check-items.ts 'workspace-links') lists workspaces whose file is missing or
  * points elsewhere, and `node src/cli.ts workspace-links` fixes them all.
  */
 import fs from 'node:fs';
@@ -98,7 +98,7 @@ export function skillProblem(folder: string, root: string): string | null {
 /**
  * The charter template's code files. A long-running process (the MCP server lives as long as its session) keeps the template
  * it loaded; when these change after that, it would write the old sentences back into a workspace's AGENTS.md on every
- * create_task, and the install check (which runs the new code) would flag that workspace again and again.
+ * create_work, and the install check (which runs the new code) would flag that workspace again and again.
  */
 const TEMPLATE_FILES = ['rules-text.ts', 'charter-blocks.ts'].map((f) => path.join(import.meta.dirname, f));
 const LOADED_AT = Date.now();
@@ -166,7 +166,7 @@ function charterProblem(folder: string, root: string): string | null {
 
 /**
  * The folders that should carry a link: every workspace in the database that takes work and is on this PC, and
- * run-job's home folder. A workspace recorded at a path that is gone is left to create_task (it finds moved ones).
+ * run-job's home folder. A workspace recorded at a path that is gone is left to create_work (it finds moved ones).
  */
 export function linkedFolders(dbPath: string, root: string): string[] {
   const folders: string[] = [];

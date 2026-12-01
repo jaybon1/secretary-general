@@ -57,15 +57,6 @@ export const TAGS_SQL = (a = 'm') =>
  */
 export const TAGS_SHOWN_SQL = (a = 'm') =>
   `coalesce((SELECT group_concat(t.name, ', ' ORDER BY mt.position) FROM memory_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.memory_id = ${a}.id), '')`;
-/**
- * Whether new tags hold the same words as the old ones (case and order aside): setting the boundaries the old one-string
- * tags lost only joins split words again, and a word dropped or added would change what the memory is found by
- * (set_memory_tags, memory/tag-boundaries.ts).
- */
-export function sameTagWords(before: readonly string[], after: readonly string[]): boolean {
-  const words = (xs: readonly string[]) => [...new Set(xs.flatMap((t) => t.toLowerCase().split(/\s+/)).filter(Boolean))].sort().join(' ');
-  return words(before) === words(after);
-}
 /** A memory's tags as a line shows them (TAGS_SHOWN_SQL), or the space-joined ones for a memory made in code. */
 export const shownTags = (m: { tags: string; tags_shown?: string }): string => m.tags_shown ?? m.tags;
 /** SQL for the topic tag of memory row `a` ('' without tags). */

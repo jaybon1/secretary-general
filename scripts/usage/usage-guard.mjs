@@ -15,7 +15,7 @@ import { usageDir, readUsage, refreshFile, failureWait, currentProvider, onSubsc
 // 기준 SECRETARY_USAGE_GUARD_PCT.
 const limit = Number(process.env.SECRETARY_USAGE_GUARD_PCT ?? 90);
 const REFRESH_AFTER = 5 * 60 * 1000;
-const WRAP_UP_TOOLS = /^(Read|Write|Edit|Glob|Grep|SendMessage|mcp__secretary__(remember|update_task|get_task|set_main_agenda))$/;
+const WRAP_UP_TOOLS = /^(Read|Write|Edit|Glob|Grep|SendMessage|mcp__secretary__(remember|update_work|get_work|list_works))$/;
 
 let input = {}, state = null;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch {}

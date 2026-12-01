@@ -1,13 +1,16 @@
 /**
- * A work session that ended its turn on a [질문] waits for the user, so its task goes to asking (the user's call, 2026-11-14).
+ * A work session that ended its turn on a [질문] waits for the user, so its work goes to 사용자 차례 (the user's call, 2026-11-14).
  * The watcher (scripts/worker/watch-worker.ps1) runs `node src/cli.ts worker-asking` when it sees the session idle and
  * hands it the session's config folder; the transcript is found there (core/transcript.ts findSessionTranscript), its
- * end read, and the task changed. Only a running task changes: one already done, failed, cancelled or asking is left as it is.
+ * end read, and the work changed. Only a going (진행) work changes: one in any other status is left as it is.
  *
  * The transcript, not the `claude logs` screen: an answer longer than the screen (a question with many choices) scrolls
  * off the screen text, and what stays is mixed with the status lines, so the [질문] line was not there to read.
  */
 import type { Store } from '../store/store.ts';
+
+/** Who the history rows say made the change when the watcher sees a [질문]. */
+const WATCHER = '감시 프로그램';
 import { findSessionTranscript, lastReply, parseLines, tailLines, WORKER_TAIL_BYTES } from '../core/transcript.ts';
 
 /** A work session's question starts with [질문] (workspace/rules-text.ts QUESTION_FIRST_RULE). */
@@ -23,7 +26,7 @@ export function lastAnswerAsks(lines: string[]): boolean {
   return !!reply && QUESTION_START.test(reply.texts[reply.texts.length - 1]);
 }
 
-/** Whether a task's session_ref ("bg:" and the short id, or the full id) names the session `id` (short or full, "bg:" or not). */
+/** Whether a work's session_ref ("bg:" and the short id, or the full id) names the session `id` (short or full, "bg:" or not). */
 export function refMatches(ref: string | null, id: string): boolean {
   const a = (ref ?? '').replace(/^bg:/, '').trim().toLowerCase();
   const b = id.replace(/^bg:/, '').trim().toLowerCase();
@@ -33,8 +36,9 @@ export function refMatches(ref: string | null, id: string): boolean {
 
 /**
  * When the transcript of session `id` (found under the config folder `configDir`; `sessionId`, the full uuid, when the
- * watcher knows it) ends on a [질문], the running tasks of that session go to asking. Returns the lines to print (none
- * when nothing changed: no transcript, a read failure, no [질문], no task, or the task not running).
+ * watcher knows it) ends on a [질문], the going (진행) works of that session go to 사용자 차례, written by the watcher (its history
+ * row waits for the secretary). Returns the lines to print (none when nothing changed: no transcript, a read failure, no
+ * [질문], no work, or the work not going).
  */
 export function markAskingFromTranscript(store: Store, id: string, configDir: string, sessionId?: string): string[] {
   let asks = false;
@@ -46,25 +50,25 @@ export function markAskingFromTranscript(store: Store, id: string, configDir: st
   }
   if (!asks) return [];
   const out: string[] = [];
-  for (const t of store.listTasks({ status: 'running', limit: 1000 })) {
+  for (const t of store.listWorks({ status: '진행', executor: '업무 세션', limit: 1000 })) {
     if (!refMatches(t.session_ref, id)) continue;
-    store.updateTask(t.id, { status: 'asking' });
-    out.push(`업무${t.id}(${t.title})의 상태를 질문 대기(asking)로 바꿨어요. 업무 세션의 마지막 답이 [질문]이에요.`);
+    store.updateWork(t.id, { status: '사용자 차례' }, WATCHER);
+    out.push(`업무${t.id}(${t.title})의 상태를 사용자 차례(질문 대기)로 바꿨어요. 업무 세션의 마지막 답이 [질문]이에요.`);
   }
   return out;
 }
 
 /**
- * A message went to session `id` (send-worker.ps1 after '보냄' or '깨워서 보냄'): its tasks waiting on a [질문] (asking)
- * go back to running, so the summaries show it working again and the watcher is relaunched for it. Only asking tasks
- * change. Returns the lines to print (none when nothing changed).
+ * A message went to session `id` (send-worker.ps1 after '보냄' or '깨워서 보냄'): its works waiting on a [질문] (사용자 차례)
+ * go back to 진행, so the summaries show it working again and the watcher is relaunched for it. Only those works
+ * change; the secretary sent the message, so the change is the secretary's. Returns the lines to print (none when nothing changed).
  */
 export function markAnswered(store: Store, id: string): string[] {
   const out: string[] = [];
-  for (const t of store.listTasks({ status: 'asking', limit: 1000 })) {
+  for (const t of store.listWorks({ status: '사용자 차례', executor: '업무 세션', limit: 1000 })) {
     if (!refMatches(t.session_ref, id)) continue;
-    store.updateTask(t.id, { status: 'running' });
-    out.push(`업무${t.id}(${t.title})의 상태를 질문 대기에서 진행 중(running)으로 되돌렸어요.`);
+    store.updateWork(t.id, { status: '진행' });
+    out.push(`업무${t.id}(${t.title})의 상태를 사용자 차례(질문 대기)에서 진행으로 되돌렸어요.`);
   }
   return out;
 }

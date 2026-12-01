@@ -45,10 +45,10 @@ test('features.json: one entry per id, core ones always on, the optional ones on
   }
   assert.deepEqual(
     features.filter((f) => f.core).map((f) => f.id),
-    ['memory-core', 'setup-check', 'secretary-update', 'session-continuity', 'memory-consolidation', 'delegate', 'remote-server', 'db-backup', 'usage-guard'],
+    ['memory-core', 'setup-check', 'secretary-update', 'session-continuity', 'memory-consolidation', 'secretary-notices', 'delegate', 'remote-server', 'db-backup', 'usage-guard'],
   );
-  // Shipped on: the usage reader, the idle jobs, the to-do summary, the browser, the common skills and the mistake guards. Put in but off until the user turns them on (feature-toggle skill).
-  const ON = ['usage-poll', 'idle-jobs', 'todo-summary', 'browser', 'common-skills', 'mistake-guards'];
+  // Shipped on: the usage reader, the idle jobs, the to-do summary, the browser, the common skills, the mistake guards, the answer tool and the wake. Put in but off until the user turns them on (feature-toggle skill).
+  const ON = ['usage-poll', 'idle-jobs', 'todo-summary', 'browser', 'common-skills', 'mistake-guards', 'answer-compose', 'outward-gate', 'notice-wake'];
   const OFF = ['multi-subscription', 'external-providers', 'calendar', 'notes', 'inbox', 'network-share', 'dashboard', 'phone-push'];
   assert.deepEqual(features.filter((f) => !f.core).map((f) => f.id).sort(), [...ON, ...OFF].sort());
   // 없으면 놓치는 실수: 사용자가 기능을 켜거나 끈 폴더(올린 뒤의 npm test)에서 배포판이 낸 켜짐·꺼짐을 기대해 실패한다.

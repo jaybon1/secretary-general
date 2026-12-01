@@ -92,8 +92,10 @@ test('migration 4 turns each pre-existing task folder into a workspace', () => {
   const w = s.listWorkspaces()[0];
   assert.equal(w?.kind, 'team');
   assert.equal(w?.folder, '/w/demo-20261016');
-  const t = s.getTask(7);
+  // Through every later migration it is the work of the same number (migration 28).
+  const t = s.getWork(7);
   assert.equal(t?.workspace_id, w?.id);
   assert.equal(t?.output_dir, '.');
   assert.equal(t?.result, 'ok');
+  assert.deepEqual([t?.status, t?.executor], ['완료', '업무 세션']);
 });

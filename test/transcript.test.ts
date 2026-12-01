@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { lastReply, lastSteps, parseLine, parseLines } from '../src/core/transcript.ts';
+import { lastReply, lastSteps, parseLine, parseLines, persistedOutputPath } from '../src/core/transcript.ts';
 
 // Lines shaped like a real transcript (made-up words): one answer written as several lines with the same message.id.
 const UUID = 'abcd1234-0000-4000-8000-000000000000';
@@ -51,4 +51,12 @@ test('the last answer is every text line of its message.id, sub-agents and unkno
   assert.equal(steps.tool, 'Read - a.md');
   assert.match(steps.text, /^4\. 기타/);
   assert.equal(lastSteps(parseLines(workSession(3))).tool, 'Bash - 시험 돌리기');
+});
+
+// 없으면 놓치는 실수: 사용자 폴더에 공백이 든 PC에서 파일로 빠진 큰 도구 결과의 경로를 첫 공백에서 잘라 읽고, 원문 대신 미리보기만 쓴다.
+test('a persisted-output block gives its saved file path whole, spaces and all', () => {
+  const file = String.raw`C:\Users\Some One\tool-results\x.txt`;
+  const block = `<persisted-output>\nOutput too large (31.2KB). Full output saved to: ${file}\r\n\nPreview (first 2KB):\n…\n</persisted-output>`;
+  assert.equal(persistedOutputPath(block), file);
+  assert.equal(persistedOutputPath('Full output saved to: /tmp/x.txt'), undefined);
 });

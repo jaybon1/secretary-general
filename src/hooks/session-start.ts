@@ -1,21 +1,21 @@
 /**
- * What the session-start hook injects: the core profile, the main-agenda board, a status line, this PC's result paths when
- * set (resultPathsBlock), the records a person never looks at (a DB backup gone stale inside the status, the hook failures
- * since the last session start: core/backup-record.ts, core/hook-errors.ts), and for a new
- * conversation the situation board (started here, injected on the first prompt by session-continuity/situation-board-notice.ts).
+ * What the session-start hook injects: the core profile, the main agenda (works marked for it), a status line, this PC's result paths when
+ * set (resultPathsBlock), the records a person never looks at read into the secretary's notices (a DB backup gone stale,
+ * the hook failures since the last session start: secretary-notices/sources.ts; the first prompt attaches them), and for a new
+ * conversation the situation board (marked here, made and injected on the first prompt by session-continuity/situation-board-notice.ts).
  * The memories injected on every prompt are in prompt-memory.ts.
  */
-import { startBoardUpdate } from '../session-continuity/situation-board.ts';
-import { continuityContext } from '../session-continuity/situation-board-notice.ts';
+import { boardBlock, markBoardPending } from '../session-continuity/situation-board.ts';
 import { renderMainAgenda, type Store } from '../store/store.ts';
+import { openSubtree } from '../workspace/work-update.ts';
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { accountLabel, chatProvider } from '../usage/usage-files.ts';
-import { TAG } from '../core/names.ts';
+import { NOTICE, TAG } from '../core/names.ts';
 import { forgetContextNudge } from './context-size-nudge.ts';
 import { readResultPaths, type ResultPaths } from '../core/result-paths.ts';
-import { backupNotice } from '../core/backup-record.ts';
-import { hookErrorSummary, noteHookError } from '../core/hook-errors.ts';
+import { noteHookError } from '../core/hook-errors.ts';
+import { syncFileSources } from '../secretary-notices/sources.ts';
 import { carryGuardWarnings } from '../mistake-guards/stop-guard.ts';
 
 /** A record's line, or '' when reading it failed (recorded; the profile and the rest still go out). */
@@ -39,7 +39,9 @@ export function sessionStartContext(store: Store, sessionId?: string, source?: s
   if (sessionId && source === 'clear') recordLine('guard-warn-carry', () => String(carryGuardWarnings(store, sessionId)));
   const profile = store.getProfile();
   const s = store.stats();
-  const backup = recordLine('backup-stale', () => backupNotice(store));
+  // The records a person never looks at (a DB backup gone stale, the hook failures since the last count) become rows of the
+  // secretary's notices, which the first prompt attaches (secretary-notices/sources.ts).
+  recordLine(NOTICE.secretaryNotices, () => (syncFileSources(store, { sessionStart: true }), ''));
   const parts = [
     `<${TAG.profile}>`,
     profile
@@ -47,21 +49,16 @@ export function sessionStartContext(store: Store, sessionId?: string, source?: s
       : '핵심 프로필이 아직 없습니다. 첫 대화라면 부를 호칭과 핵심 선호를 짧게 묻고(이름은 묻지 않는다) update_profile 도구로 만들어 주세요.',
     `</${TAG.profile}>`,
     mainAgendaBlock(store),
-    `<${TAG.status}>${chatProvider() === 'subscription' ? '' : `이 세션: ${accountLabel(chatProvider())} · `}활성 기억 ${s.memoriesActive}개 · 정리 대기 대화 ${s.unconsolidated}건${backup ? `\n${backup}` : ''}</${TAG.status}>`,
+    `<${TAG.status}>${chatProvider() === 'subscription' ? '' : `이 세션: ${accountLabel(chatProvider())} · `}활성 기억 ${s.memoriesActive}개 · 정리 대기 대화 ${s.unconsolidated}건</${TAG.status}>`,
   ];
-  const hookErrors = recordLine('hook-error-summary', () => hookErrorSummary(store));
-  if (hookErrors) parts.push(hookErrors);
   const paths = resultPathsBlock(readResultPaths());
   if (paths) parts.push(paths);
   // A brand-new conversation, and a compacted one (decided 2026-11-12: the summary loses detail), wakes up with the
-  // situation board, which the first prompt brings up to date and injects; not a resume. Without a session id, the plain
-  // pointers.
+  // situation board, which the first prompt makes and injects; not a resume. Without a session id (no first prompt will
+  // know it), the board now.
   if (!source || source === 'startup' || source === 'clear' || source === 'compact') {
-    if (sessionId) startBoardUpdate(store, sessionId, source);
-    else if (source !== 'compact') {
-      const continuity = continuityContext(store);
-      if (continuity) parts.push(continuity);
-    }
+    if (sessionId) markBoardPending(store, sessionId, source);
+    else if (source !== 'compact') parts.push(boardBlock(store));
   }
   const text = parts.join('\n');
   store.logUsage('session_start', estimateTokens(text), { profileVersion: profile?.version ?? 0 });
@@ -83,14 +80,23 @@ export function resultPathsBlock(p: ResultPaths): string {
   ].join('\n');
 }
 
-/** Read from the DB at every session start, so a /clear or compact right after a change already sees it. */
+/** How many open works the main agenda block shows under each item before "… 외 N개" (the user's call: keep the block small). */
+export const MAIN_AGENDA_TREE_MAX = 5;
+
+/**
+ * Read from the DB at every session start, so a /clear or compact right after a change already sees it. Under each line
+ * the open works below it (the whole remaining plan: a new session's first question is one of the times it is shown).
+ */
 export function mainAgendaBlock(store: Store): string {
   const rows = store.mainAgenda();
+  const lines = renderMainAgenda(rows)
+    .split('\n')
+    .flatMap((line, i) => (rows[i] ? [line, ...openSubtree(store, rows[i].id, '  ', MAIN_AGENDA_TREE_MAX)] : [line]));
   return [
     `<${TAG.mainAgenda}>`,
     rows.length
-      ? `주요 현안 (상태가 바뀌면 그 자리에서 set_main_agenda로 한 줄씩 고친다. 주요 현안에 있는 줄은 seen_id에 줄 앞 [#번호]를 넣는다)\n${renderMainAgenda(rows, { ids: true })}`
-      : '주요 현안이 비어 있어요. 안건이 시작되면 set_main_agenda로 넣어 주세요.',
+      ? `주요 현안 (줄 앞 [#번호]는 업무 번호, 들여쓴 줄은 그 아래 남은 업무. 상태가 바뀌면 그 자리에서 update_work로 고친다. 주요 현안에 올리고 내리는 것은 사용자가 정한다)\n${lines.join('\n')}`
+      : '주요 현안이 비어 있어요. 사용자가 올리자고 한 업무가 있으면 update_work의 main_agenda로 올린다.',
     `</${TAG.mainAgenda}>`,
   ].join('\n');
 }

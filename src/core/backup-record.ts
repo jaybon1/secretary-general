@@ -5,12 +5,13 @@
  * The script hands its line over with `node src/cli.ts backup-record --file <json>`, since a run that ends early used to
  * leave no trace at all.
  *
- * At session start the secretary is told once per new line (backupNotice) when the last good backup, or the last good
- * copy to the device, is older than STALE_MS; the words of what to do are in .agents/hook-notices/backup-stale.md.
+ * When the last good backup, or the last good copy to the device, is older than STALE_MS (backupStale), the secretary's
+ * notices get one row that waits for the user's "seen" (secretary-notices/sources.ts); the words of what to do are in
+ * .agents/hook-notices/backup-stale.md.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { hookNoticeText, type NoticeMarks } from './hook-notice-text.ts';
+import { hookNoticeText } from './hook-notice-text.ts';
 import { appendJsonLine } from './json-file.ts';
 import { formatLocal } from './kst-time.ts';
 import { secretaryLogDir } from './paths.ts';
@@ -18,7 +19,7 @@ import { secretaryLogDir } from './paths.ts';
 export const BACKUP_RECORD_NAME = 'db-backup.jsonl';
 /** Overrides where the record is (tests write into their own folder). */
 export const BACKUP_RECORD_ENV = 'SECRETARY_BACKUP_RECORD';
-/** In the database's meta: the newest run line already told (store.markOnce). */
+/** In the database's meta before the notices table: the newest run line already told (read once, then dropped: secretary-notices/sources.ts). */
 export const BACKUP_TOLD_KEY = 'db_backup_told';
 /** A backup or a device copy older than this is told (the task runs daily: three missed days in a row). */
 export const STALE_MS = 3 * 24 * 3600_000;
@@ -92,24 +93,26 @@ function staleSince(lines: BackupLine[], ok: (l: BackupLine) => boolean, counts:
 }
 
 /**
- * For the session-start hook: one line when the last good backup, or the last good copy to the device (only where the
- * runs copy to one), is older than STALE_MS, or the runs stopped; told once per newest line; '' otherwise.
+ * When the last good backup, or the last good copy to the device (only where the runs copy to one), is older than STALE_MS:
+ * one line saying so with the last run, and that run's time (the secretary's notices keep one row per such run line:
+ * secretary-notices/sources.ts). null while both are fresh or there is no record.
  */
-export function backupNotice(store: NoticeMarks, now = Date.now()): string {
-  const file = backupRecordFile();
+export function backupStale(now = Date.now(), file = backupRecordFile()): { text: string; lastAt: string } | null {
   const lines = readLines(file);
-  if (!lines.length) return '';
+  if (!lines.length) return null;
   const last = lines.at(-1)!;
-  if (store.getMeta(BACKUP_TOLD_KEY) === last.at) return '';
   const backupSince = staleSince(lines, (l) => l.backup === 'ok', () => true, now);
   const deviceSince = staleSince(lines, (l) => l.device === 'ok', (l) => l.device !== undefined, now);
-  if (!backupSince && !deviceSince) return '';
-  if (!store.markOnce(BACKUP_TOLD_KEY, last.at)) return '';
+  if (!backupSince && !deviceSince) return null;
   const what = [
     backupSince ? `DB 백업이 ${formatLocal(backupSince)} 뒤로 성공하지 않았어요` : '',
     deviceSince ? `외부 기기로의 백업 복사가 ${formatLocal(deviceSince)} 뒤로 성공하지 않았어요` : '',
   ].filter(Boolean);
   const lastRun = `마지막 실행 ${formatLocal(last.at)}: 백업 ${last.backup}${last.device ? ` · 기기 복사 ${last.device}` : ''}${last.reason ? ` (${last.reason})` : ''}`;
-  const todo = hookNoticeText(BACKUP_NOTICE, 'stale').replaceAll('{log}', file);
-  return `${what.join(' · ')} · ${lastRun}${todo ? ` — ${todo}` : ''}`;
+  return { text: `${what.join(' · ')} · ${lastRun}`, lastAt: last.at };
+}
+
+/** What the secretary does about it (.agents/hook-notices/backup-stale.md), with the record's path. */
+export function backupStaleTodo(file = backupRecordFile()): string {
+  return hookNoticeText(BACKUP_NOTICE, 'stale').replaceAll('{log}', file);
 }

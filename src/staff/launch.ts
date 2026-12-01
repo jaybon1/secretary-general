@@ -1,6 +1,6 @@
 /**
- * Running scripts/run-job/run-job.ps1 from TypeScript: the staff (src/staff/<name>.json), the board rewrite and the
- * consolidation, each with `-Staff <name>`; their model and tools are in the staff member's file, not here.
+ * Running scripts/run-job/run-job.ps1 from TypeScript: the staff (src/staff/<name>.json): the consolidation and
+ * its review, each with `-Staff <name>`; their model and tools are in the staff member's file, not here.
  */
 import { execFile } from 'node:child_process';
 import { assertModelCallsAllowed } from '../core/no-model-calls.ts';
@@ -22,4 +22,9 @@ export function runJobScript(jobArgs: string[], promptFile: string, timeoutMs: n
 /** run-job's output without the trailing "(새 세션) 세션: …" / "(재사용) 세션: …" line. */
 export function stripSessionLine(output: string): string {
   return output.replace(/\n?\((?:새 세션|재사용)\) 세션:.*$/s, '').trim();
+}
+
+/** The session id on that line (the run's transcript is <config>/projects/<folder>/<id>.jsonl), or undefined. */
+export function sessionIdOf(output: string): string | undefined {
+  return /\((?:새 세션|재사용)\) 세션:\s*([0-9a-f-]{36})/i.exec(output)?.[1];
 }

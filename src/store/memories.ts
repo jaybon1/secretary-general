@@ -15,6 +15,11 @@ import { copyActionRow, setCloseKind, type CloseKind } from './memory-actions.ts
 import { cleanTag, tagList, TAGS_SHOWN_SQL, TAGS_SQL, TOPIC_SQL, TOPIC_TAG_SQL, trailingTagBracket } from './tag-names.ts';
 
 export const MEMORY_KINDS = ['fact', 'preference', 'decision', 'event', 'action', 'person', 'note', 'summary'] as const;
+/** Who decided what a memory says (migration 26): the user said it, the user picked it, the secretary recommended it, the secretary did it. */
+export const MEMORY_ORIGINS = ['user_said', 'user_chose', 'assistant_proposed', 'assistant_did'] as const;
+export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
+/** The short mark a memory line shows (memory/recall.ts formatMemory). */
+export const ORIGIN_WORDS: Record<MemoryOrigin, string> = { user_said: '사용자가 말함', user_chose: '사용자가 고름', assistant_proposed: '비서가 권함', assistant_did: '비서가 함' };
 
 /** A topic gets a summary memory once it has this many active memories. */
 export const SUMMARY_MIN_MEMORIES = 10;
@@ -40,6 +45,28 @@ export interface Memory {
   created_at: string;
   last_accessed_at: string | null;
   access_count: number;
+  /** Who decided it (migration 26); null when not known. Absent on a DB before migration 26. */
+  origin?: MemoryOrigin | null;
+  /** JSON array of the conversation rows it rests on besides source_log_id (carried from what it replaced); null when none. */
+  evidence_log_ids?: string | null;
+}
+
+/**
+ * Who decided a memory when the writer did not say (origin left out): a decision is the user's (picked when its quote is
+ * a labelled answer like "b1 c1"), a memory written "비서가 … 권함" or "비서가 … 정해 진행" is the secretary's; null otherwise.
+ */
+export function guessOrigin(kind: MemoryKind, content: string, quote?: string): MemoryOrigin | null {
+  // A decision holds what the user decided (the tools refuse one the secretary is said to have made), whatever else it mentions.
+  if (kind === 'decision') return quote && /^\s*[a-z]{1,3}\d{1,2}\b/i.test(quote) ? 'user_chose' : 'user_said';
+  if (/비서가\s[^.。]{0,80}?권(함|했|한다)/u.test(content)) return 'assistant_proposed';
+  if (/비서가\s[^.。]{0,80}?정해\s?(진행|넣|줄|바꿨|했)/u.test(content)) return 'assistant_did';
+  return null;
+}
+
+/** Every conversation row a memory rests on: its own row, then the rows carried from what it replaced, each once. */
+export function evidenceOf(m: Pick<Memory, 'source_log_id' | 'evidence_log_ids'>): number[] {
+  const extra = m.evidence_log_ids ? (JSON.parse(m.evidence_log_ids) as number[]) : [];
+  return [...new Set([...(m.source_log_id !== null ? [m.source_log_id] : []), ...extra])];
 }
 
 export interface Profile {
@@ -60,6 +87,8 @@ export interface NewMemory {
   supersedes?: number[];
   sourceSession?: string;
   sourceLogId?: number;
+  /** Who decided it (migration 26). */
+  origin?: MemoryOrigin | null;
   /** How the to-do memories among `supersedes` are closed (action_closes); other kinds are left as they are. */
   closeAs?: { kind: CloseKind; by: string };
   /**
@@ -132,56 +161,6 @@ function reindexInTx(db: DatabaseSync, memoryId: number): void {
 }
 
 /**
- * New tags for a memory (the consolidation setting the boundaries the migration could not tell, mcp/memory-tools.ts
- * set_memory_tags, memory/tag-boundaries.ts): written, indexed again and the vector dropped when the tags read otherwise,
- * and the memory off the list still to check.
- */
-export function setMemoryTags(db: DatabaseSync, memoryId: number, tags: readonly string[]): string[] {
-  return transaction(db, () => {
-    if (!db.prepare('SELECT 1 FROM memories WHERE id = ?').get(memoryId)) throw new Error(`기억 #${memoryId}이 없음`);
-    if (!tagList(tags).length) throw new Error('태그가 비었음: 주제 태그 하나 이상');
-    const joined = () => (db.prepare(`SELECT ${TAGS_SQL('m')} AS tags FROM memories m WHERE id = ?`).get(memoryId) as { tags: string }).tags;
-    const before = joined();
-    const kept = writeTags(db, memoryId, tags);
-    // The word index and the meaning vector read the tags joined by spaces: when only the boundaries moved ("할", "일" →
-    // "할 일") that text is the same, so both are kept (dropping the vector would leave the memory out of meaning search
-    // until it is embedded again).
-    if (joined() !== before) reindexInTx(db, memoryId);
-    db.prepare('DELETE FROM memory_tag_checks WHERE memory_id = ?').run(memoryId);
-    return kept;
-  });
-}
-
-/**
- * `alias` becomes another name for `canonical` (e.g. "크롬" for "크롬확장"): memories carrying it carry the canonical one
- * instead (indexed again), names that pointed at the alias point at the canonical one, and a later memory given the
- * alias gets the canonical one. Returns the memories changed.
- */
-export function mergeTags(db: DatabaseSync, alias: string, canonical: string): number[] {
-  const from = cleanTag(alias);
-  const to = cleanTag(canonical);
-  if (!from || !to || from === to) throw new Error('별칭과 원래 이름이 비었거나 같음');
-  return transaction(db, () => {
-    const now = nowIso();
-    const add = db.prepare('INSERT INTO tags (name, created_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING');
-    add.run(from, now);
-    add.run(to, now);
-    const row = (name: string) => db.prepare('SELECT id, alias_of FROM tags WHERE name = ?').get(name) as { id: number; alias_of: number | null };
-    const target = row(to);
-    const targetId = target.alias_of ?? target.id;
-    const source = row(from);
-    if (source.id === targetId) throw new Error(`"${to}"이 이미 "${from}"의 별칭이라 거꾸로 묶을 수 없음`);
-    db.prepare('UPDATE tags SET alias_of = ? WHERE id = ? OR alias_of = ?').run(targetId, source.id, source.id);
-    const ids = (db.prepare('SELECT memory_id FROM memory_tags WHERE tag_id = ?').all(source.id) as Array<{ memory_id: number }>).map((r) => r.memory_id);
-    for (const id of ids) {
-      writeTags(db, id, tagsOf(db, id));
-      reindexInTx(db, id);
-    }
-    return ids;
-  });
-}
-
-/**
  * The DB cleanup (memory/memory-cleanup.ts): a live memory's tags written again at the end of its content
  * (tag-names.ts trailingTagBracket) taken off, the bracket's other words kept as tags, indexed again. null when it has none.
  */
@@ -194,8 +173,6 @@ export function stripTrailingTags(db: DatabaseSync, memoryId: number): { content
     db.prepare('UPDATE memories SET content = ? WHERE id = ?').run(cut.content, memoryId);
     const kept = writeTags(db, memoryId, [...tags, ...cut.extra]);
     reindexInTx(db, memoryId);
-    // The bracket's words were taken one by one ("업무 3" became "업무", "3"): the consolidation sets the boundaries.
-    if (cut.extra.length > 1) db.prepare('INSERT OR REPLACE INTO memory_tag_checks (memory_id, tags) VALUES (?, ?)').run(memoryId, kept.length);
     return { content: cut.content, tags: kept };
   });
 }
@@ -262,18 +239,6 @@ export function answerReasons(db: DatabaseSync, logIds: number[]): Map<number, A
   return new Map(rows.map((r) => [r.log_id, r]));
 }
 
-/** Live memories whose tag boundaries the migration split by spaces and no one has checked yet: most tags first, newest first. */
-export function tagChecksDue(db: DatabaseSync, limit: number): { due: Memory[]; left: number } {
-  const due = db
-    .prepare(
-      `SELECT ${MEMORY_COLS('m')} FROM memory_tag_checks c JOIN memories m ON m.id = c.memory_id
-       WHERE m.valid_to IS NULL ORDER BY c.tags DESC, m.id DESC LIMIT ?`,
-    )
-    .all(limit) as unknown as Memory[];
-  const left = Number((db.prepare('SELECT count(*) AS n FROM memory_tag_checks c JOIN memories m ON m.id = c.memory_id WHERE m.valid_to IS NULL').get() as { n: number }).n);
-  return { due, left };
-}
-
 // ---- memories -------------------------------------------------------------
 
 export function remember(db: DatabaseSync, input: NewMemory): { id: number; superseded: number[] } {
@@ -317,6 +282,7 @@ function rememberInTx(db: DatabaseSync, input: NewMemory): { id: number; superse
       now,
     );
   const id = Number(lastInsertRowid);
+  if (input.origin && originColumns(db)) db.prepare('UPDATE memories SET origin = ? WHERE id = ?').run(input.origin, id);
   const names = tables ? writeTags(db, id, tags) : tags;
   db.prepare('INSERT INTO memories_fts (rowid, terms) VALUES (?, ?)').run(id, indexText(content, names.join(' ')));
 
@@ -339,6 +305,11 @@ export interface JudgedWrite {
   replaceWith?: { by: number; ids: number[] };
   /** Replaced memories whose other part still holds: that part becomes a memory of its own. */
   rests: Array<{ id: number; content: string }>;
+  /**
+   * The memory the saved one is a rewrite of (a pair's newer memory with the older one's still-true part merged in): its
+   * to-do values and its decision quote go to the saved memory.
+   */
+  carryFrom?: number;
 }
 
 /**
@@ -355,6 +326,11 @@ export function rememberJudged(db: DatabaseSync, w: JudgedWrite): { saved?: numb
       const r = rememberInTx(db, w.save);
       saved = r.id;
       superseded.push(...r.superseded);
+      if (w.carryFrom !== undefined) {
+        copyActionRow(db, w.carryFrom, saved);
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_quotes'").get())
+          db.prepare('INSERT OR IGNORE INTO memory_quotes (memory_id, quote, status, log_id, line, checked_at) SELECT ?, quote, status, log_id, line, checked_at FROM memory_quotes WHERE memory_id = ?').run(saved, w.carryFrom);
+      }
     }
     if (w.replaceWith) {
       const by = getMemory(db, w.replaceWith.by);
@@ -424,6 +400,84 @@ export function supersedeWith(db: DatabaseSync, id: number, byId: number): boole
   });
 }
 
+/**
+ * Makes a memory live again after it was replaced or marked untrue by mistake (the memory consolidation's review: a wrong
+ * replacement is undone), with how a to-do ended taken off. The evidence carried to its replacement stays there too.
+ */
+export function restoreMemory(db: DatabaseSync, id: number): boolean {
+  return transaction(db, () => {
+    const { changes } = db.prepare('UPDATE memories SET valid_to = NULL, invalid_reason = NULL, superseded_by = NULL WHERE id = ? AND valid_to IS NOT NULL').run(id);
+    if (Number(changes) > 0) db.prepare('DELETE FROM action_closes WHERE memory_id = ?').run(id);
+    return Number(changes) > 0;
+  });
+}
+
+/**
+ * A memory written again in its own row (the answer tool's memory action called again with the same key and new words:
+ * answer-compose/memory-actions.ts): its kind, words, tags, importance, origin and valid_from as `input` has them, indexed
+ * again with its vector dropped. Of what it replaces, one `input.supersedes` no longer names that this memory replaced is
+ * made live again, and one newly named is replaced (`before`: what it replaced till now). Its conversation row stays.
+ */
+export function rewriteMemory(db: DatabaseSync, id: number, input: NewMemory, before: number[]): { superseded: number[]; revived: number[] } {
+  return transaction(db, () => {
+    const row = db.prepare('SELECT id FROM memories WHERE id = ?').get(id);
+    if (!row) throw new Error(`기억 #${id}이 없음`);
+    let content = redactSecrets(input.content.trim());
+    if (!content) throw new Error('content is empty');
+    assertNoThreat(content, '기억', userWords(db));
+    let tags = tagList(input.tags);
+    const bracket = trailingTagBracket(content, tags);
+    if (bracket) {
+      content = bracket.content;
+      tags = tagList([...tags, ...bracket.extra]);
+    }
+    const sets = ['kind = ?', 'content = ?', 'importance = ?'];
+    const params: Array<string | number | null> = [input.kind, content, input.importance ?? 3];
+    if (input.validFrom !== undefined) {
+      const t = Date.parse(input.validFrom);
+      if (Number.isNaN(t)) throw new Error(`valid_from is not a date: ${input.validFrom}`);
+      sets.push('valid_from = ?');
+      params.push(new Date(t).toISOString());
+    }
+    if (originColumns(db)) {
+      sets.push('origin = ?');
+      params.push(input.origin ?? null);
+    }
+    if (!tagTables(db)) {
+      sets.push('tags = ?');
+      params.push(tags.join(' '));
+    }
+    db.prepare(`UPDATE memories SET ${sets.join(', ')} WHERE id = ?`).run(...params, id);
+    if (tagTables(db)) writeTags(db, id, tags);
+    reindexInTx(db, id);
+    const want = new Set((input.supersedes ?? []).filter((x) => x !== id));
+    const revived: number[] = [];
+    for (const old of before) {
+      if (want.has(old)) continue;
+      const { changes } = db.prepare('UPDATE memories SET valid_to = NULL, invalid_reason = NULL, superseded_by = NULL WHERE id = ? AND superseded_by = ?').run(old, id);
+      if (Number(changes) > 0) {
+        db.prepare('DELETE FROM action_closes WHERE memory_id = ?').run(old);
+        revived.push(old);
+      }
+    }
+    const superseded = before.filter((x) => want.has(x) && !revived.includes(x));
+    const now = nowIso();
+    for (const old of want) {
+      if (before.includes(old)) continue;
+      if (invalidateInTx(db, old, `superseded by #${id}`, id, now)) {
+        superseded.push(old);
+        if (input.closeAs) setCloseKind(db, old, input.closeAs.kind, input.closeAs.by);
+      }
+    }
+    return { superseded, revived };
+  });
+}
+
+/** A memory's conversation row set when it has none (the Stop hook, for what the answer tool saved: by the row its quote or answer stands in). */
+export function linkMemoryRow(db: DatabaseSync, id: number, logId: number, sessionId: string): boolean {
+  return Number(db.prepare('UPDATE memories SET source_log_id = ?, source_session = ? WHERE id = ? AND source_log_id IS NULL').run(logId, sessionId, id).changes) > 0;
+}
+
 function invalidateInTx(db: DatabaseSync, id: number, reason: string, supersededBy: number | null, at: string): boolean {
   const { changes } = db
     .prepare(
@@ -431,7 +485,33 @@ function invalidateInTx(db: DatabaseSync, id: number, reason: string, superseded
        WHERE id = ? AND valid_to IS NULL`,
     )
     .run(at, reason, supersededBy, id);
-  return Number(changes) > 0;
+  const done = Number(changes) > 0;
+  if (done && supersededBy !== null) carryEvidence(db, id, supersededBy);
+  return done;
+}
+
+const withOrigin = new WeakSet<DatabaseSync>();
+/** Whether this DB has memories.origin and evidence_log_ids (migration 26; a test of an older migration has not). */
+function originColumns(db: DatabaseSync): boolean {
+  if (withOrigin.has(db)) return true;
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name = 'evidence_log_ids'").get()) return false;
+  withOrigin.add(db);
+  return true;
+}
+
+/**
+ * The rows a replaced memory rested on go to the memory that replaced it (its evidence_log_ids), so a rewrite, a merge or
+ * a restatement kept in its place never loses where its parts came from.
+ */
+function carryEvidence(db: DatabaseSync, fromId: number, toId: number): void {
+  if (!originColumns(db)) return;
+  const from = db.prepare('SELECT source_log_id, evidence_log_ids FROM memories WHERE id = ?').get(fromId) as Pick<Memory, 'source_log_id' | 'evidence_log_ids'> | undefined;
+  const to = db.prepare('SELECT kind, source_log_id, evidence_log_ids FROM memories WHERE id = ?').get(toId) as Pick<Memory, 'kind' | 'source_log_id' | 'evidence_log_ids'> | undefined;
+  // A topic summary rests on its topic's memories, not on rows.
+  if (!from || !to || to.kind === 'summary') return;
+  const own = to.source_log_id;
+  const rows = [...new Set([...(to.evidence_log_ids ? (JSON.parse(to.evidence_log_ids) as number[]) : []), ...evidenceOf(from)])].filter((r) => r !== own).sort((a, b) => a - b);
+  db.prepare('UPDATE memories SET evidence_log_ids = ? WHERE id = ?').run(rows.length ? JSON.stringify(rows) : null, toId);
 }
 
 export function getMemory(db: DatabaseSync, id: number): Memory | undefined {

@@ -2,14 +2,12 @@
  * What the prompt hook (cli hook prompt) adds to each question, in the order it appears in the context.
  * Each feature puts its notice here: one function that returns '' when it has nothing to say. Which feature
  * a notice belongs to is in features.json; notices of a feature turned off there are not run (core/features.ts).
- * The board runs before the rest (it catches up other sessions' transcripts and may wait for a
- * rewrite), so the others see the conversation it logged.
+ * The board runs before the rest (it catches up other sessions' transcripts), so the others see the conversation it
+ * logged.
  */
 import fs from 'node:fs';
 import { boardContext } from '../session-continuity/situation-board-notice.ts';
-import { BOARD_WAIT_MS } from '../session-continuity/situation-board.ts';
-import { SEARCH_TIMEOUT_MS } from '../semantic-search/client.ts';
-import { PROJECT_ROOT, PROMPT_HOOK_BUDGET_MS } from '../core/config.ts';
+import { PROJECT_ROOT } from '../core/config.ts';
 import { contextNudge } from './context-size-nudge.ts';
 import { lastContextTokens } from '../core/transcript.ts';
 import { promptContext } from './prompt-memory.ts';
@@ -24,27 +22,28 @@ import type { Store } from '../store/store.ts';
 import { applyGuardOverride } from '../usage/usage-guard-override.ts';
 import { routingContext } from '../usage/subscription-routing.ts';
 import { watchNotice } from '../workspace/watch-check.ts';
-import { jobStallNotice } from '../workspace/job-stalls.ts';
-import { todoNotice } from '../todo-summary/todo-summary.ts';
-import { NOTICE } from '../core/names.ts';
-import { hookErrorNotice, noteHookError, stopFailureNotice } from '../core/hook-errors.ts';
-
-/**
- * How long the board may wait for its rewrite (at most BOARD_WAIT_MS): what the prompt hook's budget
- * (PROMPT_HOOK_BUDGET_MS, counted from the hook's time limit: core/config.ts PROMPT_HOOK_TIMEOUT_S) leaves after the time already
- * spent and one memory search that runs after it (SEARCH_TIMEOUT_MS). Until 2026-11-18 the board could wait the whole
- * 300 s and the search's 30 s came on top, past the 330 s limit, which cuts the hook and every notice with it.
- */
-export function boardWaitMs(elapsedMs = process.uptime() * 1000): number {
-  return Math.max(0, Math.min(BOARD_WAIT_MS, PROMPT_HOOK_BUDGET_MS - elapsedMs - SEARCH_TIMEOUT_MS));
-}
+import { workEventsNotice } from '../workspace/work-events-notice.ts';
+import { secretaryNoticesNotice } from '../secretary-notices/render.ts';
+import { shownSummary, todoNotice } from '../todo-summary/todo-summary.ts';
+import { NOTICE, TAG } from '../core/names.ts';
+import type { TurnItemDraft } from '../core/turn-items.ts';
+import { hookErrorNotice, noteHookError } from '../core/hook-errors.ts';
+import { attachFromNotices, setTurnAttach, turnIdIn, turnNotice } from '../answer-compose/turns.ts';
 
 export interface PromptInput {
   store: Store;
   prompt: string;
   sessionId?: string;
   transcriptPath?: string;
+  /**
+   * What the notices ask the secretary to deal with this turn (core/turn-items.ts), collected as they run: the answer
+   * tool's notice (last) numbers them in the turn block. promptNotices makes the list.
+   */
+  items?: TurnItemDraft[];
 }
+
+/** The sink a notice hands its items to: the prompt's list. */
+const sinkOf = (c: PromptInput) => (item: TurnItemDraft) => void c.items?.push(item);
 
 export interface PromptNotice {
   name: string;
@@ -54,14 +53,19 @@ export interface PromptNotice {
 }
 
 export const PROMPT_NOTICES: PromptNotice[] = [
-  // This session's Stop hook failed after its last prompt (it has nowhere to say so itself): told once.
-  { name: NOTICE.stopHookError, run: (c) => stopFailureNotice(c.sessionId) },
   { name: NOTICE.usageGuardOverride, run: (c) => applyGuardOverride(c.prompt) },
   { name: NOTICE.subscriptionRouting, run: () => routingContext() },
-  { name: NOTICE.setupCheck, run: () => setupReminder() },
-  { name: NOTICE.watchMissing, run: (c) => watchNotice(c.store) },
-  // Feature 'delegate': jobs a tool cut as stalled that no prompt was told of yet (job-stalls.jsonl in the records folder).
-  { name: NOTICE.jobStall, run: () => jobStallNotice() },
+  {
+    name: NOTICE.setupCheck,
+    run: (c) => {
+      const text = setupReminder();
+      if (text) sinkOf(c)({ kind: 'setup', key: 'setup', text: `설치 점검: ${text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 120)}` });
+      return text;
+    },
+  },
+  { name: NOTICE.watchMissing, run: (c) => watchNotice(c.store, sinkOf(c)) },
+  // The works' history rows a program wrote, waiting for the secretary: items of the turn's list only (no text of its own).
+  { name: NOTICE.workEvents, run: (c) => workEventsNotice(c.store, sinkOf(c)) },
   {
     name: NOTICE.contextSize,
     run: (c) => {
@@ -69,7 +73,19 @@ export const PROMPT_NOTICES: PromptNotice[] = [
       return c.sessionId ? contextNudge(c.store, c.sessionId, tokens) : '';
     },
   },
-  { name: NOTICE.memoryConsolidation, run: (c) => (c.sessionId ? consolidateNotice(c.store, c.sessionId, c.prompt) || consolidateNudge(c.store, c.sessionId) : '') },
+  {
+    name: NOTICE.memoryConsolidation,
+    run: (c) => {
+      if (!c.sessionId) return '';
+      const text = consolidateNotice(c.store, c.sessionId, c.prompt) || consolidateNudge(c.store, c.sessionId);
+      // The report the user asked to see is shown in this answer: an item of the turn's list.
+      if (text.includes(`<${TAG.consolidateReport}>`)) sinkOf(c)({ kind: 'consolidate-report', key: 'consolidate-report', text: '기억 정리 보고 보여 주기(사용자가 "기억 정리 확인"을 청함)' });
+      return text;
+    },
+  },
+  // The secretary's notices (secretary-notices/): rows not shown yet, and the ones waiting for the user's "seen". After
+  // tool-updates, which reads its table into a row; the file records (DB backup, hook failures) are read into rows here.
+  { name: NOTICE.secretaryNotices, run: (c) => secretaryNoticesNotice(c.store, c.sessionId, c.prompt, Date.now(), sinkOf(c)) },
   // Before the board and the memory injection: a branch dropped by a rewind must not be read, even once.
   { name: NOTICE.rewind, first: true, run: (c) => rewindNotice(c.store, c.transcriptPath) },
   // Rows the user deleted directly with `purge-log --confirm` (no turn told the secretary): told once, numbers only.
@@ -78,16 +94,20 @@ export const PROMPT_NOTICES: PromptNotice[] = [
   {
     name: NOTICE.situationBoard,
     first: true,
-    run: (c) => (c.sessionId ? boardContext(c.store, c.sessionId, boardWaitMs(), c.prompt, { transcriptPath: c.transcriptPath }) : ''),
+    run: (c) => (c.sessionId ? boardContext(c.store, c.sessionId, c.prompt, { transcriptPath: c.transcriptPath }) : ''),
   },
   { name: NOTICE.memoryCore, run: (c) => promptContext(c.store, c.prompt, c.sessionId, c.transcriptPath) },
   // Feature 'mistake-guards': what the last answer's checks still found, and the session's next question label (after the
   // board, which relabels carried questions on a new session's first prompt).
-  { name: NOTICE.answerCheckWarn, run: (c) => (c.sessionId ? guardWarnNotice(c.store, c.sessionId) : '') },
+  { name: NOTICE.answerCheckWarn, run: (c) => (c.sessionId ? guardWarnNotice(c.store, c.sessionId, sinkOf(c)) : '') },
   { name: NOTICE.questionLabel, run: (c) => (c.sessionId ? labelNotice(c.store, c.sessionId) : '') },
   // Feature 'todo-summary': what waits on the user, for an answer whose closing list is "없음" (after the board, which
   // relabels carried questions on a new session's first prompt), and the secretary's own actions that came due.
-  { name: NOTICE.todoSummary, run: (c) => (c.sessionId ? todoNotice(c.store, c.sessionId) : '') },
+  { name: NOTICE.todoSummary, run: (c) => (c.sessionId ? todoNotice(c.store, c.sessionId, {}, sinkOf(c)) : '') },
+  // Feature 'answer-compose': the turn's id and kind, for the answer tool (answer-compose/), with the items the notices above
+  // handed over numbered. Last: the items are all in by then, and what the tool adds by itself is read from the notices
+  // above once they all ran (promptNotices).
+  { name: NOTICE.answerTurn, run: (c) => (c.sessionId ? turnNotice(c.store, c.sessionId, c.prompt, c.transcriptPath, c.items ?? []) : '') },
 ];
 
 /** The notices whose feature is on in root's features.json (all of them without the file). */
@@ -101,7 +121,8 @@ export function activeNotices(root = PROJECT_ROOT, notices = PROMPT_NOTICES): Pr
  * injection above all) still go out, the failure is recorded (core/hook-errors.ts) and one tag line, first, names what is
  * missing, so the secretary does not read a missing notice as nothing to tell.
  */
-export async function promptNotices(c: PromptInput, notices = activeNotices()): Promise<string> {
+export async function promptNotices(given: PromptInput, notices = activeNotices()): Promise<string> {
+  const c: PromptInput = { ...given, items: given.items ?? [] };
   const out = new Map<PromptNotice, string>();
   const failed: string[] = [];
   for (const n of [...notices.filter((n) => n.first), ...notices.filter((n) => !n.first)]) {
@@ -110,6 +131,20 @@ export async function promptNotices(c: PromptInput, notices = activeNotices()): 
     } catch (err) {
       failed.push(n.name);
       noteHookError('prompt', err, n.name);
+    }
+  }
+  // The answer tool adds the context-size and memory-consolidation lines itself: kept with the turn.
+  const turnBlock = [...out].find(([n]) => n.name === NOTICE.answerTurn)?.[1] ?? '';
+  if (turnIdIn(turnBlock)) {
+    const text = (name: string) => [...out].find(([n]) => n.name === name)?.[1] ?? '';
+    try {
+      setTurnAttach(c.store, turnIdIn(turnBlock), {
+        ...attachFromNotices(text(NOTICE.contextSize), text(NOTICE.memoryConsolidation)),
+        // The to-do summary for an answer with nothing next: the notice ran (its feature on) and showed it.
+        ...(text(NOTICE.todoSummary) && c.sessionId ? { todoSummary: shownSummary(c.store, c.sessionId) || undefined } : {}),
+      });
+    } catch (err) {
+      noteHookError('prompt', err, NOTICE.answerTurn);
     }
   }
   const lines = notices.map((n) => out.get(n)).filter(Boolean);

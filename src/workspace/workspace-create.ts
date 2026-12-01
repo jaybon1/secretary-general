@@ -19,6 +19,7 @@ import {
   MEMORY_FILE,
   OUTPUT_DIR,
   PENDING_DIR,
+  PLAN_FILE,
   PRODUCTS_DIR,
   RECORDS_DIR,
   REPORT_FILE,
@@ -106,6 +107,11 @@ export function createTaskFolder(workspaceFolder: string, task: TaskSpec, now = 
   if (task.product !== undefined) checkSlug(task.product, '제품 이름');
   if (task.doneCriteria.length === 0) throw new Error('완료 기준이 하나 이상 필요합니다.');
   if (task.proof.length === 0) throw new Error('완료 확인 방법(proof)이 하나 이상 필요합니다.');
+  const clash = reservedNameClash([task.goal, ...task.doneCriteria, ...task.proof]);
+  if (clash)
+    throw new Error(
+      `지시서에 ${clash.found}가 있어요: Windows는 파일 이름의 대소문자를 가리지 않아 ${RESERVED_WHAT[clash.reserved]} ${clash.reserved}와 같은 파일이 됩니다. 결과 파일은 다른 이름으로 쓰거나, 그 파일을 뜻하면 ${clash.reserved} 그대로 쓰세요.`,
+    );
   if (!fs.existsSync(workspaceFolder)) throw new Error(`작업 공간 폴더가 없습니다: ${workspaceFolder}`);
 
   const base = task.product ? path.join(OUTPUT_DIR, RECORDS_DIR, task.product) : path.join(OUTPUT_DIR, RESEARCH_DIR);
@@ -116,6 +122,21 @@ export function createTaskFolder(workspaceFolder: string, task: TaskSpec, now = 
   const files: string[] = [];
   writeNew(workspaceFolder, path.join(outputDir, TASK_FILE), renderTaskBrief(task), files);
   return { outputDir, files };
+}
+
+/** The work folder's own files, which a brief's result file must not take: what each is, for the refusal. */
+const RESERVED_WHAT: Record<string, string> = { [REPORT_FILE]: '업무 보고서', [TASK_FILE]: '업무 지시서', [PLAN_FILE]: '업무 계획' };
+
+/**
+ * The first file name in `texts` that differs from a work folder's own file (REPORT.md, TASK.md, plan.md) only by case
+ * (report.md, Task.md, PLAN.md…), with the name it clashes with; null when none.
+ */
+export function reservedNameClash(texts: Array<string | undefined>): { found: string; reserved: string } | null {
+  for (const reserved of Object.keys(RESERVED_WHAT)) {
+    const word = new RegExp(`(?<![\\w.-])${reserved.replace('.', '\\.')}(?![\\w-])`, 'gi');
+    for (const t of texts) for (const m of (t ?? '').matchAll(word)) if (m[0] !== reserved) return { found: m[0], reserved };
+  }
+  return null;
 }
 
 /**

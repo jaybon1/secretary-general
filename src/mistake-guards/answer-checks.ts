@@ -7,7 +7,7 @@ import { BASIS_GUESS, BASIS_UNABLE } from '../core/basis-forms.ts';
 import { LABEL_LINE } from '../store/open-questions.ts';
 import type { CheckId } from './answer-check-table.ts';
 import type { GuardSettings } from './mistake-guard-settings.ts';
-import { readBasisSources, runsReportCommand, unopenedReportPaths, type Seen } from './seen-sources.ts';
+import { isReport, type Seen } from './seen-sources.ts';
 import { splitFences } from './fences.ts';
 
 /** What the path checks need: the results folder, its other-PC and phone forms, and the secretary's own folder. */
@@ -128,6 +128,8 @@ const WEB_ADDRESS = /\bhttps?:\/\/[^\s)]+/gi;
 
 export function checkPaths(answer: string, s: PathRoots): Finding[] {
   const out: Finding[] = [];
+  // No results folder (a preview or a test giving the roots itself, left empty): nothing to hold paths against.
+  if (!s.aiRoot) return out;
   const { code, prose } = splitFences(answer);
   const roots = [s.aiRoot, ...(s.otherPcRoot ? [s.otherPcRoot] : [])].map(rootPattern);
   const name = path.basename(s.aiRoot);
@@ -148,8 +150,7 @@ export function checkPaths(answer: string, s: PathRoots): Finding[] {
 
   // 2. Each bare result path on this PC in a code line has its other-PC code line (path-pair) and, when the dashboard
   //    gives a phone address, a tap-to-open link to it outside the code blocks (path-link): the three lines a result
-  //    path is given in. Either may sit anywhere in the answer, in any code block (lines added after an answer sent back
-  //    for them count: stop-guard.ts 'fill'). A phone address on a code line (the older form) is let be: it neither counts
+  //    path is given in. Either may sit anywhere in the answer, in any code block. A phone address on a code line (the older form) is let be: it neither counts
   //    nor is caught.
   if (s.otherPcRoot || s.phoneRoot) {
     const lines = code.map((l) => l.trim()).filter(Boolean);
@@ -158,7 +159,7 @@ export function checkPaths(answer: string, s: PathRoots): Finding[] {
     const linkRels = new Set(links.map((k) => k.rel));
     // A link to the phone address is named by its address wherever it points (the secretary's own folder, code, a
     // result): a name such as "폰에서 열기" hides where it goes. Only the result paths need their pair and link (below).
-    // One rightly named link to the same address is enough (the lines added after a send-back count, stop-guard.ts 'fill').
+    // One rightly named link to the same address is enough.
     const namedRels = new Set(links.filter((k) => k.named).map((k) => k.rel));
     const misnamed = [...new Map(links.filter((k) => !k.named && !namedRels.has(k.rel)).map((k) => [k.rel, k.shown])).values()];
     const noPair: string[] = [];
@@ -282,8 +283,8 @@ export interface UnbackedPick {
 /**
  * The options marked "(추천)" with no "근거: …" line right under them or right after their indented detail lines (backedAt; the rule: the reason right under the pick it backs, what
  * was checked this turn or in this talk, or "근거: 확인할 자료 없음(짐작)"). Code blocks and inline code are left out (a rule
- * or an example quoted). A labelled question asked again further down counts by its last block only: the block written
- * again with its basis lines, after an answer sent back for them (stop-guard.ts 'fill'), replaces the first.
+ * or an example quoted). A labelled question asked again further down counts by its last block only: a block written
+ * again with its basis lines replaces the first.
  */
 /**
  * Whether the "(추천)" option at line i has its basis: the next line, or the first line after the option's own indented
@@ -461,37 +462,6 @@ export function checkBasisOldForm(answer: string): Finding | null {
   };
 }
 
-// ---- what the basis and the relayed report name was opened (seen-sources.ts) ---------------------------------------
-
-const REF_KIND: Record<string, string> = { 코드: '코드 이름' };
-
-export function checkBasisSource(answer: string, seen: Seen | null | undefined, userWords?: readonly string[]): Finding | null {
-  if (!seen) return null;
-  const found = readBasisSources(answer, seen, userWords);
-  if (!found.length) return null;
-  const unopened = found.filter((f) => f.unopened.length);
-  const bare = found.filter((f) => f.reasoningOnly);
-  const what = [
-    ...(unopened.length
-      ? [`추천 근거에 적은 자료를 이 대화(마지막 압축 뒤)의 도구 호출로 연 흔적이 없다: ${listed(unopened.map((f) => `"${f.line.slice(0, 70)}"(${f.unopened.map((r) => `${REF_KIND[r.kind] ?? r.kind} ${r.shown}`).slice(0, 3).join(', ')})`))}. 그 자료를 지금 열어 보고, 본 것으로 근거와 추천을 다시 확인한다(열어 보니 달라지면 바로잡는다).`]
-      : []),
-    ...(bare.length
-      ? [`추천 근거에 출처(파일, 기억·대화 #번호, 커밋, 명령, 줄 번호, "열어 보니"처럼 말로 적은 확인)가 없이 추론만 있다: ${listed(bare.map((f) => `"${f.line.slice(0, 70)}"`))}. 확인할 자료가 있으면 열어 보고 그 출처를 적는다.`]
-      : []),
-  ];
-  return { check: 'basis-source', reason: `${what.join(' ')} ${BASIS_FORMS}` };
-}
-
-export function checkReportRelay(answer: string, seen: Seen | null | undefined): Finding | null {
-  if (!seen) return null;
-  const paths = unopenedReportPaths(answer, seen);
-  if (!paths.length) return null;
-  return {
-    check: 'report-relay',
-    reason: `보고(서브에이전트·run-job·업무 세션)에 나온 경로를 열어 보지 않고 전했다: ${listed(paths)}. 보고가 가리키는 자리(파일·줄·기록)를 직접 열어 맞는지 보고, 많으면 몇 개만 보고 나머지에는 "확인 안 됨"을 붙여 전한다.`,
-  };
-}
-
 // ---- words the secretary made up (invented-words.json) ----------------------------------------------------------
 
 /** The lines a reader decides on: a labelled question, an option, a basis. */
@@ -527,7 +497,7 @@ function inventedWordPatterns(words: readonly string[]): WordPattern[] {
 
 /**
  * The list words one line uses unexplained (outside code and quotes, not "word(뜻)", not named in a "·" list). The
- * answer check reads deciding lines with it; the board's new to-dos (session-continuity/board-todos.ts) their wording.
+ * answer check reads deciding lines with it.
  */
 export function inventedWordsInLine(raw: string, words: readonly string[] | WordPattern[]): string[] {
   const res = words.length && typeof words[0] === 'string' ? inventedWordPatterns(words as readonly string[]) : (words as WordPattern[]);
@@ -636,17 +606,8 @@ export function questionsWithoutJudgment(answer: string): string[] {
   return out;
 }
 
-/**
- * A notification that hands over a report (a subagent's, a work session's, a run-job's). A background command's end is
- * sorted before this (seen-sources notificationReport: by its command, 'background-command' when it is not a run-job's or a
- * work session's), so the words here only meet the other notifications.
- */
-const REPORT_NOTICE = /\bagent\b|subagent|run-?job|wait-job|worker|업무|보고/i;
-
 export function checkReportJudgment(answer: string, seen: Seen | null | undefined): Finding | null {
-  // A shell call counts by what it ran: grep or sed reading a report file in the run-job folder is not receiving a report.
-  const isReport = (r: { tool: string; text: string; command?: string }) =>
-    r.tool !== 'background-command' && (r.command !== undefined ? runsReportCommand(r.command) : r.tool !== 'notification' || REPORT_NOTICE.test(r.text));
+  // Read off the report's structure (seen-sources.ts isReport): a wait still running or a background launch is none.
   if (!seen?.reports.some(isReport)) return null;
   const labels = questionsWithoutJudgment(answer);
   if (!labels.length) return null;
@@ -656,11 +617,10 @@ export function checkReportJudgment(answer: string, seen: Seen | null | undefine
   };
 }
 
-/** What the checks beyond the answer's own text read: the conversation's tool calls, the made-up words list, the words the user goes by. */
+/** What the checks beyond the answer's own text read: the conversation's tool calls and the made-up words list. */
 export interface CheckContext {
   seen?: Seen | null;
   inventedWords?: readonly string[];
-  userWords?: readonly string[];
 }
 
 /** Every check on one answer. */
@@ -672,8 +632,6 @@ export function checkAnswer(answer: string, s: PathRoots, ctx: CheckContext = {}
     checkRecommendBasis(answer),
     checkBasisUnopened(answer),
     checkBasisOldForm(answer),
-    checkBasisSource(answer, ctx.seen, ctx.userWords),
-    checkReportRelay(answer, ctx.seen),
     checkReportJudgment(answer, ctx.seen),
     checkInventedWords(answer, ctx.inventedWords),
     checkDependentQuestions(answer),

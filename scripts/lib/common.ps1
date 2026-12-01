@@ -119,12 +119,23 @@ function Get-RepeatHook {
   [pscustomobject]@{ matcher = 'Bash|PowerShell|Read|Write|WebFetch|mcp__(?!secretary__).*'; hooks = @([pscustomobject]@{ type = 'command'; command = "node `"$hook`""; timeout = 10 }) }
 }
 
+# 업무 세션·run-job 설정(--settings)의 PreToolUse 훅 하나: 바깥 일(보내기·게시·올리기·지우기·결제)을 그 업무의 규칙대로 막거나 통과시킨다
+# (src/outward-gate/hook.ts, 기능 outward-gate). 업무 세션은 works.session_ref로, run-job은 -Work가 넣는 환경변수로 지금 업무를 찾는다.
+# 기능이 꺼졌거나 그 파일이 없으면 빈 목록(그때 폴더 훅은 git push·게시·업로드를 예전처럼 늘 막는다: Get-FolderGuardHook).
+# matcher는 비서 자신의 설정(.claude/settings.json)과 같다.
+function Get-OutwardHook {
+  $hook = Join-Path $SecretaryRoot 'src\outward-gate\hook.ts'
+  if (-not (Test-Path -LiteralPath $hook) -or -not (Test-FeatureOn 'outward-gate' $SecretaryRoot)) { return @() }
+  [pscustomobject]@{ matcher = 'Bash|PowerShell|mcp__(?!secretary__|claude-code-remote__).*'; hooks = @([pscustomobject]@{ type = 'command'; command = "node `"$hook`""; timeout = 15 }) }
+}
+
 # 업무 세션(start-worker)과 run-job이 claude에 --settings로 넘길 설정 객체를 한 곳에서 만든다(예전에는 두 스크립트가 따로 만들었다).
 #   -Permissions: 구독 밖 공급자는 자동 판단 모드가 없어 허용 목록(Get-WorkerPermissions)을 넣는다. -EditFolder를 함께 주면 그 폴더 전체 경로의
 #     Edit 규칙(//c/Users/…/**)을 덧붙인다: Edit(./**)의 ./는 시작 폴더가 아니라 셸이 마지막으로 cd한 폴더 기준이라, cd output/… 뒤에는 그 폴더의 다른 곳이 막힌다.
 #   -GuardHook: PreToolUse 훅(providers.ps1 Get-FolderGuardHook), -RepeatHooks: PostToolUse 훅(Get-RepeatHook). 훅이 하나도 없으면 hooks 키를 넣지 않는다.
+#   -OutwardHooks: 바깥 일 훅(Get-OutwardHook). PreToolUse에 폴더 훅 뒤로 붙는다.
 #   -Extra: 그 밖에 넣을 키(업무 세션의 worktree·env).
-function New-ClaudeRunSettings([switch]$Permissions, [string]$EditFolder, $GuardHook, $RepeatHooks = @(), [hashtable]$Extra = @{}) {
+function New-ClaudeRunSettings([switch]$Permissions, [string]$EditFolder, $GuardHook, $RepeatHooks = @(), $OutwardHooks = @(), [hashtable]$Extra = @{}) {
   $s = if ($Permissions) { Get-WorkerPermissions } else { [pscustomobject]@{} }
   # 드라이브 문자로 시작하는 전체 경로만(//c/… 꼴로 바꿀 수 있는 것).
   if ($Permissions -and $EditFolder -match '^[A-Za-z]:\\') {
@@ -133,7 +144,8 @@ function New-ClaudeRunSettings([switch]$Permissions, [string]$EditFolder, $Guard
     $s.permissions.allow += "Edit($posix/**)"
   }
   $hooks = [pscustomobject]@{}
-  if ($GuardHook) { $hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue @($GuardHook) }
+  $pre = @(@($GuardHook) + @($OutwardHooks) | Where-Object { $_ })
+  if ($pre.Count) { $hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue $pre }
   if (@($RepeatHooks).Count) { $hooks | Add-Member -NotePropertyName PostToolUse -NotePropertyValue @($RepeatHooks) }
   if ($hooks.PSObject.Properties.Name) { $s | Add-Member -NotePropertyName hooks -NotePropertyValue $hooks -Force }
   foreach ($k in $Extra.Keys) { $s | Add-Member -NotePropertyName $k -NotePropertyValue $Extra[$k] -Force }
@@ -155,6 +167,29 @@ function Invoke-SecretaryCli([string[]]$CliArgs) {
     out = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
     err = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
   }
+}
+
+# 백그라운드 명령(감시·기다리기)을 띄운 비서 세션의 Claude 프로세스가 아직 세션을 돌리는지(그 세션이 이 명령의 끝을 받는지).
+# Claude Code가 백그라운드 명령에 넣는 CLAUDE_PID로 본다(/clear 뒤에도 같은 프로세스가 끝을 받으므로 세션 id가 아니라 프로세스로 본다).
+# CLAUDE_PID가 없으면(사람이 터미널에서 띄움) 살아 있는 것으로 친다. 판정은 node src/cli.ts secretary-notice alive(src/core/claude-sessions.ts),
+# 명령이 실패하면 살아 있는 것으로 친다(괜히 다른 세션을 깨우지 않게).
+function Test-LauncherAlive {
+  if (-not $env:CLAUDE_PID) { return $true }
+  (Invoke-SecretaryCli @('secretary-notice', 'alive', "$env:CLAUDE_PID")).code -ne 2
+}
+
+# 감시가 끝나며 낼 글($Lines)을, 띄운 비서 세션이 이미 꺼졌으면 비서 알림 표에 깨우기 줄로 넣는다(가장 최근 비서 세션이 대신 받는다).
+# 살아 있으면 아무것도 안 한다(그 세션이 이 명령의 끝을 받는다). 비서 폴더 밖(업무 세션)에서 띄운 감시도 넣지 않는다(cli가 --from-dir로 거른다).
+# $Source: worker-watch | wait-job, $Title: 한 줄 제목(큰따옴표 없이). 실패해도 감시의 끝은 그대로 낸다.
+function Send-NoticeIfLauncherGone([string]$Source, [string]$Title, [string[]]$Lines) {
+  if (-not $env:CLAUDE_PID) { return }
+  $file = Join-Path ([IO.Path]::GetTempPath()) ('secretary-notice-{0}-{1}.md' -f $PID, [guid]::NewGuid().ToString('N').Substring(0, 6))
+  try {
+    Write-Utf8File $file ((@($Lines) | ForEach-Object { "$_" }) -join "`n")
+    $r = Invoke-SecretaryCli @('secretary-notice', 'add', '--kind', 'wake', '--source', $Source, '--title', $Title, '--body-file', $file, '--if-launcher-gone', "$env:CLAUDE_PID", '--from-dir', (Get-Location).Path)
+    if ($r.code -ne 0) { [Console]::Error.WriteLine("비서 알림 표에 못 넣었어요: $(($r.err | Select-Object -Last 2) -join ' / ')") }
+  } catch { [Console]::Error.WriteLine("비서 알림 표에 못 넣었어요: $_") }
+  finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
 }
 
 # BOM 없는 UTF-8로 쓴다(-Append면 덧붙인다). 비서·node가 UTF-8로 읽는다.

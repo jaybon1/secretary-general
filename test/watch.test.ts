@@ -48,31 +48,30 @@ test('a work session whose transcript ends on a [질문] puts its running task t
 
   const s = tempStore();
   const ws = s.createWorkspace({ kind: 'quick', name: 'quick', title: '간단', purpose: 'p', folder: path.join(tempDir(), 'q'), agents: [] });
-  const make = (ref: string, status: 'running' | 'done') => {
-    const t = s.createTask({ workspaceId: ws.id, name: `t${Math.random()}`, title: `업무 ${ref}`, goal: 'g', outputDir: `o${Math.random()}` });
-    s.updateTask(t.id, { status, sessionRef: ref });
-    return t.id;
-  };
-  const running = make('bg:abcd1234', 'running');
-  const done = make('bg:abcd1234', 'done');
-  const other = make('bg:ffff0000', 'running');
+  const make = (ref: string, status: '진행' | '완료') =>
+    s.createWork({ title: `업무 ${ref}`, goal: 'g', executor: '업무 세션', workspaceId: ws.id, name: `t${Math.random()}`, outputDir: `o${Math.random()}`, status, sessionRef: ref, ...(status === '완료' ? { evidence: '보고 확인' } : {}) }).work.id;
+  const running = make('bg:abcd1234', '진행');
+  const done = make('bg:abcd1234', '완료');
+  const other = make('bg:ffff0000', '진행');
   assert.deepEqual(markAskingFromTranscript(s, 'abcd1234', config), []);
-  assert.equal(s.getTask(running)?.status, 'running');
+  assert.equal(s.getWork(running)?.status, '진행');
   // No transcript for the session: nothing changes.
   assert.deepEqual(markAskingFromTranscript(s, 'ffff0000', config), []);
   fs.writeFileSync(file, [...asks, ''].join('\n'));
   const out = markAskingFromTranscript(s, 'abcd1234', config, uuid);
   assert.equal(out.length, 1);
-  assert.match(out[0], new RegExp(`업무${running}\\(.*질문 대기\\(asking\\)`));
-  assert.deepEqual([s.getTask(running)?.status, s.getTask(done)?.status, s.getTask(other)?.status], ['asking', 'done', 'running']);
+  assert.match(out[0], new RegExp(`업무${running}\\(.*사용자 차례\\(질문 대기\\)`));
+  assert.deepEqual([s.getWork(running)?.status, s.getWork(done)?.status, s.getWork(other)?.status], ['사용자 차례', '완료', '진행']);
+  // The watcher's change waits in the history for the secretary.
+  assert.deepEqual([s.workEvents(running).at(-1)?.actor, s.workEvents(running).at(-1)?.handled_at], ['감시 프로그램', null]);
   // Already asking: nothing to say the second time.
   assert.deepEqual(markAskingFromTranscript(s, 'abcd1234', config), []);
   // 없으면 놓치는 실수: 비서가 [질문]의 답을 보낸 뒤 상태를 직접 되돌리는 것을 잊어 업무가 질문 대기로 남고, 모니터링을 다시 띄울 대상에서 빠진다.
   // send-worker가 보낸 뒤 부른다(worker-asking <id> --answered): 그 세션의 질문 대기 업무만 진행 중으로, 끝난 업무와 다른 세션은 그대로.
   const answered = markAnswered(s, 'bg:abcd1234');
   assert.equal(answered.length, 1);
-  assert.match(answered[0], new RegExp(`업무${running}\\(.*진행 중\\(running\\)`));
-  assert.deepEqual([s.getTask(running)?.status, s.getTask(done)?.status, s.getTask(other)?.status], ['running', 'done', 'running']);
+  assert.match(answered[0], new RegExp(`업무${running}\\(.*진행으로 되돌렸`));
+  assert.deepEqual([s.getWork(running)?.status, s.getWork(done)?.status, s.getWork(other)?.status], ['진행', '완료', '진행']);
   assert.deepEqual(markAnswered(s, 'abcd1234'), [], 'nothing asking any more');
   const lib = fs.readFileSync(path.join(PROJECT_ROOT, 'scripts', 'worker', 'worker-lib.ps1'), 'utf8');
   assert.match(lib, /Invoke-SecretaryCli @\('worker-asking', \$Id, '--answered'\)/);
@@ -80,5 +79,5 @@ test('a work session whose transcript ends on a [질문] puts its running task t
   // The watcher hands its config folder to this at idle (and only there), when worker-status saw the [질문].
   const script = fs.readFileSync(path.join(PROJECT_ROOT, 'scripts', 'worker', 'watch-worker.ps1'), 'utf8');
   assert.match(script, /\$cliArgs = @\('worker-asking', \$WorkerId, \(Get-ClaudeConfigDir\)\)/);
-  assert.match(script, /idle\(대기\): [^\n]*\r?\n\s*if \(\$st\.asks\) \{ Set-AskingFromTranscript \$Id "\$\(\$st\.sessionId\)" \}\r?\n/);
+  assert.match(script, /idle\(대기\): [^\n]*\r?\n\s*if \(\$st\.asks\) \{ \$out \+= @\(Set-AskingFromTranscript \$Id "\$\(\$st\.sessionId\)"\) \}\r?\n/);
 });

@@ -397,7 +397,8 @@ function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$
   $workerEnv = [pscustomobject]@{ ENABLE_CLAUDEAI_MCP_SERVERS = 'false' }
   foreach ($v in (Get-SecretaryDirVars).GetEnumerator()) { $workerEnv | Add-Member -NotePropertyName $v.Key -NotePropertyValue $v.Value -Force }
   $workerExtra.env = $workerEnv
-  $workerSettings = New-ClaudeRunSettings -Permissions:$usePermissions -EditFolder $folderFull -GuardHook $guardHook -RepeatHooks @(Get-RepeatHook) -Extra $workerExtra
+  # 바깥 일(보내기·게시·올리기·지우기·결제)은 그 업무(works.session_ref로 찾음)의 규칙대로 막거나 통과시킨다(common.ps1 Get-OutwardHook).
+  $workerSettings = New-ClaudeRunSettings -Permissions:$usePermissions -EditFolder $folderFull -GuardHook $guardHook -RepeatHooks @(Get-RepeatHook) -OutwardHooks @(Get-OutwardHook) -Extra $workerExtra
   $settingsFile = Join-Path $env:TEMP "worker-settings-$Name.json"
   Write-Utf8File $settingsFile ($workerSettings | ConvertTo-Json -Depth 8)
   # id를 읽으려고 출력을 받아 둔다. PowerShell 5.1은 Stop일 때 네이티브 프로그램의 오류 출력을 예외로 바꾸므로 잠시 Continue로 둔다.
@@ -434,13 +435,13 @@ function Get-WorkerProviderInfo([string]$Id, $Hit) {
   [pscustomobject]@{ Name = $(if ($name) { $name } else { '(모름)' }); PersonalDataAllowed = [bool](Test-PersonalDataAllowed $p) }
 }
 
-# 메시지가 들어간 업무 세션의 업무 가운데 질문 대기(asking)인 것을 진행 중(running)으로 되돌리고 바꿨다는 줄을 낸다
+# 메시지가 들어간 업무 세션의 업무 가운데 사용자 차례(질문 대기)인 것을 진행으로 되돌리고 바꿨다는 줄을 낸다
 # (node src/cli.ts worker-asking <id> --answered, src/workspace/worker-asking.ts markAnswered). 예전에는 비서가 답을 보낼 때마다
-# update_task로 직접 되돌려야 해서, 잊으면 업무가 질문 대기로 남아 모니터링을 다시 띄울 대상에서 빠졌다. 실패해도 보내기는 성공으로 둔다.
+# 업무 상태를 직접 되돌려야 해서, 잊으면 업무가 질문 대기로 남아 모니터링을 다시 띄울 대상에서 빠졌다. 실패해도 보내기는 성공으로 둔다.
 function Set-WorkerAnswered([string]$Id) {
   $r = Invoke-SecretaryCli @('worker-asking', $Id, '--answered')
   if ($r.code -eq 0) { @($r.out) | Where-Object { "$_".Trim() } }
-  else { "업무 상태를 진행 중으로 되돌리지 못했어요(update_task로 직접 바꿔요): $((@($r.err) | Select-Object -Last 1))" }
+  else { "업무 상태를 진행으로 되돌리지 못했어요(update_work로 직접 바꿔요): $((@($r.err) | Select-Object -Last 1))" }
 }
 
 function Send-Worker([string]$Id, [string]$Message, [string]$MessageFile) {

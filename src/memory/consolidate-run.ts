@@ -22,7 +22,8 @@ import { PROJECT_ROOT } from '../core/config.ts';
 import { nowIso } from '../core/kst-time.ts';
 import { scriptPath } from '../core/paths.ts';
 import { finishJob, jobFailedWithin, jobRunning, readJob, type JobRecord } from '../staff/job-record.ts';
-import { runJobScript, stripSessionLine } from '../staff/launch.ts';
+import { runJobScript, sessionIdOf, stripSessionLine } from '../staff/launch.ts';
+import { archiveStaffTranscripts } from '../staff/transcript-archive.ts';
 import { transaction } from '../store/schema.ts';
 import type { Store } from '../store/store.ts';
 import { fixStaffFolder, readStaff, recordStaffRun, staffInstructions, type StaffConfig } from '../staff/staff.ts';
@@ -30,6 +31,8 @@ import { saveConsolidateReport, type ConsolidateReport } from './consolidate-not
 import { readTally, startTally, tallyLine, todoSection } from './consolidate-tally.ts';
 import { missedAnswers, missedSection } from './missed-answers.ts';
 import { CLI, STAFF } from '../core/names.ts';
+import { topicLines } from './topic-summary.ts';
+import { reviewSection } from './consolidate-review.ts';
 
 export const CONSOLIDATE_STAFF = STAFF.memoryConsolidation;
 const CONSOLIDATE_JOB_KEY = 'consolidate_job';
@@ -60,6 +63,14 @@ export function consolidateFailedRecently(store: Store, now = Date.now()): boole
 export function consolidatePrompt(root = PROJECT_ROOT): string {
   return staffInstructions(staff(root), root).trim();
 }
+
+/** The topic summary step's instructions, beside the procedure (references/topic-summary.md of the consolidate skill). */
+export const TOPIC_SUMMARY_FILE = '.agents/skills/consolidate/references/topic-summary.md';
+export function topicSummaryPrompt(root = PROJECT_ROOT): string {
+  return staffInstructions({ ...staff(root), instructions: TOPIC_SUMMARY_FILE }, root).trim();
+}
+/** A list_topics line that asks for a summary to be written. */
+const SUMMARY_DUE = /→ (새로 만듦|다시 씀)$/;
 
 /**
  * Claims the start: in one transaction, nothing running → this run's record. Returns the record, or null when another
@@ -95,11 +106,14 @@ export async function runConsolidate(
   startTally(store);
   const file = path.join(os.tmpdir(), `secretary-consolidate-${process.pid}.txt`);
   let report: ConsolidateReport;
+  let sessionId: string | undefined;
   try {
     // Its folder and role (workspaces/_staff/memory-consolidation) are made here when missing, so a new install needs no step first.
     fixStaffFolder(w);
     fs.writeFileSync(file, consolidatePrompt(), 'utf8');
-    const out = stripSessionLine(await run(file, w));
+    const raw = await run(file, w);
+    sessionId = sessionIdOf(raw);
+    const out = stripSessionLine(raw);
     const through = store.consolidatedThrough();
     report =
       through > fromLogId
@@ -110,11 +124,19 @@ export async function runConsolidate(
   } finally {
     fs.rmSync(file, { force: true });
   }
+  // The topic summaries in a run of their own (runTopicSummaryStep).
+  if (report.ok) {
+    const summaries = await runTopicSummaryStep(store, run, w);
+    if (summaries) report.text += `\n\n${summaries}`;
+  }
   const tally = readTally(store);
   report.text += `\n\n${tallyLine(tally)}`;
   // Rest to-dos to check and the run's look at the to-dos only words can tell (counted from the DB, not by the model).
   const todos = todoSection(store, tally);
   if (todos) report.text += `\n\n${todos}`;
+  // What the review found and how the run answered (memory/consolidate-review.ts): a problem not taken is the secretary's to look at.
+  const reviewed = reviewSection(tally);
+  if (reviewed) report.text += `\n\n${reviewed}`;
   // Answers to labelled questions this run read that still have no memory after the model looked again
   // (memory/missed-answers.ts): listed and counted by the program for the secretary.
   if (report.throughLogId > fromLogId) {
@@ -123,8 +145,34 @@ export async function runConsolidate(
   }
   const done = finishJob(store, CONSOLIDATE_JOB_KEY, job, report.ok, report.ok ? undefined : report.text.slice(0, 300));
   saveConsolidateReport(store, report);
-  recordStaffRun(w, { at: report.at, by, ok: report.ok, fromLogId, throughLogId: report.throughLogId, ms: done.ms, pid: process.pid });
+  recordStaffRun(w, { at: report.at, by, ok: report.ok, fromLogId, throughLogId: report.throughLogId, ms: done.ms, pid: process.pid, ...(sessionId ? { sessionId } : {}) });
+  // Claude Code removes transcripts after 30 days; a copy keeps a run's tool calls and verdicts to look at later.
+  // The reviewer's sessions too (what it looked up before it judged), beside the review record (memory/consolidate-review.ts reviewLog).
+  for (const who of [() => w, () => readStaff(STAFF.memoryReview)]) {
+    try {
+      archiveStaffTranscripts(who());
+    } catch {}
+  }
   return { report };
+}
+
+/**
+ * The topic summaries in a run of their own, only when a topic is due (topicLines): the main run's long context made
+ * each summary step cost as much as half the run (2026-11-22 measure), and most runs have no topic due. Returns the
+ * report's lines for it ('' when no topic was due). Also run alone by the evaluation (memory-eval --summary-from).
+ */
+export async function runTopicSummaryStep(store: Store, run: (promptFile: string, w: StaffConfig) => Promise<string>, w = staff()): Promise<string> {
+  if (!topicLines(store).some((l) => SUMMARY_DUE.test(l))) return '';
+  const file = path.join(os.tmpdir(), `secretary-topic-summary-${process.pid}.txt`);
+  try {
+    fs.writeFileSync(file, topicSummaryPrompt(), 'utf8');
+    const out = stripSessionLine(await run(file, w));
+    return `주제 요약(따로 돈 단계):\n${out.trim()}`;
+  } catch (err) {
+    return `주제 요약 단계 실패: ${(err as Error).message.slice(0, 300)}`;
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
 }
 
 function runConsolidateJob(promptFile: string, w: StaffConfig): Promise<string> {
@@ -132,7 +180,7 @@ function runConsolidateJob(promptFile: string, w: StaffConfig): Promise<string> 
 }
 
 /**
- * /consolidate: starts the run in a detached process (like the board rewrite) and returns at once. The child claims
+ * /consolidate: starts the run in a detached process and returns at once. The child claims
  * the start itself; a run already going is told here and nothing is started.
  */
 export function spawnConsolidate(store: Store): { started: boolean; pid?: number; running?: ConsolidateJob } {

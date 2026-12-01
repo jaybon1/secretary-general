@@ -131,6 +131,30 @@ export function readUsage(provider: string, dir = USAGE_DIR, d: AccountDeps = {}
   return readJsonFile<UsageState>(usageFile(provider, dir, d));
 }
 
+/**
+ * Whether the usage guard (scripts/usage/usage-guard.mjs) would stop work on `provider` now, and why: the same rule read
+ * from the same files (a subscription login, not switched off or lifted, a reading under 30 minutes old, the week or the
+ * 5 hours at the limit and not yet reset). For a program that starts a model run itself (the secretary's wake,
+ * secretary-notices) and must not start one the guard would stop; it never lifts the guard. null: not stopped.
+ */
+export function guardHit(
+  provider = currentProvider(),
+  o: { now?: number; dir?: string; env?: NodeJS.ProcessEnv; offFiles?: string[]; account?: AccountDeps } = {},
+): { label: '주간' | '5시간'; pct: number; resetsAt?: string } | null {
+  const env = o.env ?? process.env;
+  const now = o.now ?? Date.now();
+  const dir = o.dir ?? USAGE_DIR;
+  if (!onSubscription(env) || guardOff(o.offFiles)) return null;
+  if (now < readOverrideUntil(provider, dir, o.account)) return null;
+  const s = readUsage(provider, dir, o.account) as (UsageState & { week_pct?: number | null; week_resets_at?: string | null }) | null;
+  if (!s || !(now - Date.parse(s.updated_at) < 30 * 60_000)) return null;
+  const limit = Number(env.SECRETARY_USAGE_GUARD_PCT ?? 90);
+  const over = (pct: number, resetsAt?: string | null) => pct >= limit && !(resetsAt && now >= Date.parse(resetsAt));
+  if (over(s.week_pct ?? 0, s.week_resets_at)) return { label: '주간', pct: s.week_pct ?? 0, ...(s.week_resets_at ? { resetsAt: s.week_resets_at } : {}) };
+  if (over(s.five_hour_pct, s.resets_at)) return { label: '5시간', pct: s.five_hour_pct, ...(s.resets_at ? { resetsAt: s.resets_at } : {}) };
+  return null;
+}
+
 /** Provider this session runs on; the b server (remote-server.ps1 -Provider) passes it down as SECRETARY_PROVIDER. */
 export function chatProvider(env = process.env): string {
   return currentProvider(env);

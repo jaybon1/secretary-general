@@ -33,14 +33,17 @@ export function statusText(d: Collected): string {
   );
   section('업무 칸반', d.kanban, (cols) => {
     L.push('  ' + cols.map((c) => `${c.label} ${c.total}`).join(' · '));
-    for (const c of cols) if (c.status === 'ready' || c.status === 'running' || c.status === 'asking' || c.status === 'failed') c.items.forEach((x) => L.push(`  - ${c.label}: #${x.id} ${x.title} (${x.ws})`));
+    for (const c of cols) if (c.status === '할 일' || c.status === '진행' || c.status === '사용자 차례') c.items.forEach((x) => L.push(`  - ${c.label}: #${x.id} ${x.title} (${x.ws})`));
     cols
-      .filter((c) => c.status === 'done')
+      .filter((c) => c.status === '완료')
       .flatMap((c) => c.items.slice(0, 3))
-      .forEach((x) => L.push(`  - 최근 끝남: #${x.id} ${x.title} (${x.updatedAt})`));
+      .forEach((x) => L.push(`  - 최근 완료: #${x.id} ${x.title} (${x.updatedAt})`));
   });
   section('예약 작업', d.schedules, (s) =>
     none(s, (x) => L.push(`  ${x.name}: 다음 ${x.next ? `${x.next}(${x.nextLeft ?? '곧'})` : '없음'}, 마지막 ${x.last ?? '기록 없음'} ${x.result}`)),
+  );
+  section('알림 검사가 맞게 걸린 비율(최근 30일)', d.warnPrecision, (rows) =>
+    none(rows, (x) => L.push(`  ${x.name}(${x.check}): 걸림 ${x.caught} · 맞음 ${x.fixed} · 안 고침 ${x.unfixed} · ${x.pct === null ? '판정 없음' : `맞음 비율 ${x.pct}%`}${x.open ? ` · 판정 전 ${x.open}` : ''}`)),
   );
   return L.join('\n');
 }

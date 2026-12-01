@@ -1,5 +1,4 @@
 ﻿# 업무 세션을 백그라운드 Claude Code 세션(claude --bg)으로 시작한다.
-# 데스크톱 앱의 start_session을 쓸 수 없을 때(원격으로 받은 지시, 앱이 아닌 세션) 쓰는 대체 경로.
 # 업무 세션은 공급자와 상관없이 Remote Control에 붙이지 않아 다른 기기의 세션 목록에 나타나지 않는다(2026-10-23 결정).
 # 진행(쉼·[질문]·끝남)은 비서가 watch-worker.ps1 하나로 받아 전하고, 업무 세션에 보내는 글은 늘 send-worker.ps1로 보낸다.
 # 출력 끝의 "backgrounded · <짧은 id> · <이름>"에서 id를 session_ref로 기록한다. 출력 보기: worker-logs.ps1

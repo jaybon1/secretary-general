@@ -11,13 +11,12 @@
  *   있고, 표시 뒤로 잘린 갈래에 이어 쓴 줄이 없을 때만 믿는다.
  *
  * 지우기는 "비서 대화 삭제"와 같은 길(log/purge.ts deleteLogRows)로 한다: 지운 줄은 `backups/error/`의 격리 DB에 쌓이고
- * (DB 전체 백업은 하지 않는다), 다시 들어오지 않게 막고, 파일에 남은 흔적을 지우고, 그 줄을 읽은 상황판은 비워
- * 다시 쓰게 하고, 그 줄에서 나온 남은 질문은 뺀다. 다른 점은 대상을 고르는 법뿐이다.
+ * (DB 전체 백업은 하지 않는다), 다시 들어오지 않게 막고, 파일에 남은 흔적을 지우고, 그 줄에서 나온 남은 질문은
+ * 뺀다(상황판은 보여 줄 때 DB에서 바로 만들어 남겨 둔 글이 없다). 다른 점은 대상을 고르는 법뿐이다.
  * 그 턴에 저장된 기억(턴에 이어진 것, 그리고 갈래 안 remember 결과에 적힌 번호)은 무효 처리하고, 번호는 다음
  * 질문의 <secretary-rewind> 알림으로 한 번 알린다. Stop 훅(ingestTranscript)과 질문 훅(기억 주입보다 먼저)에서 돈다.
  */
 import fs from 'node:fs';
-import { boardReflects } from '../store/board-state.ts';
 import { dropQuestionsFrom } from '../store/open-questions.ts';
 import { parseTranscriptLine } from './transcript-entries.ts';
 import { deleteLogRows } from './log-delete.ts';
@@ -194,8 +193,6 @@ export interface RewindPlan {
   rows: LogRowInfo[];
   /** Still-valid memories that would be invalidated. */
   memoryIds: number[];
-  /** Whether the board has read these rows (it is emptied for a rewrite). */
-  boardReset: boolean;
   /** Open questions asked in these rows (they leave the list). */
   questions: string[];
 }
@@ -214,7 +211,7 @@ export interface RewindResult extends RewindPlan {
  * dryRun only reports; keepMemories deletes the rows but leaves the memories as they are.
  */
 export function cleanRewound(store: Store, transcriptPath: string, opts: { dryRun?: boolean; keepMemories?: boolean } = {}): RewindResult {
-  const empty: RewindResult = { branches: [], rows: [], memoryIds: [], boardReset: false, questions: [], forgotten: [] };
+  const empty: RewindResult = { branches: [], rows: [], memoryIds: [], questions: [], forgotten: [] };
   let text: string;
   try {
     text = fs.readFileSync(transcriptPath, 'utf8');
@@ -242,7 +239,6 @@ export function cleanRewound(store: Store, transcriptPath: string, opts: { dryRu
     branches,
     rows,
     memoryIds: [...memoryIds].sort((a, b) => a - b),
-    boardReset: ids.length > 0 && boardReflects(store, ids[0]),
     questions: dropQuestionsFrom(store, ids, true),
   };
   const fresh = branches.filter((b) => !store.getMeta(DONE_PREFIX + b.root));
@@ -255,7 +251,7 @@ export function cleanRewound(store: Store, transcriptPath: string, opts: { dryRu
     const pending = store.getJson<number[]>(NOTICE_KEY) ?? [];
     store.setJson(NOTICE_KEY, [...new Set([...pending, ...forgotten])]);
   }
-  return { ...plan, boardReset: done?.boardReset ?? false, questions: done?.questions ?? [], quarantine: done?.quarantine || undefined, forgotten };
+  return { ...plan, questions: done?.questions ?? [], quarantine: done?.quarantine || undefined, forgotten };
 }
 
 /** Prompt hook, before memories are injected: clean this session's transcript, then report forgotten memories once. */

@@ -1,6 +1,6 @@
 /**
  * 할 일 기억(memories.kind='action')의 주인·기한·조건(memory_actions, 옮기기 19)을 읽고 쓰는 함수들. 기억 표는 고치지 않고 이 표가
- * 기억 번호로 붙는다. 할 일 요약(기능 todo-summary)·상황판 담당·기억 정리 담당·remember 도구·action-set 명령이 함께 쓴다.
+ * 기억 번호로 붙는다. 할 일 요약(기능 todo-summary)·기억 정리 담당·remember 도구·마감 도구·action-set 명령이 함께 쓴다.
  * Store(store/store.ts)가 이 함수들을 묶어 메서드로 내놓는다.
  */
 import type { DatabaseSync } from 'node:sqlite';
@@ -43,6 +43,8 @@ export interface MemoryAction {
   done_at: string | null;
   /** The local date ("YYYY-MM-DD") the secretary looks at it again (reviewTarget only; null for the others). */
   review_at: string | null;
+  /** The work (works.id) this to-do belongs to, if any (migration 28). */
+  work_id: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -112,7 +114,7 @@ export function dueDate(due: string): string {
 }
 
 /**
- * A condition as written on a command line or by the board model: "task_done:<업무 번호>", "commit_in_main:<커밋 해시>",
+ * A condition as written on a command line: "task_done:<업무 번호>", "commit_in_main:<커밋 해시>",
  * "question_answered:B", "date:2026-11-20", "text:…". Throws on an unknown kind or an empty value.
  */
 export function parseCondition(text: string): ActionCondition {
@@ -122,7 +124,7 @@ export function parseCondition(text: string): ActionCondition {
   return checkCondition({ kind, value: m[2] });
 }
 
-/** The value checked for its kind (task_done a number, commit_in_main a hash, date a date, question_answered a label or row id). */
+/** The value checked for its kind (task_done a works id, commit_in_main a hash, date a date, question_answered a label or row id). */
 export function checkCondition(c: ActionCondition): ActionCondition {
   const value = c.value.trim();
   const bad = (what: string) => new Error(`조건 ${c.kind}의 값이 ${what}이 아님: ${value}`);
@@ -166,15 +168,16 @@ const STATE_WORDS: Record<ActionState, string> = { waiting: '기다림', met: '�
 
 /**
  * An action's values in one place, owner → due date → condition (with its state) → the "seems done" mark, so the readers
- * (recall, list_memories and the injected memories at the line's end; the board rewrite's list of live actions,
- * session-continuity/board-todos.ts) cannot drift apart. One form for all, with full dates (the user's call, 2026-11-14):
+ * (recall, list_memories and the injected memories at the line's end; the live to-do lists, todo-summary/todo-summary.ts
+ * todoListLines, memory/talk-todos.ts) cannot drift apart. One form for all, with full dates (the user's call, 2026-11-14):
  * "사용자 · 기한 2026-11-20 · 조건 업무 3 끝남 (기다림) · 끝난 듯 표시됨", a due time as "기한 2026-11-21 15:00".
  */
 export function actionNote(r: MemoryAction): string {
   const bits = [r.owner === 'user' ? '사용자' : '비서'];
   if (r.due_at) bits.push(`기한 ${DATE.test(r.due_at) ? r.due_at : formatLocal(r.due_at)}`);
   if (r.cond_kind) bits.push(`조건 ${conditionText(r.cond_kind, r.cond_value)} (${STATE_WORDS[r.state]})`);
-  if (r.review_at) bits.push(`다시 볼 날 ${r.review_at}`);
+  // A date the program gave (none was passed) is marked so: a reader that looks for it in the talk finds nothing there.
+  if (r.review_at) bits.push(`다시 볼 날 ${r.review_at}${r.created_at && r.review_at === defaultReview(r.created_at) ? '(프로그램이 붙임)' : ''}`);
   if (r.done_at) bits.push('끝난 듯 표시됨');
   return bits.join(' · ');
 }
@@ -190,13 +193,15 @@ export interface ActionInput {
   /** A condition, or null to clear it (the state goes back to waiting). */
   condition?: ActionCondition | null;
   state?: ActionState;
-  /** Clears the board model's "seems done" mark. */
+  /** Clears the "seems done" mark (the memory consolidation's, or an older board model's). */
   clearDone?: boolean;
   /**
    * The review date (normalizeReview), only for a reviewTarget to-do; left out (or null) keeps the one it has, or gives
    * a new one REVIEW_DAYS after the memory was made. A to-do that stops being a target loses it.
    */
   review?: string | null;
+  /** The work (works.id) it belongs to, or null to untie it; left out keeps the one it has. */
+  workId?: number | null;
   /** Who set it: secretary, board, consolidation, hook, cli. */
   by: string;
   logId?: number | null;
@@ -222,6 +227,10 @@ export function setAction(db: DatabaseSync, memoryId: number, input: ActionInput
   const target = reviewTarget({ owner, due_at: due, cond_kind: cond?.kind ?? null });
   if (input.review && !target) throw new Error(`다시 볼 날은 기한 없는 비서 할 일 가운데 글 조건이거나 조건이 없는 것에만 붙인다(#${memoryId})`);
   const review = target ? (input.review ? normalizeReview(input.review) : (old?.review_at ?? defaultReview(m.created_at))) : null;
+  const workId = input.workId === undefined ? (old?.work_id ?? null) : input.workId;
+  // A DB before migration 28 (a migration test writing at an older schema) has no work_id: written only where it is.
+  const withWork = !!db.prepare("SELECT 1 FROM pragma_table_info('memory_actions') WHERE name = 'work_id'").get();
+  if (workId !== null && (!withWork || !db.prepare('SELECT 1 FROM works WHERE id = ?').get(workId))) throw new Error(`업무 #${workId}이 없음(할 일 #${memoryId}에 잇지 않음)`);
   const row = {
     owner,
     due_at: due,
@@ -235,17 +244,27 @@ export function setAction(db: DatabaseSync, memoryId: number, input: ActionInput
     done_at: input.clearDone ? null : (old?.done_at ?? null),
   };
   db.prepare(
-    `INSERT INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, review_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO memory_actions (memory_id, owner, due_at, cond_kind, cond_value, state, marked_by, marked_at, marked_log_id, done_log_id, done_at, review_at, ${withWork ? 'work_id, ' : ''}created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${withWork ? '?, ' : ''}?, ?)
      ON CONFLICT (memory_id) DO UPDATE SET owner = excluded.owner, due_at = excluded.due_at, cond_kind = excluded.cond_kind,
        cond_value = excluded.cond_value, state = excluded.state, marked_by = excluded.marked_by, marked_at = excluded.marked_at,
        marked_log_id = excluded.marked_log_id, done_log_id = excluded.done_log_id, done_at = excluded.done_at,
-       review_at = excluded.review_at, updated_at = excluded.updated_at`,
-  ).run(memoryId, row.owner, row.due_at, row.cond_kind, row.cond_value, row.state, row.marked_by, row.marked_at, row.marked_log_id, row.done_log_id, row.done_at, review, old?.created_at ?? now, now);
+       review_at = excluded.review_at, ${withWork ? 'work_id = excluded.work_id, ' : ''}updated_at = excluded.updated_at`,
+  ).run(memoryId, row.owner, row.due_at, row.cond_kind, row.cond_value, row.state, row.marked_by, row.marked_at, row.marked_log_id, row.done_log_id, row.done_at, review, ...(withWork ? [workId] : []), old?.created_at ?? now, now);
   return getAction(db, memoryId)!;
 }
 
-/** The board model's "seems done" on an action (only shown; the secretary checks and closes the memory). */
+/**
+ * An action's row put back as it was (the answer tool taking back a review date or an unmark it set: answer-compose/
+ * memory-actions.ts). Its marks, done mark and review date return; the row is otherwise left.
+ */
+export function restoreActionRow(db: DatabaseSync, row: MemoryAction): void {
+  db.prepare(
+    `UPDATE memory_actions SET state = ?, marked_by = ?, marked_at = ?, marked_log_id = ?, done_log_id = ?, done_at = ?, review_at = ?, updated_at = ? WHERE memory_id = ?`,
+  ).run(row.state, row.marked_by, row.marked_at, row.marked_log_id, row.done_log_id, row.done_at, row.review_at, nowIso(), row.memory_id);
+}
+
+/** A model's "seems done" on an action (the memory consolidation's: only shown; the secretary checks and closes the memory). */
 export function markActionDone(db: DatabaseSync, memoryId: number, logId: number | null): boolean {
   return Number(db.prepare('UPDATE memory_actions SET done_log_id = ?, done_at = ?, updated_at = ? WHERE memory_id = ? AND done_at IS NULL').run(logId, nowIso(), nowIso(), memoryId).changes) > 0;
 }

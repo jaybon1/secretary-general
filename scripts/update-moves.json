@@ -8,5 +8,10 @@
     "src/workspace/aux-folders.ts": "src/setup/aux-folders.ts",
     "src/setup/skill-links.ts": "src/workspace/skill-links.ts"
   },
+  "v0.14.0": {
+    "src/store/workspaces-tasks.ts": "src/store/workspaces.ts",
+    "src/workspace/task-update.ts": "src/workspace/work-update.ts",
+    "test/main-agenda.test.ts": "test/works.test.ts"
+  },
   "scheduledTasks": {}
 }

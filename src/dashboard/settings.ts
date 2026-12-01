@@ -8,7 +8,7 @@
  *              PC's tailnet address "100.x.x.x" for the plain http address on other devices
  *   port       default 8790
  *   publicUrl  the address phones open, e.g. "https://<device>.<tailnet>.ts.net" (Tailscale Serve): `urls` prints it
- *   recentDone how many finished, cancelled and failed tasks the board shows (default 8)
+ *   recentDone how many done and cancelled works the board shows per column (default 8)
  *   refreshSec page refresh (default 30)
  *   share      { name: folder } read-only result folders under /share/<name>/ (a relative folder is from the secretary
  *              folder; null drops a default). Default: ai-agent = the secretary's parent folder only (inbox and notes

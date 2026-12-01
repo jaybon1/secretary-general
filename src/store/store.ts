@@ -1,28 +1,35 @@
 /**
- * 비서 DB의 진입점: Store 클래스가 갈래별 파일(기억 memories, 대화 기록 conversation-log, 주요 현안 main-agenda,
- * 공간·업무 workspaces-tasks, meta·사용량 meta-usage, 할 일 값 memory-actions, 캘린더 일정 calendar-events)의 함수를 메서드로 묶는다. 바깥은 여기서만 가져다 쓴다.
+ * 비서 DB의 진입점: Store 클래스가 갈래별 파일(기억 memories, 대화 기록 conversation-log, 업무·주요 현안 works,
+ * 공간 workspaces, meta·사용량 meta-usage, 할 일 값 memory-actions, 캘린더 일정 calendar-events)의 함수를 메서드로 묶는다. 바깥은 여기서만 가져다 쓴다.
  */
 import type { DatabaseSync } from 'node:sqlite';
-import * as mainAgendaDb from './main-agenda.ts';
-import type { MainAgenda, MainAgendaState } from './main-agenda.ts';
+import * as worksDb from './works.ts';
+import type { NewWork, WorkEvent, WorkEventKind, WorkFilter, WorkPatch, WorkStatus, WorkWithWorkspace } from './works.ts';
 import * as logDb from './conversation-log.ts';
 import type { LogEntry, LogRowInfo } from './conversation-log.ts';
 import * as memoryDb from './memories.ts';
 import type { AnswerReason, AnswerReasonKind, Memory, MemoryKind, NewMemory, Profile } from './memories.ts';
 import * as metaDb from './meta-usage.ts';
 import * as titleDb from './user-title.ts';
-import * as workDb from './workspaces-tasks.ts';
-import type { Task, TaskStatus, TaskWithWorkspace, Workspace, WorkspaceKind } from './workspaces-tasks.ts';
+import * as workDb from './workspaces.ts';
+import type { Workspace, WorkspaceKind } from './workspaces.ts';
 import * as guardDb from './mistake-guards.ts';
 import * as actionDb from './memory-actions.ts';
 import type { ActionInput, CloseKind, LiveAction, MemoryAction } from './memory-actions.ts';
 import * as calendarDb from './calendar-events.ts';
 import type { CalendarEvent } from './calendar-events.ts';
-import type { GuardHit, Mistake, MistakeCause, NewMistake, TurnTools } from './mistake-guards.ts';
+import * as noticeDb from './secretary-notices.ts';
+import type { NewNotice, NoticeStatus, SecretaryNotice } from './secretary-notices.ts';
+import type { GuardHit, Mistake, MistakeCause, NewMistake, TurnTools, WarnOutcome } from './mistake-guards.ts';
 
 export {
   ANSWER_REASON_KINDS,
   MEMORY_KINDS,
+  MEMORY_ORIGINS,
+  ORIGIN_WORDS,
+  evidenceOf,
+  guessOrigin,
+  type MemoryOrigin,
   MemoryRaceError,
   SUMMARY_MIN_MEMORIES,
   normalizeTags,
@@ -35,7 +42,29 @@ export {
   type Profile,
 } from './memories.ts';
 export { SUMMARY_SPLIT_TOPICS, TOPIC_SPLIT, tagList, topicKey } from './tag-names.ts';
-export { MAIN_AGENDA_CHECK, MAIN_AGENDA_LIMITS, MAIN_AGENDA_STATES, renderMainAgenda, type MainAgenda, type MainAgendaState } from './main-agenda.ts';
+export {
+  OPEN_STATUSES,
+  REPORTED_EVENT_KINDS,
+  WORK_EVENT_KINDS,
+  WORK_EXECUTORS,
+  WORK_STATUSES,
+  isClosed,
+  metaOf,
+  renderMainAgenda,
+  workNote,
+  changedState,
+  workState,
+  type NewWork,
+  type Work,
+  type WorkEvent,
+  type WorkEventKind,
+  type WorkExecutor,
+  type WorkFilter,
+  type WorkPatch,
+  type WorkState,
+  type WorkStatus,
+  type WorkWithWorkspace,
+} from './works.ts';
 export type { LogEntry, LogRowInfo } from './conversation-log.ts';
 export {
   MISTAKE_CAUSES,
@@ -46,6 +75,8 @@ export {
   type MistakeFinder,
   type NewMistake,
   type TurnTools,
+  type WarnOutcome,
+  type WarnPrecision,
 } from './mistake-guards.ts';
 export {
   ACTION_COND_KINDS,
@@ -74,15 +105,8 @@ export {
   type MemoryAction,
 } from './memory-actions.ts';
 export type { CalendarEvent } from './calendar-events.ts';
-export {
-  TASK_STATUSES,
-  WORKSPACE_KINDS,
-  type Task,
-  type TaskStatus,
-  type TaskWithWorkspace,
-  type Workspace,
-  type WorkspaceKind,
-} from './workspaces-tasks.ts';
+export { NOTICE_KINDS, NOTICE_STATUSES, type NewNotice, type NoticeKind, type NoticeStatus, type SecretaryNotice } from './secretary-notices.ts';
+export { WORKSPACE_KINDS, type Workspace, type WorkspaceKind } from './workspaces.ts';
 
 export class Store {
   readonly db: DatabaseSync;
@@ -120,6 +144,10 @@ export class Store {
 
   supersedeWith(id: number, byId: number): boolean {
     return memoryDb.supersedeWith(this.db, id, byId);
+  }
+  /** A replaced or forgotten memory live again (memories.ts restoreMemory). */
+  restoreMemory(id: number): boolean {
+    return memoryDb.restoreMemory(this.db, id);
   }
 
   getMemory(id: number): Memory | undefined {
@@ -187,21 +215,6 @@ export class Store {
     return memoryDb.tagsOf(this.db, memoryId);
   }
 
-  /** New tags for a memory: indexed again, its vector dropped, off the list still to check. Returns the names kept. */
-  setMemoryTags(memoryId: number, tags: string[]): string[] {
-    return memoryDb.setMemoryTags(this.db, memoryId, tags);
-  }
-
-  /** `alias` read as `canonical` from now on, and on the memories that carry it. Returns the memories changed. */
-  mergeTags(alias: string, canonical: string): number[] {
-    return memoryDb.mergeTags(this.db, alias, canonical);
-  }
-
-  /** Live memories whose tag boundaries the migration split by spaces and no one has checked yet. */
-  tagChecksDue(limit: number): { due: Memory[]; left: number } {
-    return memoryDb.tagChecksDue(this.db, limit);
-  }
-
   /** Tags written again at the end of a live memory's content taken off (kept as tags); null when it has none. */
   stripTrailingTags(memoryId: number): { content: string; tags: string[] } | null {
     return memoryDb.stripTrailingTags(this.db, memoryId);
@@ -251,7 +264,7 @@ export class Store {
     return actionDb.getAction(this.db, memoryId);
   }
 
-  /** The board model's "seems done": shown only, the secretary checks and closes the memory. */
+  /** A model's "seems done" (the memory consolidation's): shown only, the secretary checks and closes the memory. */
   markActionDone(memoryId: number, logId: number | null): boolean {
     return actionDb.markActionDone(this.db, memoryId, logId);
   }
@@ -295,24 +308,60 @@ export class Store {
     return memoryDb.updateProfile(this.db, content, reason);
   }
 
-  // ---- main agenda (store/main-agenda.ts) -------------------------------------
+  // ---- works and the main agenda (store/works.ts) ----------------------------------
 
-  /** The board: each work's latest row, off-board states left out, in order of first appearance. */
-  mainAgenda(): MainAgenda[] {
-    return mainAgendaDb.mainAgenda(this.db);
+  /** A new work, and its steps (rows under it, in the order given) in the same transaction. */
+  createWork(w: NewWork, opts?: { steps?: Array<Omit<NewWork, 'parentId' | 'position'>>; actor?: string }): { work: WorkWithWorkspace; steps: WorkWithWorkspace[] } {
+    return worksDb.createWork(this.db, w, opts);
   }
 
-  /** Every change to one work, oldest first. */
-  mainAgendaHistory(name: string): MainAgenda[] {
-    return mainAgendaDb.mainAgendaHistory(this.db, name);
+  getWork(id: number): WorkWithWorkspace | undefined {
+    return worksDb.getWork(this.db, id);
   }
 
-  /**
-   * Adds, changes or removes (끝남/지움) one line of the board; the rest is untouched. Each call
-   * appends a row, so the history stays. Returns null when nothing changed.
-   */
-  setMainAgenda(input: { name: string; state: MainAgendaState; note?: string; sourceLogId?: number; seenId?: number }): MainAgenda | null {
-    return mainAgendaDb.setMainAgenda(this.db, input);
+  /** Only the given fields change (history rows for status, main agenda and reported events); undefined if there is no such work. */
+  updateWork(id: number, patch: WorkPatch, actor?: string): WorkWithWorkspace | undefined {
+    return worksDb.updateWork(this.db, id, patch, actor);
+  }
+
+  /** Most recently updated first. */
+  listWorks(f?: WorkFilter): WorkWithWorkspace[] {
+    return worksDb.listWorks(this.db, f);
+  }
+
+  /** The rows right under a work, in order. */
+  childWorks(id: number): WorkWithWorkspace[] {
+    return worksDb.childWorks(this.db, id);
+  }
+
+  /** The works a work sits under, nearest first. */
+  ancestorWorks(id: number): ReturnType<typeof worksDb.ancestorWorks> {
+    return worksDb.ancestorWorks(this.db, id);
+  }
+
+  /** A work's history, oldest first (the last `limit` rows when given). */
+  workEvents(workId: number, limit?: number): WorkEvent[] {
+    return worksDb.workEvents(this.db, workId, limit);
+  }
+
+  /** One history row; what the secretary writes is handled as it is written, a program's waits for the secretary. */
+  addWorkEvent(e: { workId: number; kind: WorkEventKind; status?: WorkStatus | null; text?: string; actor?: string; sourceLogId?: number | null }): WorkEvent {
+    return worksDb.addWorkEvent(this.db, e);
+  }
+
+  /** The history rows still waiting for the secretary (a program wrote them), oldest first, with their work's title and status. */
+  unhandledWorkEvents(limit?: number): ReturnType<typeof worksDb.unhandledWorkEvents> {
+    return worksDb.unhandledWorkEvents(this.db, limit);
+  }
+
+  /** History rows marked handled (those already handled are left as they are); returns how many changed. */
+  handleWorkEvents(ids: number[], at?: string): number {
+    return worksDb.handleWorkEvents(this.db, ids, at);
+  }
+
+  /** The main agenda: the works it is turned on for, oldest first. */
+  mainAgenda(): WorkWithWorkspace[] {
+    return worksDb.mainAgendaWorks(this.db);
   }
 
   // ---- raw log (store/conversation-log.ts) ----------------------------------------------
@@ -358,13 +407,23 @@ export class Store {
   }
 
   /** The most recently active session other than `excludeId`, with its last entry time. */
-  lastOtherSession(excludeId?: string): { session_id: string; last_at: string } | undefined {
-    return logDb.lastOtherSession(this.db, excludeId);
+  lastOtherSession(excludeId?: string, role?: 'user' | 'assistant'): { session_id: string; last_at: string } | undefined {
+    return logDb.lastOtherSession(this.db, excludeId, role);
+  }
+
+  /** Each of these sessions' newest conversation row time (sessions with none left out). */
+  lastLogAtBySession(ids: string[]): Map<string, string> {
+    return logDb.lastLogAtBySession(this.db, ids);
   }
 
   /** The last `n` entries of a session (id or 8-char prefix), oldest first. */
   sessionTail(sessionId: string, n: number, role?: 'user' | 'assistant'): LogEntry[] {
     return logDb.sessionTail(this.db, sessionId, n, role);
+  }
+
+  /** A session's last answer: its newest assistant row, the end-of-turn recap row passed over. */
+  lastAnswer(sessionId: string): LogEntry | undefined {
+    return logDb.lastAnswer(this.db, sessionId);
   }
 
   /** A session's entries with id in (afterId, beforeId), oldest first. */
@@ -405,7 +464,7 @@ export class Store {
     logDb.markConsolidated(this.db, throughLogId);
   }
 
-  // ---- delegated work (store/workspaces-tasks.ts) --------------------------------------
+  // ---- workspaces (store/workspaces.ts) ------- --------------------------------------
 
   createWorkspace(w: { kind: WorkspaceKind; name: string; title: string; purpose: string; folder: string; agents: string[] }): Workspace {
     return workDb.createWorkspace(this.db, w);
@@ -420,7 +479,7 @@ export class Store {
     return workDb.moveWorkspace(this.db, id, folder);
   }
 
-  /** Retires a workspace whose folder was moved aside to `folder`; its tasks keep pointing at it. */
+  /** Retires a workspace whose folder was moved aside to `folder`; its works keep pointing at it. */
   archiveWorkspace(id: number, folder: string): Workspace {
     return workDb.archiveWorkspace(this.db, id, folder);
   }
@@ -429,27 +488,9 @@ export class Store {
     return workDb.quickWorkspace(this.db);
   }
 
-  /** Workspaces still taking work, most recently used first, with how many tasks each has handled. */
-  listWorkspaces(): Array<Workspace & { task_count: number }> {
+  /** Workspaces still taking work, most recently used first, with how many works each has handled. */
+  listWorkspaces(): Array<Workspace & { work_count: number }> {
     return workDb.listWorkspaces(this.db);
-  }
-
-  createTask(t: { workspaceId: number; name: string; title: string; goal: string; outputDir: string }): Task {
-    return workDb.createTask(this.db, t);
-  }
-
-  getTask(id: number): TaskWithWorkspace | undefined {
-    return workDb.getTask(this.db, id);
-  }
-
-  /** Only the given fields change; returns undefined if there is no such task. */
-  updateTask(id: number, patch: { status?: TaskStatus; sessionRef?: string; result?: string }): TaskWithWorkspace | undefined {
-    return workDb.updateTask(this.db, id, patch);
-  }
-
-  /** Most recently updated first. */
-  listTasks(opts?: { status?: TaskStatus; workspaceId?: number; limit?: number }): TaskWithWorkspace[] {
-    return workDb.listTasks(this.db, opts);
   }
 
   // ---- the user's title (store/user-title.ts) --------------------------------------
@@ -526,6 +567,45 @@ export class Store {
     return metaDb.lastContextReset(this.db, sessionId);
   }
 
+  // ---- the secretary's notices (store/secretary-notices.ts) ------------------------------
+
+  /** Adds a notice row; a dedupe key the source already used gives the row already there (added: false). */
+  addNotice(n: NewNotice): { notice: SecretaryNotice; added: boolean } {
+    return noticeDb.addNotice(this.db, n);
+  }
+
+  getNotice(id: number): SecretaryNotice | undefined {
+    return noticeDb.getNotice(this.db, id);
+  }
+
+  /** Newest first. */
+  listNotices(opts?: { open?: boolean; source?: string; limit?: number }): SecretaryNotice[] {
+    return noticeDb.listNotices(this.db, opts);
+  }
+
+  updateNotice(id: number, patch: Parameters<typeof noticeDb.updateNotice>[2], now?: string): SecretaryNotice | undefined {
+    return noticeDb.updateNotice(this.db, id, patch, now);
+  }
+
+  /** Takes a row for delivery (true for one caller only, until `staleMs` passes). */
+  claimNotice(id: number, staleMs: number, now?: number): boolean {
+    return noticeDb.claimNotice(this.db, id, staleMs, now);
+  }
+
+  /** How far a record file was read into notice rows. */
+  noticeCursor(source: string): string | undefined {
+    return noticeDb.getCursor(this.db, source);
+  }
+
+  setNoticeCursor(source: string, through: string): void {
+    noticeDb.setCursor(this.db, source, through);
+  }
+
+  /** Rows with these statuses, oldest first. */
+  noticesWithStatus(statuses: NoticeStatus[]): SecretaryNotice[] {
+    return noticeDb.noticesWithStatus(this.db, statuses);
+  }
+
   // ---- mistake guards (store/mistake-guards.ts) -----------------------------------------
 
   /** One turn's tool names and check results (the Stop hook, when the turn really ends). */
@@ -540,6 +620,16 @@ export class Store {
 
   guardHitSummary(since: string): ReturnType<typeof guardDb.guardHitSummary> {
     return guardDb.guardHitSummary(this.db, since);
+  }
+
+  /** How one turn's Stop warnings came out, by check (stop-guard.ts, once the answer after their notice ends). */
+  markWarnOutcomes(sessionId: string, turnUuid: string, outcomes: Record<string, WarnOutcome>): number {
+    return guardDb.markWarnOutcomes(this.db, sessionId, turnUuid, outcomes);
+  }
+
+  /** Per Stop warning since a time: turns caught, set right next, not set right (list_mistakes, the dashboard). */
+  warnPrecision(since: string): ReturnType<typeof guardDb.warnPrecision> {
+    return guardDb.warnPrecision(this.db, since);
   }
 
   recordMistake(m: NewMistake): Mistake {

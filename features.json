@@ -14,22 +14,21 @@
         "src/hooks/session-start.ts",
         "src/staff/job-record.ts",
         "src/log/",
-        "src/mcp/main-agenda-tools.ts",
         "src/mcp/tool-common.ts",
         "src/mcp/memory-tools.ts",
         "src/mcp/server.ts",
         "src/memory/duplicate-check.ts",
+        "src/memory/memory-calls.ts",
         "src/memory/prev-answer-search.ts",
         "src/memory/recall.ts",
         "src/memory/source-quote.ts",
         "src/memory/memory-cleanup.ts",
-        "src/memory/tag-boundaries.ts",
         "src/semantic-search/",
         "src/store/",
         "scripts/lib/common.ps1",
         "scripts/lib/this-secretary.ps1",
         "scripts/semantic-search/",
-        "test/main-agenda.test.ts",
+        "test/works.test.ts",
         "test/db.test.ts",
         "test/duplicate.test.ts",
         "test/semantic-search-outage.test.ts",
@@ -59,7 +58,7 @@
         "all-secretaries.local.example.json"
       ],
       "checks": ["db", "npm-packages", "semantic-search-model"],
-      "notices": ["memory-core", "rewind", "purge", "stop-hook-error"],
+      "notices": ["memory-core", "rewind", "purge"],
       "scheduledTasks": [],
       "rules": ["## 언제 `remember` 하는가"],
       "thisSecretary": {
@@ -102,11 +101,10 @@
     },
     {
       "id": "session-continuity",
-      "description": "상황판, 세션 사이 이어가기(남은 질문), 컨텍스트 크기 알림, 세션 이관(session-handoff)",
+      "description": "상황판(새 세션·/clear·압축 뒤 첫 질문에 프로그램이 DB에서 바로 만듦: 직전 대화의 마지막 말·마지막 답·그 뒤 원문, 열린 업무, 비서 할 일, 모델 호출 없음), 세션 사이 이어가기(남은 질문), 컨텍스트 크기 알림, 세션 이관(session-handoff)",
       "core": true,
       "files": [
         "src/session-continuity/",
-        "src/staff/situation-board.json",
         "src/hooks/context-size-nudge.ts",
         ".agents/skills/session-handoff/",
         ".agents/hook-notices/situation-board.md",
@@ -128,10 +126,23 @@
         "src/memory/consolidate-run.ts",
         "src/memory/consolidate-tally.ts",
         "src/memory/consolidate-verdicts.ts",
+        "src/memory/label-words.ts",
+        "src/memory/kept-values.ts",
+        "src/memory/decision-cells.ts",
+        "src/memory/todo-cells.ts",
+        "src/memory/talk-todos.ts",
+        "src/memory/consolidate-review.ts",
+        "src/memory/consolidate-settings.ts",
+        "src/memory/boilerplate.ts",
+        "src/memory/saved-turns.ts",
+        "src/staff/compact-turns.ts",
+        "src/memory/topic-summary.ts",
         "src/memory/memory-pairs.ts",
         "src/memory/missed-answers.ts",
         "src/mcp/consolidate-tools.ts",
         "src/staff/memory-consolidation.json",
+        "src/staff/memory-review.json",
+        "src/staff/transcript-archive.ts",
         ".agents/skills/consolidate/",
         ".agents/hook-notices/memory-consolidation-report.md",
         "test/consolidate.test.ts",
@@ -144,8 +155,18 @@
       "rules": ["`<secretary-consolidate-report>`에 정리 보고를 붙인다"]
     },
     {
+      "id": "secretary-notices",
+      "description": "비서 알림 표: 예약 작업·스크립트·감시·훅 기록이 비서에게 알릴 것을 비서 DB의 secretary_notices 표에 한 줄씩 모은다(node src/cli.ts secretary-notice add|list|show|ack|deliver|claim|alive). 깨우기(wake)는 가장 최근에 활동한 비서 세션을 깨우고(기능 notice-wake, 못 깨우면 쉬는 시간 작업이 사용량이 풀린 뒤 한 번 더, 그래도 안 되면 폰 통로와 다음 질문), 알림만(notify)은 다음 질문 때 질문 훅이 붙인다(폰으로는 phone-push 설정의 noticeSources에 든 출처만, 기본은 작업 멈춤 job-stall). 사용자 확인이 필요한 줄(도구 업데이트 점검, DB 백업 밀림, 같은 훅 실패 7일 3번)은 ack로 닫을 때까지 질문마다 다시 붙는다. 기억 정리 끝·도구 업데이트 점검·작업 멈춤·DB 백업 밀림·훅 실패가 이 표를 쓴다",
+      "core": true,
+      "files": ["src/secretary-notices/", ".agents/hook-notices/secretary-notices.md", "test/secretary-notices.test.ts"],
+      "checks": [],
+      "notices": ["secretary-notices"],
+      "scheduledTasks": [],
+      "rules": []
+    },
+    {
       "id": "delegate",
-      "description": "일 맡기기: 작업 공간(공간 도구가 비서 폴더를 찾는 secretary-link.local.json), 백그라운드 업무 세션과 모니터링, run-job, 공급자 고르기, 작업 멈춤 기록(작업 도구가 멈춘 작업을 끊고 비서 기록 폴더 job-stalls.jsonl에 남긴 줄: 업무 모니터링이 알리고 같은 작업이 연달아 두 번 멈추면 비서를 깨우며, 질문 훅이 아직 안 알린 줄을 붙임)",
+      "description": "일 맡기기: 작업 공간(공간 도구가 비서 폴더를 찾는 secretary-link.local.json), 백그라운드 업무 세션과 모니터링, run-job, 공급자 고르기, 작업 멈춤 기록(작업 도구가 멈춘 작업을 끊고 비서 기록 폴더 job-stalls.jsonl에 남긴 줄: 업무 모니터링이 알리고 같은 작업이 연달아 두 번 멈추면 비서를 깨우며, 질문 훅이 아직 안 알린 줄을 붙임), 업무 장부의 처리 안 된 이력(감시 프로그램·쉬는 시간 작업이 쓴 것)을 턴의 처리할 것에 올리는 알림(work-events, src/workspace/work-events-notice.ts), 그 턴에 마지막 열린 하위가 닫힌 상위 업무를 마감 도구가 처리할 것에 올려 상위 상태를 정하게 하는 것(src/workspace/children-done.ts), 묶음 행(담당자가 빈 행)의 사용자 차례 거절",
       "core": true,
       "files": [
         "src/staff/launch.ts",
@@ -182,7 +203,7 @@
         "test/workspace.test.ts"
       ],
       "checks": ["workspace-links", "workspace-aux-folders", "provider-personal-data"],
-      "notices": ["watch-missing", "job-stall"],
+      "notices": ["watch-missing", "work-events"],
       "scheduledTasks": [],
       "rules": ["## 일 맡기기 (위임)"]
     },
@@ -239,9 +260,16 @@
     },
     {
       "id": "idle-jobs",
-      "description": "쉬는 시간 자동 작업: 대화가 멈추면 상황판 미리 갱신, 쌓인 대화 기억 정리",
+      "description": "쉬는 시간 자동 작업: 쌓인 대화 기억 정리(30분 쉬었거나 \"다음 행동 및 순서: 없음\" 답 뒤), 업무 장부 점검(진행·사용자 차례인데 오래 이력이 없는 업무는 비서 알림, 회차가 연달아 실패한 업무는 알린 뒤 사용자 차례로, 하위가 모두 끝났는데 진행·사용자 차례로 남은 상위 업무는 상태별로 한 번 비서 알림, 기준값은 src/idle/work-checks.json)",
       "enabled": true,
-      "files": ["bin/idle-jobs.ps1", "src/idle/idle-jobs.ts", "scripts/scheduled/idle-jobs.ps1", "test/idle-jobs.test.ts"],
+      "files": [
+        "bin/idle-jobs.ps1",
+        "src/idle/idle-jobs.ts",
+        "src/idle/work-checks.ts",
+        "src/idle/work-checks.json",
+        "scripts/scheduled/idle-jobs.ps1",
+        "test/idle-jobs.test.ts"
+      ],
       "checks": ["idle-jobs-task"],
       "notices": [],
       "scheduledTasks": [{ "id": "idle-jobs", "name": "Secretary Idle Jobs" }],
@@ -249,7 +277,7 @@
     },
     {
       "id": "todo-summary",
-      "description": "할 일 요약: 질문마다 DB에서만 모은 할 일 요약(남은 질문, 도는 업무, 사용자 차례 안건, 사용자 할 일의 기한·조건, 오늘과 7일 안 일정)을 붙여 \"다음 행동 및 순서: 없음\"인 답 끝에 쓰게 하고, 비서 할 일의 조건이 채워지면(날짜, 업무 끝남, 커밋이 main에 있음, 질문 닫힘) 비서에게 알린다(모델 호출 없음). 할 일 기억의 주인·기한·조건은 memory_actions 표(remember·propose_memory의 owner·due·condition, 상황판 담당의 할 일 판단, node src/cli.ts action-set·action-list). 일정은 키 폴더의 iCal 비밀 주소 키가 있을 때만(this-secretary.local.json의 todo-summary 키) 쉬는 시간 작업이 30분마다, 캘린더 도구를 쓴 턴 뒤 Stop 훅이 한 번 받는다",
+      "description": "할 일 요약: 질문마다 DB에서만 모은 할 일 요약(남은 질문, 도는 업무, 사용자 차례 안건, 사용자 할 일의 기한·조건, 오늘과 7일 안 일정)을 붙여 \"다음 행동 및 순서: 없음\"인 답 끝에 쓰게 하고, 비서 할 일의 조건이 채워지면(날짜, 업무 끝남, 커밋이 main에 있음, 질문 닫힘) 비서에게 알린다(모델 호출 없음). 할 일 기억의 주인·기한·조건은 memory_actions 표(remember·propose_memory의 owner·due·condition, 기억 정리의 대화에 나온 할 일 판단, node src/cli.ts action-set·action-list). 일정은 키 폴더의 iCal 비밀 주소 키가 있을 때만(this-secretary.local.json의 todo-summary 키) 쉬는 시간 작업이 30분마다, 캘린더 도구를 쓴 턴 뒤 Stop 훅이 한 번 받는다",
       "enabled": true,
       "files": ["src/todo-summary/", ".agents/hook-notices/todo-summary.md", "test/todo-summary.test.ts"],
       "checks": [],
@@ -308,13 +336,16 @@
     },
     {
       "id": "calendar",
-      "description": "날짜가 있는 일을 Google Calendar에 바로 기록(claude.ai 커넥터)",
+      "description": "날짜가 있는 일을 Google Calendar에 바로 기록(claude.ai 커넥터), 프로그램이 일정을 읽고 쓸 때 쓰는 Google OAuth 로그인과 access token(node bin/google-calendar-oauth.mjs login·token·check, 키 파일 이름은 this-secretary.local.json의 calendar 키). 세 방법(커넥터·iCal 비밀 주소·OAuth)을 고르는 기준은 feature-toggle 스킬의 references/calendar.md",
       "enabled": false,
-      "files": [".agents/skills/calendar/"],
+      "files": [".agents/skills/calendar/", "bin/google-calendar-oauth.mjs", "scripts/calendar/", "test/google-calendar-oauth.test.ts"],
       "checks": [],
       "notices": [],
       "scheduledTasks": [],
-      "rules": ["## 일정 → Google Calendar (자동)"]
+      "rules": ["## 일정 → Google Calendar (자동)"],
+      "thisSecretary": {
+        "section": "calendar"
+      }
     },
     {
       "id": "notes",
@@ -361,7 +392,7 @@
     },
     {
       "id": "phone-push",
-      "description": "끝 알림: 비서 본 세션의 턴이 끝나면 Stop 훅이 모델 호출 없이 답 첫 줄을 이 PC의 ntfy 서버로 보내 폰 앱에 띄운다(우선순위 4, 누르면 이 세션의 Claude 대화가 열림. this-secretary.local.json의 phone-push 키가 있을 때만, 보내기는 따로 떨어진 프로세스가 해 훅이 기다리지 않는다). ntfy 서버는 로그인 때 예약 작업으로 관리자 없이 띄운다(scripts/phone-push/install-ntfy.ps1). 비서 서버가 로그인이 풀리거나 연결되지 못한 채 계속 다시 켜지면 같은 설정으로 한 번 알린다(scripts/phone-push/server-alert.ts, remote-server.ps1이 부름)",
+      "description": "끝 알림: 비서 본 세션의 턴이 끝나면 Stop 훅이 모델 호출 없이 답 첫 줄을 이 PC의 ntfy 서버로 보내 폰 앱에 띄운다(우선순위 4, 누르면 이 세션의 Claude 대화가 열림. this-secretary.local.json의 phone-push 키가 있을 때만, 보내기는 따로 떨어진 프로세스가 해 훅이 기다리지 않는다). ntfy 서버는 로그인 때 예약 작업으로 관리자 없이 띄운다(scripts/phone-push/install-ntfy.ps1). 비서 서버가 로그인이 풀리거나 연결되지 못한 채 계속 다시 켜지면 같은 설정으로 한 번 알린다(scripts/phone-push/server-alert.ts, remote-server.ps1이 부름). 보내는 곳은 통로(channel)로 갈아 끼운다: 통로 하나가 src/phone-push/channels/<id>.ts 파일 하나와 phone-push 키 안의 그 id 키 한 줄이고(지금은 ntfy만, 텔레그램·디스코드·카카오톡은 그 모양으로 더함), send로 끝 알림(end)·서버 알림(server)·비서 알림 표(notice)를 어느 통로로 보낼지, noticeSources로 비서 알림 표의 어느 출처를 폰으로 보낼지 고른다(src/phone-push/channel-settings.ts)",
       "enabled": false,
       "files": ["src/phone-push/", "scripts/phone-push/", "test/phone-push.test.ts"],
       "checks": ["phone-push"],
@@ -374,7 +405,7 @@
     },
     {
       "id": "mistake-guards",
-      "description": "실수 막기 장치: 답변 검사(영어 답, 경로 표기, 근거 출처 열람·지어낸 말·딸린 질문·보고 전달·보고에서 온 질문의 비서 판단: 막거나 다음 질문에 알림. 알리기만 한 것은 다음 답이 바로잡을 때만 실수 기록에)와 턴마다 부른 도구 기록(Stop 훅), 질문 다음 알파벳 알림, 결과물 상위 폴더에 새 폴더·temp에 쓰기 막기(PreToolUse 훅, 업무 세션 worker-folder-guard도), 같은 종류 조작이 한 턴에 여러 번 되풀이되면 도구·스크립트로 바꿀지 따져 보라는 알림(PostToolUse 훅, 비서·업무 세션·run-job), 비서 세션에서 이 두 훅이 막거나 알린 것도 턴 기록에 남기고 list_mistakes가 셈(src/mistake-guards/tool-hook-hits.ts), 위임 앞뒤 대조(bin/delegate-check.mjs), 실수 기록 도구(record_mistake·update_mistake·list_mistakes)",
+      "description": "실수 막기 장치: 답변 검사(영어 답, 경로 표기, 근거 출처 열람·지어낸 말·딸린 질문·보고 전달·보고에서 온 질문의 비서 판단: 턴은 막지 않고 다음 질문에 알림. 수준 block은 바로, warn은 다음 답이 바로잡을 때만 실수 기록에)와 턴마다 부른 도구 기록(Stop 훅), 질문 다음 알파벳 알림, 결과물 상위 폴더에 새 폴더·temp에 쓰기 막기(PreToolUse 훅, 업무 세션 worker-folder-guard도), 같은 종류 조작이 한 턴에 여러 번 되풀이되면 도구·스크립트로 바꿀지 따져 보라는 알림(PostToolUse 훅, 비서·업무 세션·run-job), 비서 세션에서 이 두 훅이 막거나 알린 것도 턴 기록에 남기고 list_mistakes가 셈(src/mistake-guards/tool-hook-hits.ts), 위임 앞뒤 대조(bin/delegate-check.mjs), 비서 지시서(BRIEF.md)로 맡긴 서브에이전트의 보고를 내기 전에 근거 파일:줄·지시서 항목·하위 결과 기다림을 대조해 한 번 돌려보내기(SubagentHandback PreToolUse·SubagentStop 훅, src/mistake-guards/subagent-report-hook.ts), 실수 기록 도구(record_mistake·update_mistake·list_mistakes, 끝에 훅이 걸린 수와 알림 검사가 맞게 걸린 비율)",
       "enabled": true,
       "files": [
         "src/mistake-guards/",
@@ -389,10 +420,43 @@
       "checks": [],
       "notices": ["answer-check-warn", "question-label"],
       "scheduledTasks": [],
-      "rules": ["다음 알파벳은 훅이 알려 줌", "`record_mistake`로 한 건 적는다"],
+      "rules": ["`record_mistake`로 한 건 적는다"],
       "thisSecretary": {
         "section": "mistake-guards"
       }
+    },
+    {
+      "id": "answer-compose",
+      "description": "마감 도구: 비서가 할 일을 마친 뒤 답의 내용을 칸에 채우면 비서 MCP 도구 compose_answer가 검사(영어, 글 칸 속 질문 줄·코드 울타리, 추천 근거, 보고 질문의 비서 판단, 이 턴에 없는 커밋·push·테스트, 근거·문단·표 칸·보고·비서 판단의 출처를 이 대화에서 연 것의 번호 목록과 대조(마감 도구 자신의 호출은 빼고, 줄 범위까지), 주장마다 확인함·확인 안 됨(못 본 자료와 못 연 이유 갈래: 열 수 있는 자료면 거절)·짐작(자료가 원래 없는 까닭), 보고를 받은 턴의 relay와 담당자 말 칸, 결론이 기대는 항목 번호, 답 속 커밋 해시와 push 말, 질문 알파벳·settled, 지난 턴 id, 사용자 말 처리와 일정 처리, 재검토 항목)하고 통과·거절(문제마다 돌아갈 곳, 같은 문제 3번 연속이면 질문으로)과 프로그램이 정한 값(질문 알파벳, 남은 질문 단계, 다른 PC 경로·폰 링크, 다른 세션이 전한 사용자 말 턴이면 답 첫 줄에 쓸 인용 줄)과 통과 글 끝의 근거 원문(추천 근거·비서 판단·확인함 주장의 출처마다 그 줄·기억 글(무효면 대체 번호)·대화 앞 300자·사용자 말 줄, 출처마다 한 번, 80줄까지)을 돌려주고, 글 칸에 앞 질문 알파벳을 뜻 없이 쓰면 알리며, 통과한 칸을 DB(structured_messages)에 남긴다(초안은 주지 않음). 질문 훅이 턴마다 턴 id와 종류를 <secretary-turn>으로 알리며 그 안에 이 턴에 처리할 것(지난 답 검사, 비서 할 일 기한·조건·다시 볼 날·미처리, 비서 알림, 설치 점검, 모니터링 꺼짐, 기억 정리 보고 보여 주기, 사용자 답: 알파벳 답은 선택지 글로 풀어서)을 번호 목록으로 모으고(끼어든 말은 같은 턴에 더함), 마감 도구는 handled로 번호마다 처리(항목 종류마다 허용하는 처리, 나중·맞음·그대로는 까닭, 사용자 답은 저장한 기억 번호나 저장 안 한 까닭)를 받아 이 턴 도구 기록·DB와 대조하고(닫았다는 할 일이 열려 있으면 거절 등), 나중으로 미룬 항목은 그 맥락에서 다시 알리지 않으며, 사용자 답의 저장 안 한 까닭은 Stop 훅이 대화를 저장한 뒤 빠진 결정 검사의 까닭 표에 적는다. 다음 행동이 없음인 답의 할 일 요약·대화 크기·기억 정리 줄도 프로그램이 정한 값으로 돌려주고, 이 턴에 저장한 기억과 뜻이 가까운 열린 할 일은 의미 검색 서버가 떠 있을 때만 알림으로 보여 준다. Stop 훅은 턴을 막지 않고, 낸 답이 통과한 칸의 질문 알파벳·선택지·추천 근거 줄·비서 판단 줄·다음 행동 단계·받은 말 인용 줄을 빠뜨리면 다음 질문에 알리고 실수 기록에 남기며 답변 검사도 하고, 첫 줄이 결론과 다르거나 통과하지 않은 질문·더 많은 확인 안 됨·짐작 표시를 더하면 알리고(compose-added), 도구를 안 거친 답과 불렀지만 이 턴 id로 통과하지 못한 답(compose-unpassed)도 다음 질문에 알린다(서브에이전트·도구 서버 오류 턴은 보지 않음). 화면 가리기 훅(src/answer-compose/display-hook.ts)은 코드만 남기고 설정에서 뺐다. 업무 장부(works)와 맞춘다: 다음 행동의 기다리기 단계(wait.work)와 비서가 이어서 할 단계(kind continue)에는 열린 업무 번호를 요구하고(없거나 완료·취소면 create_work로 먼저 적으라고 거절), 서브에이전트·run-job·업무 세션 보고를 전하는 relay에는 업무 번호와 같은 호출의 그 업무 처리(memory task의 보고 이력·상태 또는 이 턴 update_work)를 요구하며, 맡긴 업무의 완료는 그 업무의 relay와 함께일 때만 받는다. 감시 프로그램·쉬는 시간 작업이 쓴 업무 이력(handled_at 빔)은 처리할 것에 [업무 이력]으로 올라와 told·ask·update(task)로 처리하면 처리됨이 되고, 통과 값에 다루는 업무 한 줄과 보고를 받았거나 계획을 다시 짠 업무의 남은 하위 전체를 돌려준다",
+      "enabled": true,
+      "files": ["src/answer-compose/", "src/mcp/compose-tools.ts", "test/answer-compose.test.ts"],
+      "checks": [],
+      "notices": ["answer-turn"],
+      "scheduledTasks": [],
+      "rules": ["`compose_answer`"]
+    },
+    {
+      "id": "outward-gate",
+      "description": "바깥 일 멈춤 장치: 되돌릴 수 없는 바깥 일(보내기·게시·올리기·지우기·결제)을 업무마다, 갈래·대상마다 바로/멈춤으로 정하고 정해지지 않은 것은 PreToolUse 훅이 막는다(비서 세션·서브에이전트는 .claude/settings.json, 업무 세션·run-job은 띄울 때의 설정). 훅이 보는 것: 이름에 send·post·publish·upload·delete·pay 같은 말이 든 MCP 도구(대상은 받는 주소 등 인자), git push(원격 저장소), gh api 쓰기 요청과 gh issue·pr·release 만들기 등(저장소), curl·wget·Invoke-RestMethod 쓰기 요청(도메인), 패키지 게시·배포 명령, Ego Lite 스크립트의 보내기·게시·결제·삭제 버튼 누르기, this-secretary.local.json의 outward-gate 키가 더한 명령(시험용 가짜 보내기 등). 규칙 자리는 업무 행 meta(outward_rules)와 공간 기본값(workspaces.outward_rules), 찾는 순서는 업무 → 상위 업무 → 공간 기본값(같은 자리에서는 대상이 적힌 규칙 먼저, 없으면 멈춤). 지금 업무는 업무 세션은 works.session_ref, run-job은 -Work, 비서 세션은 outward_gate focus로 찾는다. 비서 MCP 도구 outward_gate: 사용자 말 인용을 최근 사용자 말과 대조한 뒤 그 업무의 맞는 다음 한 번만 통과(allow_once, remember면 다음부터 바로 규칙), 규칙 적기·빼기·보기, 지금 업무 알리기. 허용·규칙 바꿈은 work_events의 '바깥 일'. 이 기능이 켜지면 업무 세션 폴더 훅은 git push·게시·업로드를 늘 막지 않고 이 훅에 맡긴다",
+      "enabled": true,
+      "files": ["src/outward-gate/", "src/mcp/outward-tools.ts", "test/outward-gate.test.ts"],
+      "checks": [],
+      "notices": [],
+      "scheduledTasks": [],
+      "rules": ["바깥 일 멈춤"],
+      "thisSecretary": {
+        "section": "outward-gate"
+      }
+    },
+    {
+      "id": "notice-wake",
+      "description": "비서 깨우기: 비서 알림 표의 깨우기 줄을 짧은 claude -p(Haiku, 도구는 ListAgents·SendMessage만, run-job 기본 폴더에서)로 가장 최근에 활동한 비서 세션(Claude Code 세션 파일 중 이 비서 폴더의 대화형 세션, 비서 DB의 마지막 대화 시각 순)에 '[비서 알림 #번호]' 한 줄로 넣어 비서가 답하게 한다. 90% 정지 장치가 걸려 있으면 띄우지 않는다. 꺼 두면 깨우기 줄은 폰 통로와 다음 질문으로만 간다",
+      "enabled": true,
+      "files": ["src/notice-wake/"],
+      "checks": [],
+      "notices": [],
+      "scheduledTasks": [],
+      "rules": []
     }
   ]
 }
