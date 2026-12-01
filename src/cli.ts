@@ -35,6 +35,7 @@ import { fixFeatureSkills, formatFeatureSkills } from './setup/feature-skills.ts
 import { Store } from './store/store.ts';
 import { formatLocal, nowIso } from './core/kst-time.ts';
 import { runIdleJobs } from './idle/idle-jobs.ts';
+import { REGULAR_JOB_USAGE, regularJobCommand } from './idle/regular-jobs.ts';
 import { secretaryStateDir } from './core/paths.ts';
 import { runConsolidate, spawnConsolidate, type ConsolidateJob } from './memory/consolidate-run.ts';
 import { checkAnswers, missedLines, REASON_WORDS } from './memory/missed-answers.ts';
@@ -457,6 +458,17 @@ const COMMANDS: Record<string, Command> = {
     async run(_args, store) {
       const did = await runIdleJobs(store, { bgJobsRoot: path.join(secretaryStateDir(), 'bg-jobs') });
       console.log(`${formatLocal(nowIso())} ${did.join(', ')}`);
+    },
+  },
+  // The regular jobs (idle/regular-jobs.ts): the list in this-secretary.local.json that the idle jobs run, each at its own
+  // interval. list shows them and their last run; add/set/on/off/remove change the list (and the job's work row); run runs one
+  // now in this process (--claimed: the idle tick claimed it and started this process).
+  [CLI.regularJob]: {
+    usage: REGULAR_JOB_USAGE,
+    db: true,
+    viewOnly: ([sub]) => sub === 'list',
+    async run(args, store) {
+      for (const line of await regularJobCommand(args, store)) console.log(line);
     },
   },
   // One memory consolidation now by the staff member of that name, unless one is running (memory/consolidate-run.ts),

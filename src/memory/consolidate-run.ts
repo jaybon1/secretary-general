@@ -6,7 +6,9 @@
  * (workspaces/_staff/memory-consolidation), through run-job -Staff memory-consolidation. Its report waits in the DB until "기억 정리 확인"
  * (memory/consolidate-notice.ts), with the counts of what it wrote under it (memory/consolidate-tally.ts: counted by the
  * program, not the model) and the answers to labelled questions it read that still have no memory (memory/missed-answers.ts);
- * a line per run goes to the folder's runs-<secretary id>.jsonl.
+ * a line per run goes to the folder's runs-<secretary id>.jsonl. It runs on the staff member's provider while the usage
+ * guard lets work go there, else on another attached subscription with room (run-job -Account, staff/launch.ts
+ * staffAccountArgs); with every one at the limit it does not start.
  *
  * Only one runs at a time: the start is claimed in one DB transaction (checked and recorded together), and a record
  * whose process is gone does not hold the next one off (staff/job-record.ts).
@@ -22,7 +24,8 @@ import { PROJECT_ROOT } from '../core/config.ts';
 import { nowIso } from '../core/kst-time.ts';
 import { scriptPath } from '../core/paths.ts';
 import { finishJob, jobFailedWithin, jobRunning, readJob, type JobRecord } from '../staff/job-record.ts';
-import { runJobScript, sessionIdOf, stripSessionLine } from '../staff/launch.ts';
+import { runJobScript, sessionIdOf, staffAccountArgs, stripSessionLine } from '../staff/launch.ts';
+import { runAccount } from '../usage/subscription-routing.ts';
 import { archiveStaffTranscripts } from '../staff/transcript-archive.ts';
 import { transaction } from '../store/schema.ts';
 import type { Store } from '../store/store.ts';
@@ -175,8 +178,17 @@ export async function runTopicSummaryStep(store: Store, run: (promptFile: string
   }
 }
 
-function runConsolidateJob(promptFile: string, w: StaffConfig): Promise<string> {
-  return runJobScript(['-Staff', CONSOLIDATE_STAFF], promptFile, w.timeoutMinutes * 60_000);
+/** On the staff member's provider, or another subscription with room when the usage guard holds it (staff/launch.ts staffAccountArgs). */
+async function runConsolidateJob(promptFile: string, w: StaffConfig): Promise<string> {
+  return runJobScript(['-Staff', CONSOLIDATE_STAFF, ...staffAccountArgs(w)], promptFile, w.timeoutMinutes * 60_000);
+}
+
+/**
+ * Whether a consolidation could start now as far as usage goes: false when every subscription it may run on is at the
+ * usage guard's limit (the idle jobs then wait, with no run and no failure recorded, and try again on a later tick).
+ */
+export function consolidateAccountFree(pick: (preferred: string) => string | null = (p) => runAccount(p)): boolean {
+  return pick(staff().provider) !== null;
 }
 
 /**

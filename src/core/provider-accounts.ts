@@ -27,15 +27,50 @@ export function keyFileConfigDir(file: string): string | undefined {
   return m[1].replace(/^"|"$/g, '').replace(/%([^%]+)%/g, (all, name: string) => process.env[name] ?? all);
 }
 
+/** A Claude subscription attached here: its provider name and its config folder (null: this PC's default login, ~/.claude). */
+export interface SubscriptionAccount {
+  provider: string;
+  configDir: string | null;
+  /** providers.json's personalDataAllowed is true (the only accounts a program hands the secretary's own work to). */
+  personalData: boolean;
+}
+
+/**
+ * Every Claude subscription attached here, one per login: account a (provider 'subscription', the default login unless its
+ * key file names a folder) first, then each other "claude-subscription" in scripts/lib/providers.json whose keys-folder
+ * <provider>.env names CLAUDE_CONFIG_DIR (`node src/cli.ts subscription add` writes both), in the file's order. One without
+ * that line runs on the default login (providers.ps1 Use-Provider), the same account as a, so it is not listed again; nor is
+ * a second provider on a folder already listed. With one subscription the list is account a alone.
+ */
+export function subscriptionAccounts(root = PROJECT_ROOT, env = process.env, keys = keysDir(env)): SubscriptionAccount[] {
+  const config = readJsonFile<{ providers?: Record<string, { type?: string; personalDataAllowed?: unknown }> }>(scriptPath('providers', root));
+  const providers = config?.providers ?? {};
+  const out: SubscriptionAccount[] = [];
+  const seen = new Set<string>();
+  const add = (provider: string, configDir: string | null) => {
+    const key = path.resolve(configDir ?? path.join(os.homedir(), '.claude')).replace(/[\\/]+$/, '').toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ provider, configDir, personalData: providers[provider]?.personalDataAllowed === true });
+  };
+  const dirOf = (name: string) => keyFileConfigDir(path.join(keys, `${name}.env`)) || null;
+  add('subscription', dirOf('subscription'));
+  for (const [name, p] of Object.entries(providers)) {
+    if (name === 'subscription' || p?.type !== 'claude-subscription') continue;
+    const dir = dirOf(name);
+    if (dir) add(name, dir);
+  }
+  // Account a with no providers.json entry (an unreadable file): still this PC's login; personal data as the shipped entry says.
+  if (!providers.subscription) out[0].personalData = true;
+  return out;
+}
+
 /**
  * Config folders of every Claude account here: the current process's, ~/.claude (account a), and each
  * subscription provider's own (Get-AccountConfigDirs in providers.ps1 lists the same places).
  */
 export function accountConfigDirs(root = PROJECT_ROOT, env = process.env): string[] {
-  const config = readJsonFile<{ providers?: Record<string, { type?: string }> }>(scriptPath('providers', root));
-  const extra = Object.entries(config?.providers ?? {})
-    .filter(([, p]) => p.type === 'claude-subscription')
-    .map(([name]) => keyFileConfigDir(path.join(keysDir(env), `${name}.env`)));
+  const extra = subscriptionAccounts(root, env).map((a) => a.configDir);
   return [...new Set([env.CLAUDE_CONFIG_DIR, path.join(os.homedir(), '.claude'), ...extra].filter(Boolean) as string[])];
 }
 

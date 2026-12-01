@@ -8,17 +8,17 @@ import { test } from 'node:test';
 import { tempDir, tempStore } from './helpers.ts';
 import type { ClaudeSessionFile } from '../src/core/claude-sessions.ts';
 import { claudeProcessRunning, readSessionFiles } from '../src/core/claude-sessions.ts';
-import { addSecretaryNotice, claimForWatcher, deliverNotice, noticeIdleTick, WAKE_ATTEMPTS, type DeliverDeps } from '../src/secretary-notices/notices.ts';
+import { addSecretaryNotice, claimForWatcher, deliverNotice, noticeIdleTick, WAKE_ATTEMPTS, type DeliverDeps, type WakeTarget } from '../src/secretary-notices/notices.ts';
 import { secretaryNoticesContext, wokenIds } from '../src/secretary-notices/render.ts';
-import { addStallNotice, secretaryNoticeCommand } from '../src/secretary-notices/command.ts';
-import { pickWakeTarget, saidSent, secretarySessions, senderPrompt, wakeLine } from '../src/notice-wake/wake.ts';
+import { addStallNotice, processRunningOnAnyAccount, secretaryNoticeCommand } from '../src/secretary-notices/command.ts';
+import { pickWakeTarget, saidSent, secretarySessions, senderEnv, senderPrompt, wakeLine } from '../src/notice-wake/wake.ts';
 import { channelsFor, noticeSources, setChannels } from '../src/phone-push/channel-settings.ts';
 import { sendPush, type PushChannel } from '../src/phone-push/channels.ts';
 import type { Notice } from '../src/phone-push/ntfy.ts';
 import { NO_MODEL_ENV } from '../src/core/no-model-calls.ts';
 import type { Store } from '../src/store/store.ts';
 
-const session = (over: Partial<ClaudeSessionFile> = {}): ClaudeSessionFile => ({ pid: 100, sessionId: 's-a', cwd: 'C:\\sec', kind: 'interactive', name: 'secretary-a', status: 'idle', updatedMs: 1, ...over });
+const session = (over: Partial<WakeTarget> = {}): WakeTarget => ({ pid: 100, sessionId: 's-a', cwd: 'C:\\sec', kind: 'interactive', name: 'secretary-a', status: 'idle', updatedMs: 1, ...over });
 const NTFY = { url: 'http://127.0.0.1:2586', topic: 't' };
 /** Deliver deps with no model, no network: `sent` collects what the fake sender sent, `pushed` what went to the phone. */
 function fakes(over: Partial<DeliverDeps> = {}) {
@@ -54,6 +54,8 @@ test('notice table: one row per source and key, statuses checked, the open list'
 });
 
 // 없으면 놓치는 실수: 깨우기가 엉뚱한 세션(업무 세션, 다른 폴더, 죽은 프로세스, 오래 쉰 세션)으로 가거나, Haiku가 '못 보냄'을 보냈다고 읽힌다.
+// 다른 구독 계정의 비서 세션이 가장 최근인데 그 계정 폴더를 안 봐서 놓치거나, 보내는 Haiku를 그 계정이 아닌 로그인으로 띄운다.
+// 다른 계정 세션이 띄운 감시가 끝날 때, 그 세션이 살아 있는데도 꺼졌다고 보고 엉뚱한 세션을 깨운다.
 test('wake target: an interactive session in this folder whose process lives, the newest conversation first', () => {
   const dir = tempDir('sessions-');
   const w = (pid: number, o: object) => fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, ...o }));
@@ -63,18 +65,38 @@ test('wake target: an interactive session in this folder whose process lives, th
   w(4, { sessionId: 'other', cwd: 'C:\\work', kind: 'interactive', name: 'elsewhere' });
   w(5, { sessionId: 'dead', cwd: 'C:\\sec', kind: 'interactive', name: 'gone' });
   fs.writeFileSync(path.join(dir, 'broken.json'), '{');
-  const list = secretarySessions('C:\\sec', dir, (pid) => pid !== 5);
+  // Account b's own config folder: its secretary session talked last, so the wake goes there, on b's login.
+  const bDir = tempDir('config-b-');
+  fs.mkdirSync(path.join(bDir, 'sessions'));
+  fs.writeFileSync(path.join(bDir, 'sessions', '7.json'), JSON.stringify({ pid: 7, sessionId: 'on-b', cwd: 'C:\\sec', kind: 'interactive', name: 'n-b', updatedAt: 1 }));
+  const one = [{ provider: 'subscription', configDir: null, sessionsDir: dir }];
+  const list = secretarySessions('C:\\sec', one, (pid) => pid !== 5);
   assert.deepEqual(list.map((x) => x.sessionId).sort(), ['new', 'old']);
   // The DB's newest row wins over the file's update time; with no row, the file's time.
   assert.equal(pickWakeTarget(list, () => new Map([['new', '2026-11-26T01:00:00Z'], ['old', '2026-11-25T01:00:00Z']]))!.name, 'n-new');
   assert.equal(pickWakeTarget(list, () => new Map())!.name, 'n-old');
   assert.equal(pickWakeTarget([], () => new Map()), null);
+  const both = secretarySessions('C:\\sec', [...one, { provider: 'subscription-b', configDir: bDir, sessionsDir: path.join(bDir, 'sessions') }], (pid) => pid !== 5);
+  const latest = pickWakeTarget(both, () => new Map([['new', '2026-11-26T01:00:00Z'], ['on-b', '2026-11-26T02:00:00Z']]))!;
+  assert.deepEqual([latest.sessionId, latest.provider, latest.configDir], ['on-b', 'subscription-b', bDir]);
+  assert.equal(pickWakeTarget(both, () => new Map([['new', '2026-11-26T03:00:00Z'], ['on-b', '2026-11-26T02:00:00Z']]))!.provider, 'subscription');
+  // The sender runs on the picked session's login: b's folder for b; for account a no CLAUDE_CONFIG_DIR (the default login).
+  const host = { CLAUDE_CONFIG_DIR: 'C:\\inherited', SECRETARY_PROVIDER: 'subscription-x', ANTHROPIC_API_KEY: 'k', Path: 'p' };
+  assert.deepEqual(senderEnv(latest, host), { Path: 'p', CLAUDE_CONFIG_DIR: bDir, SECRETARY_PROVIDER: 'subscription-b' });
+  assert.deepEqual(senderEnv({ provider: 'subscription', configDir: null }, host), { Path: 'p', SECRETARY_PROVIDER: 'subscription' });
   assert.equal(claudeProcessRunning(2, dir, () => true), true);
   assert.equal(claudeProcessRunning(9, dir, () => true), false, 'no session file: not running a session');
   assert.equal(readSessionFiles(dir).length, 5);
+  // A watcher started from b's session: its process has its file in b's folder only, so a's folder alone says it is gone.
+  fs.writeFileSync(path.join(bDir, 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: 'b-live', cwd: 'C:\\sec', kind: 'interactive' }));
+  const bAccount = { provider: 'subscription-b', configDir: bDir, sessionsDir: path.join(bDir, 'sessions') };
+  assert.equal(processRunningOnAnyAccount(process.pid, one), false);
+  assert.equal(processRunningOnAnyAccount(process.pid, [...one, bAccount]), true);
   assert.ok(saidSent('보냄') && saidSent(' 보냄. ') && !saidSent('못 보냄') && !saidSent('보냄 실패'));
   const prompt = senderPrompt(session({ name: 'secretary-a' }), wakeLine(7, '업무\n끝남'));
   assert.match(prompt, /이름이 정확히 secretary-a 인 세션/);
+  // 없으면 놓치는 실수: ListAgents가 보여 주는 짧은 id와 다른 세션 파일 id를 지시에 넣어 Haiku가 맞는 세션을 '못 찾음'으로 답한다.
+  assert.doesNotMatch(prompt, /세션 id/);
   assert.match(prompt, /<msg>\[비서 알림 #7\] 업무 끝남 \(/);
 });
 
@@ -89,6 +111,10 @@ test('wake delivery: sent to the picked session; the usage guard and a failed se
   assert.match(ok.sent[0], /^secretary-a\|\[비서 알림 #\d+\] 업무 끝남/);
   assert.equal(ok.pushed.length, 0, 'a wake sends nothing to the phone itself');
   assert.equal((await deliverNotice(s, r.notice!.id, ok.d)).outcome, 'nothing', 'sent once');
+  // 없으면 놓치는 실수: 깨운 세션의 질문 훅이 보낸 쪽보다 먼저 'seen'으로 바꾸면, 보낸 쪽이 'sent'로 되돌려 30분 뒤 같은 알림이 다시 붙는다.
+  const raced = wake(s, '먼저 봄');
+  const racing = { ...ok.d, send: async () => (s.updateNotice(raced.id, { status: 'seen' }), { sent: true, out: '보냄' }) };
+  assert.equal((await deliverNotice(s, raced.id, racing)).notice!.status, 'seen');
 
   // The usage guard at its limit: no sender, failed; the idle tick waits while it holds, then tries once more.
   let guard: ReturnType<NonNullable<DeliverDeps['guard']>> = { label: '5시간', pct: 93 };
@@ -99,6 +125,16 @@ test('wake delivery: sent to the picked session; the usage guard and a failed se
   assert.match(first.notice!.last_error!, /사용량 정지 장치\(5시간 93%/);
   assert.equal(g.sent.length, 0);
   assert.deepEqual(await noticeIdleTick(s, g.d), [], 'still at the limit: waits');
+  // The guard read is the account of the session the wake goes to: account b full stops a wake to b's session, not one to a's.
+  const asked: string[] = [];
+  const onB = fakes({ sessions: () => [session({ sessionId: 's-b', provider: 'subscription-b', configDir: 'C:\\b' })], guard: (p) => (asked.push(p), p === 'subscription-b' ? { label: '주간', pct: 95 } : null) });
+  const s2 = tempStore();
+  const toB = await deliverNotice(s2, wake(s2, 'b로 갈 깨우기').id, onB.d);
+  assert.equal(toB.outcome, 'failed');
+  assert.match(toB.notice!.last_error!, /사용량 정지 장치\(subscription-b 주간 95%/);
+  assert.deepEqual(asked, ['subscription-b']);
+  const onA = fakes({ guard: (p) => (p === 'subscription-b' ? { label: '주간', pct: 95 } : null) });
+  assert.equal((await deliverNotice(s2, wake(s2, 'a로 갈 깨우기').id, onA.d)).outcome, 'sent');
   guard = null;
   const failing = fakes({ send: async () => ({ sent: false, out: '못 찾음' }) });
   const tick = await noticeIdleTick(s, failing.d);

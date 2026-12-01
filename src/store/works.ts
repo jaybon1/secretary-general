@@ -207,16 +207,19 @@ function checkParent(db: DatabaseSync, parent: number | null | undefined, self?:
   if (self !== undefined && (parent === self || ancestorWorks(db, parent).some((a) => a.id === self))) throw new Error(`업무 #${self}을 자기 아래(#${parent})로 옮길 수 없어요.`);
 }
 
-/** One history row. What the secretary writes is handled as it is written; a program's waits for the secretary. */
+/**
+ * One history row. What the secretary writes is handled as it is written; a program's waits for the secretary, unless it
+ * says `handled` (a regular job's run: what it has to tell goes to the secretary another way, idle/regular-jobs.ts).
+ */
 export function addWorkEvent(
   db: DatabaseSync,
-  e: { workId: number; kind: WorkEventKind; status?: WorkStatus | null; text?: string; actor?: string; sourceLogId?: number | null; at?: string },
+  e: { workId: number; kind: WorkEventKind; status?: WorkStatus | null; text?: string; actor?: string; sourceLogId?: number | null; at?: string; handled?: boolean },
 ): WorkEvent {
   const at = e.at ?? nowIso();
   const actor = e.actor ?? SECRETARY;
   const { lastInsertRowid } = db
     .prepare('INSERT INTO work_events (work_id, kind, status, text, actor, source_log_id, handled_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(e.workId, e.kind, e.status ?? null, e.text ?? '', actor, e.sourceLogId ?? null, actor === SECRETARY ? at : null, at);
+    .run(e.workId, e.kind, e.status ?? null, e.text ?? '', actor, e.sourceLogId ?? null, actor === SECRETARY || e.handled ? at : null, at);
   return db.prepare('SELECT * FROM work_events WHERE id = ?').get(Number(lastInsertRowid)) as unknown as WorkEvent;
 }
 

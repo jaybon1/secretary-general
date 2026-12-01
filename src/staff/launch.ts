@@ -5,6 +5,18 @@
 import { execFile } from 'node:child_process';
 import { assertModelCallsAllowed } from '../core/no-model-calls.ts';
 import { scriptPath } from '../core/paths.ts';
+import { ALL_ACCOUNTS_FULL, runAccount } from '../usage/subscription-routing.ts';
+
+/**
+ * run-job's account for a staff member: none (its own provider) while the usage guard lets work go there, else
+ * `-Account <the subscription with the most room>` (usage/subscription-routing.ts runAccount). Throws when every subscription
+ * is at the limit: the run does not start.
+ */
+export function staffAccountArgs(w: { provider: string }, pick: (preferred: string) => string | null = (p) => runAccount(p)): string[] {
+  const account = pick(w.provider);
+  if (account === null) throw new Error(ALL_ACCOUNTS_FULL);
+  return account === w.provider ? [] : ['-Account', account];
+}
 
 /** Runs scripts/run-job/run-job.ps1 with `jobArgs` and the prompt file; resolves with what it printed. */
 export function runJobScript(jobArgs: string[], promptFile: string, timeoutMs: number): Promise<string> {

@@ -186,7 +186,7 @@ export function seenList(lines: string[]): SeenList {
       const text = bs.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n');
       if (text.trim()) {
         if (i === lastStart && /<task-notification>/.test(text)) notification(text, inTurn);
-        else if (i === lastStart && /^(?:Another Claude session sent a message:|<agent-message\b)/.test(text.trimStart()) && promptSource(text) === 'machine') {
+        else if (i === lastStart && /^(?:Another Claude session sent a message:|<(?:agent|cross-session)-message\b)/.test(text.trimStart()) && promptSource(text) === 'machine') {
           reportReceived = true;
           add({ tool: '다른 세션', kind: 'report', label: `다른 세션 메시지 ${clip(text.replace(/^Another Claude session sent a message:\s*/, ''), 70)}`, input: '', result: text, error: false, inTurn });
         } else userTexts.push(text);

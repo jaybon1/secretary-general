@@ -9,7 +9,12 @@
  *     nothingNextMark: talk that goes on may never pause 30 minutes, and such an answer closes a topic). The run is
  *     the staff member memory-consolidation's (memory/consolidate-run.ts, the same one /consolidate
  *     starts): its report waits in the DB; the next answer carries one line asking the user to say "기억 정리 확인", and
- *     that prompt gets the report so the secretary goes through it with the user (memory/consolidate-notice.ts).
+ *     that prompt gets the report so the secretary goes through it with the user (memory/consolidate-notice.ts). It runs
+ *     on a subscription the usage guard lets through (its staff member's, else another with room); with none, it waits.
+ *
+ *   - regular jobs: the user's list (this-secretary.local.json idle-jobs.regularJobs, `node src/cli.ts regular-job`), each
+ *     with its own interval: a program step with no model first, a model step only when that asks for one, a report as a
+ *     wake. Each job whose turn has come is started in a process of its own and marked running (regular-jobs.ts).
  *
  *   - calendar: the to-do summary's events fetched every 30 minutes whether talk paused or not, when a key is set
  *     (todo-summary/calendar.ts; no model).
@@ -29,7 +34,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CONSOLIDATE_MARK_PREFIXES, CONSOLIDATE_STEP, nothingNextMark, type ConsolidateReport } from '../memory/consolidate-notice.ts';
-import { consolidateFailedRecently, consolidateRunning, runConsolidate } from '../memory/consolidate-run.ts';
+import { consolidateAccountFree, consolidateFailedRecently, consolidateRunning, runConsolidate } from '../memory/consolidate-run.ts';
+import { regularJobsTick } from './regular-jobs.ts';
 import { NUDGED_PREFIX as CONTEXT_NUDGED_PREFIX } from '../hooks/context-size-nudge.ts';
 import { pruneIngestOffsets } from '../log/ingest-transcript.ts';
 import type { Store } from '../store/store.ts';
@@ -65,6 +71,10 @@ export interface IdleDeps {
   notices?: (store: Store) => Promise<string[]>;
   /** Instead of the works' look (work-checks.ts runWorkChecks). */
   workChecks?: (store: Store) => string[];
+  /** Instead of the regular jobs' tick (regular-jobs.ts regularJobsTick). */
+  regularJobs?: (store: Store) => string[];
+  /** Whether a subscription the consolidation may run on is under the usage guard's limit (consolidate-run.ts consolidateAccountFree). */
+  consolidateAccountFree?: () => boolean;
 }
 
 /** An ended detached job's records are kept this long after it ended. */
@@ -143,6 +153,12 @@ export async function runIdleJobs(store: Store, deps: IdleDeps = {}): Promise<st
   } catch (err) {
     did.push(`work-checks-failed(${(err as Error).message.slice(0, 80)})`);
   }
+  // The regular jobs whose turn has come, each started in a process of its own (regular-jobs.ts): a long one holds up nothing here.
+  try {
+    did.push(...(deps.regularJobs ?? ((s: Store) => regularJobsTick(s, { now })))(store));
+  } catch (err) {
+    did.push(`regular-jobs-failed(${(err as Error).message.slice(0, 80)})`);
+  }
   // First: it takes a second or two, and a consolidation below can take minutes.
   if ((deps.calendarDue ?? ((s: Store, n: number) => calendarDue(s, n)))(store, now)) {
     const r = await (deps.fetchCalendar ?? fetchCalendar)(store);
@@ -152,7 +168,10 @@ export async function runIdleJobs(store: Store, deps: IdleDeps = {}): Promise<st
   const pending = store.stats().unconsolidated;
   // Which of the two let a consolidation start; the "없음" answer is named in the log line ('quiet' first: it was the only one before).
   const settled = idle >= CONSOLIDATE_IDLE_MS ? 'quiet' : nothingNextMark(store) ? 'nothing-next' : undefined;
-  if (settled && pending >= CONSOLIDATE_MIN && !consolidateRunning(store, now) && !consolidateFailedRecently(store, now)) {
+  const due = settled && pending >= CONSOLIDATE_MIN && !consolidateRunning(store, now) && !consolidateFailedRecently(store, now);
+  // Every subscription it may run on at the usage guard's limit: it waits (no run, no failure), a later tick tries again.
+  if (due && !(deps.consolidateAccountFree ?? (() => consolidateAccountFree()))()) did.push('consolidate-waits-usage');
+  else if (due) {
     const report = await (deps.consolidate ?? (async (s: Store) => (await runConsolidate(s, 'idle')).report))(store);
     const word = report === null ? 'consolidate-already-running' : report.ok ? 'consolidate' : 'consolidate-failed';
     did.push(settled === 'nothing-next' ? `${word} (after-nothing-next)` : word);

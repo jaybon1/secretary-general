@@ -251,6 +251,14 @@ export function subscriptionAdd(name: string, o: AddOptions, d: SubscriptionDeps
     ? `$env:${def.configDirEnv}="${configDir}"; ${def.loginCommand}; Remove-Item env:${def.configDirEnv}`
     : def.loginCommand;
   out.push(`사용자가 할 일(이 PC의 일반 PowerShell에서 그 계정으로 로그인): ${login}`);
+  // A new Claude config folder trusts no folder and has not said yes to Remote Control: the hidden secretary server of this
+  // account would stop at those questions and restart forever. One run in the secretary folder answers them once.
+  if (o.cli === 'claude-subscription' && def.configDirEnv && configDir) {
+    out.push(
+      `사용자가 할 일 2(로그인 뒤, 이 계정으로 비서 서버를 띄울 때만 한 번): Set-Location "${r.root}"; $env:${def.configDirEnv}="${configDir}"; claude remote-control --spawn=same-dir; Remove-Item env:${def.configDirEnv}` +
+        ` — 폴더 신뢰 창과 'Enable Remote Control? (y/n)'에 동의하고, 서버 안내 글이 뜨면 Ctrl+C로 끈다`,
+    );
+  }
   return out;
 }
 

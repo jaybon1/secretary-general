@@ -349,8 +349,8 @@ export class Store {
     return worksDb.workEvents(this.db, workId, limit);
   }
 
-  /** One history row; what the secretary writes is handled as it is written, a program's waits for the secretary. */
-  addWorkEvent(e: { workId: number; kind: WorkEventKind; status?: WorkStatus | null; text?: string; actor?: string; sourceLogId?: number | null }): WorkEvent {
+  /** One history row; what the secretary writes is handled as it is written, a program's waits for the secretary unless it says `handled`. */
+  addWorkEvent(e: { workId: number; kind: WorkEventKind; status?: WorkStatus | null; text?: string; actor?: string; sourceLogId?: number | null; handled?: boolean }): WorkEvent {
     return worksDb.addWorkEvent(this.db, e);
   }
 

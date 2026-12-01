@@ -260,20 +260,26 @@
     },
     {
       "id": "idle-jobs",
-      "description": "쉬는 시간 자동 작업: 쌓인 대화 기억 정리(30분 쉬었거나 \"다음 행동 및 순서: 없음\" 답 뒤), 업무 장부 점검(진행·사용자 차례인데 오래 이력이 없는 업무는 비서 알림, 회차가 연달아 실패한 업무는 알린 뒤 사용자 차례로, 하위가 모두 끝났는데 진행·사용자 차례로 남은 상위 업무는 상태별로 한 번 비서 알림, 기준값은 src/idle/work-checks.json)",
+      "description": "쉬는 시간 자동 작업: 쌓인 대화 기억 정리(30분 쉬었거나 \"다음 행동 및 순서: 없음\" 답 뒤), 업무 장부 점검(진행·사용자 차례인데 오래 이력이 없는 업무는 비서 알림, 회차가 연달아 실패한 업무는 알린 뒤 사용자 차례로, 하위가 모두 끝났는데 진행·사용자 차례로 남은 상위 업무는 상태별로 한 번 비서 알림, 기준값은 src/idle/work-checks.json), 정기 업무(사용자가 목록(this-secretary.local.json의 idle-jobs 키 regularJobs, node src/cli.ts regular-job add·set·on·off·remove·list·run)에 넣은 일을 일마다 정한 주기로 따로 띄운 프로세스에서: 모델 없는 확인 명령을 먼저 돌리고 그 명령이 넘길 때만 모델 단계(run-job, 사용량 남은 구독), 보고는 비서 깨우기, 도는 중 표시로 겹쳐 돌지 않음, 일마다 업무 장부 한 행에 실패·보고 회차를 쌓음). 기억 정리·정기 업무의 모델 단계는 사용량 정지 장치에 걸리지 않은 구독 계정으로 돌고(src/usage/subscription-routing.ts runAccount, run-job -Staff의 -Account), 모두 걸렸으면 기다린다",
       "enabled": true,
       "files": [
         "bin/idle-jobs.ps1",
         "src/idle/idle-jobs.ts",
         "src/idle/work-checks.ts",
         "src/idle/work-checks.json",
+        "src/idle/regular-jobs.ts",
+        "scripts/idle/new-files-check.mjs",
         "scripts/scheduled/idle-jobs.ps1",
-        "test/idle-jobs.test.ts"
+        "test/idle-jobs.test.ts",
+        "test/regular-jobs.test.ts"
       ],
       "checks": ["idle-jobs-task"],
       "notices": [],
       "scheduledTasks": [{ "id": "idle-jobs", "name": "Secretary Idle Jobs" }],
-      "rules": ["기억 정리는 쉬는 시간에 자동으로 돈다"]
+      "rules": ["기억 정리는 쉬는 시간에 자동으로 돈다"],
+      "thisSecretary": {
+        "section": "idle-jobs"
+      }
     },
     {
       "id": "todo-summary",
@@ -450,7 +456,7 @@
     },
     {
       "id": "notice-wake",
-      "description": "비서 깨우기: 비서 알림 표의 깨우기 줄을 짧은 claude -p(Haiku, 도구는 ListAgents·SendMessage만, run-job 기본 폴더에서)로 가장 최근에 활동한 비서 세션(Claude Code 세션 파일 중 이 비서 폴더의 대화형 세션, 비서 DB의 마지막 대화 시각 순)에 '[비서 알림 #번호]' 한 줄로 넣어 비서가 답하게 한다. 90% 정지 장치가 걸려 있으면 띄우지 않는다. 꺼 두면 깨우기 줄은 폰 통로와 다음 질문으로만 간다",
+      "description": "비서 깨우기: 비서 알림 표의 깨우기 줄을 짧은 claude -p(Haiku, 도구는 ListAgents·SendMessage만, run-job 기본 폴더에서)로 가장 최근에 활동한 비서 세션(붙인 구독 계정마다의 Claude Code 세션 파일 중 이 비서 폴더의 대화형 세션, 비서 DB의 마지막 대화 시각 순)에 '[비서 알림 #번호]' 한 줄로 넣어 비서가 답하게 한다. 보내는 claude -p는 그 세션이 속한 계정의 설정 폴더로 띄우고, 그 계정의 90% 정지 장치가 걸려 있으면 띄우지 않는다. 꺼 두면 깨우기 줄은 폰 통로와 다음 질문으로만 간다",
       "enabled": true,
       "files": ["src/notice-wake/"],
       "checks": [],

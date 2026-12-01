@@ -30,7 +30,7 @@ import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { STAFF } from '../core/names.ts';
-import { runJobScript, stripSessionLine } from '../staff/launch.ts';
+import { runJobScript, staffAccountArgs, stripSessionLine } from '../staff/launch.ts';
 import { fixStaffFolder, readStaff, staffInstructions } from '../staff/staff.ts';
 import type { Memory, Store } from '../store/store.ts';
 import type { SemanticSearch } from '../semantic-search/client.ts';
@@ -545,7 +545,9 @@ export function jobReviewer(env: NodeJS.ProcessEnv = process.env): Reviewer {
     const t0 = Date.now();
     try {
       const evalProvider = env.SECRETARY_STAFF_EVAL_PROVIDER;
-      const out = await runJobScript(['-Staff', w.name, ...(evalProvider ? ['-EvalProvider', evalProvider] : []), '-RawJson', raw], file, w.timeoutMinutes * 60_000);
+      // Not an evaluation: its own provider, or another subscription with room when the usage guard holds that one.
+      const account = evalProvider ? ['-EvalProvider', evalProvider] : staffAccountArgs(w);
+      const out = await runJobScript(['-Staff', w.name, ...account, '-RawJson', raw], file, w.timeoutMinutes * 60_000);
       let costUsd: number | null = null;
       try {
         costUsd = Number(JSON.parse(fs.readFileSync(raw, 'utf8')).total_cost_usd) || null;

@@ -8,6 +8,9 @@
 #   그 파일에서 읽는다(허용 도구 목록은 그 파일 한 곳). 같은 값을 따로 주면 오류다.
 # -EvalProvider <공급자>: -Staff와 함께, 담당자 설정 파일의 provider를 그 실행에서만 바꾼다(평가 세트가 시험용 DB로 담당자를 돌릴 때).
 #   기억 도구를 쓰는 담당자를 개인정보를 보내지 않는 공급자로 돌리는 것은 이때만, SECRETARY_DB가 이 비서의 secretary.db가 아닌 시험용 DB일 때만 된다.
+# -Account <구독 공급자>: -Staff와 함께, 담당자 설정의 provider 대신 이 구독 계정으로 돈다. 비서 프로그램(기억 정리·검수)이 담당자의 계정이
+#   사용량 정지 장치에 걸렸을 때 사용량이 남은 다른 구독을 골라 넘긴다(src/usage/subscription-routing.ts runAccount). 개인정보를 보내도 되는
+#   Claude 구독(providers.json의 type claude-subscription, personalDataAllowed true)만 받는다.
 #
 # Claude Code 공급자는 사용자 설정의 MCP(계정 커넥터 포함)를 붙이지 않는다(도구 설명이 매 턴 컨텍스트를 키우므로).
 # 그 일에 MCP가 필요하면 -McpConfig <MCP 설정 JSON 파일>로 그것만 붙인다.
@@ -30,7 +33,7 @@
 #   그런 공급자로 보내는 지시에 사용자 호칭·기억/대화 번호·다른 작업 공간 이름이 있으면 돌리지 않고 멈춘다(providers.ps1 Assert-PrivateFreeBrief).
 #
 # 예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-job/run-job.ps1 [-Provider <이름>] -Model <opus|sonnet|haiku|공급자 models의 이름> [-Effort <low|medium|high|xhigh|max>] [-Folder <폴더> | -ReadDir <결과 폴더>] [-McpConfig <파일>] [-Resume <세션 id> | -New] [-RawJson <파일>] [-ReportFile <파일|폴더> [-Force]] [-Work <업무 번호>] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
-#     담당자로: run-job.ps1 -Staff <이름> [-EvalProvider <공급자>] [-RawJson <파일>] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
+#     담당자로: run-job.ps1 -Staff <이름> [-EvalProvider <공급자> | -Account <구독 공급자>] [-RawJson <파일>] [-DryRun] [-Detach] (-Prompt <지시> | -PromptFile <파일>)
 # -Work <업무 번호>: 이 일이 업무 장부의 어느 업무인지. 바깥 일 훅(src/outward-gate/hook.ts)이 그 업무의 규칙(보내기·게시·올리기·지우기·결제를
 #   바로 할지 멈출지)으로 판단한다(claude 프로세스의 환경변수 SECRETARY_OUTWARD_WORK, 그 세션의 모델은 바꿀 수 없다). 없으면 바깥 일은 늘 멈춘다.
 
@@ -46,6 +49,7 @@ param(
   [string]$Staff,
   [int]$Work,
   [string]$EvalProvider,
+  [string]$Account,
   [string]$RawJson,
   [string]$ReportFile,
   [switch]$Force,
@@ -75,7 +79,14 @@ if ($Staff) {
     if ($PSBoundParameters.ContainsKey($k)) { throw "-Staff와 -$($k)는 함께 줄 수 없어요(값은 $staffFile 한 곳에서 정해요)." }
   }
   $staffConfig = Get-Content -Raw -Encoding UTF8 $staffFile | ConvertFrom-Json
-  $Provider = if ($EvalProvider) { $EvalProvider } else { $staffConfig.provider }
+  if ($Account) {
+    if ($EvalProvider) { throw '-Account와 -EvalProvider는 함께 줄 수 없어요.' }
+    $acc = (Get-ProviderConfig).providers.$Account
+    if (-not $acc -or $acc.type -ne 'claude-subscription' -or -not (Test-PersonalDataAllowed $acc)) {
+      throw "-Account는 개인정보를 보내도 되는 Claude 구독 공급자만 받아요(providers.json의 type claude-subscription, personalDataAllowed true): $Account"
+    }
+  }
+  $Provider = if ($EvalProvider) { $EvalProvider } elseif ($Account) { $Account } else { $staffConfig.provider }
   $Model = $staffConfig.model; $Effort = $staffConfig.effort
   $New = [switch][bool]$staffConfig.newSession
   $memoryWrite = $staffConfig.memory -eq 'write'
@@ -85,7 +96,7 @@ if ($Staff) {
   $Folder = Join-Path (Join-Path $workspaceRoot '_staff') $Staff
   # 담당자 폴더는 비서 코드가 만든다(node src/cli.ts workspace-aux-folders). 없으면 빈 폴더만 만들어 돌린다.
   if (-not (Test-Path $Folder -PathType Container)) { New-Item -ItemType Directory -Force $Folder | Out-Null }
-} elseif ($EvalProvider) { throw '-EvalProvider는 -Staff와 함께만 써요.' }
+} elseif ($EvalProvider) { throw '-EvalProvider는 -Staff와 함께만 써요.' } elseif ($Account) { throw '-Account는 -Staff와 함께만 써요(담당자 밖의 일은 -Provider로 줘요).' }
 $info = Use-Provider $Provider
 if ($PromptFile) { $Prompt = Get-Content -Raw -Encoding UTF8 $PromptFile }
 if (-not $Prompt) { throw '-Prompt나 -PromptFile이 필요해요.' }

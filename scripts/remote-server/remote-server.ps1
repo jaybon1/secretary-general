@@ -186,9 +186,18 @@ while ($true) {
   if (-not $Provider) { Start-Process (Get-Command node).Source -ArgumentList '--no-warnings', 'src/cli.ts', 'usage-poll', '--parent', $PID -WindowStyle Hidden }
   # 기록은 최근 14일 치만 둔다.
   Get-ChildItem $logDir -Filter *.log | Sort-Object Name -Descending | Select-Object -Skip 14 | Remove-Item -ErrorAction SilentlyContinue
+  # 원인 조사용 자세한 기록: 기록 폴더에 debug-on 파일이 있으면 서버를 --debug-file과 함께 띄운다(파일을 지우면 다음 서버 시작부터 꺼진다).
+  # 기록은 날짜 기록(*.log)과 섞이지 않게 debug-*.txt로 두고 최근 3개만 남긴다.
+  $serverArgs = "remote-control --name $serverName --permission-mode auto"
+  if (Test-Path (Join-Path $logDir 'debug-on')) {
+    Get-ChildItem $logDir -Filter 'debug-*.txt' | Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -ErrorAction SilentlyContinue
+    $debugFile = Join-Path $logDir "debug-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
+    $serverArgs += " --debug-file `"$debugFile`""
+    Write-Log "자세한 기록을 켭니다: $debugFile"
+  }
   Write-Log '서버 시작'
   # 서버 출력은 화면 대신 위 기록으로 받는다. 서버는 이 창의 콘솔을 같이 쓰므로 Ctrl+C 정상 종료는 그대로 된다.
-  $start = New-Object Diagnostics.ProcessStartInfo $claude, "remote-control --name $serverName --permission-mode auto"
+  $start = New-Object Diagnostics.ProcessStartInfo $claude, $serverArgs
   $start.UseShellExecute = $false
   $start.WorkingDirectory = (Get-Location).Path
   $start.RedirectStandardOutput = $true

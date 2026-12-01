@@ -43,6 +43,7 @@ export const CLI = {
   jobStall: 'job-stall',
   backupRecord: 'backup-record',
   secretaryNotice: 'secretary-notice',
+  regularJob: 'regular-job',
 } as const;
 
 /** The prompt hook's notices (hooks/prompt-notices.ts; features.json notices). */
@@ -118,6 +119,7 @@ export const STAFF = {
 export const FEATURE = {
   phonePush: 'phone-push',
   usagePoll: 'usage-poll',
+  idleJobs: 'idle-jobs',
   dashboard: 'dashboard',
   mistakeGuards: 'mistake-guards',
   todoSummary: 'todo-summary',
@@ -144,6 +146,8 @@ export const NOTICE_SOURCE = {
   workFailing: 'work-failing',
   /** A work going or waiting on the user whose rows under it have all closed (idle/work-checks.ts). */
   workChildrenDone: 'work-children-done',
+  /** A regular job's report (idle/regular-jobs.ts): a wake. */
+  regularJob: 'regular-job',
 } as const;
 
 /** The tags the hooks wrap what they inject in: `<secretary-…>` (AGENTS.md says what each asks of the secretary). */

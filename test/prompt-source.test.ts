@@ -15,4 +15,7 @@ test('prompt source: typed, or made by a session or the harness', () => {
   assert.equal(promptSource(`<system-reminder>\n${taskNotice('Agent finished')}\n</system-reminder>`), 'machine');
   // No session speaks for the person in this release: a peer message is machine-made, whatever it starts with.
   assert.equal(promptSource(peer('[전달]\n오늘 일정 알려줘', 'relay01')), 'machine');
+  // 없으면 놓치는 실수: 다른 세션 메시지가 <cross-session-message> 틀로 머리줄 없이 질문 훅에 오면 사용자 말로 읽혀, 깨운 알림 내용이 붙지 않는다.
+  assert.equal(promptSource('<cross-session-message from="uds:x" from-name="run-job-home-c8">\n[비서 알림 #900001] 끝남\n</cross-session-message>'), 'machine');
+  assert.equal(promptSource('<cross-session-message from="uds:x">\n[전달]\n오늘 일정\n</cross-session-message>'), 'machine');
 });

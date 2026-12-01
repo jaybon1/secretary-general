@@ -5,9 +5,10 @@
  *
  * Two kinds:
  * - wake: the secretary has to answer (the user's call is needed, or a result must be waiting when they are back). The
- *   most recently active secretary session is woken (notice-wake/wake.ts); its answer goes to the phone through the Stop
- *   hook as any answer does, so a wake sends nothing to the phone itself. With no secretary session running, or when the
- *   wake could not go (the usage guard at its limit, the sender failing), the row is 'failed': the idle jobs try once more
+ *   most recently active secretary session, of whichever subscription account, is woken (notice-wake/wake.ts); its answer
+ *   goes to the phone through the Stop hook as any answer does, so a wake sends nothing to the phone itself. With no
+ *   secretary session running, or when the wake could not go (the usage guard of that session's account at its limit, the
+ *   sender failing), the row is 'failed': the idle jobs try once more
  *   after the usage is free (only one more try: a wake costs a whole conversation's reading), and a wake that still fails
  *   (or found no session) goes to the phone channels and waits for the next question ("escalated").
  * - notify: the next question's prompt hook attaches it (render.ts), and only the sources the phone-push settings pick
@@ -31,7 +32,7 @@ import type { NewNotice, SecretaryNotice, Store } from '../store/store.ts';
 import { channelsFor, noticeSources, readPushSection, type Section } from '../phone-push/channel-settings.ts';
 import { sendPush, type PushResult } from '../phone-push/channels.ts';
 import { CLAUDE_CODE_URL, logLine, type Notice } from '../phone-push/ntfy.ts';
-import { pickWakeTarget, runSender, secretarySessions, wakeLine, type SendResult } from '../notice-wake/wake.ts';
+import { pickWakeTarget, runSender, secretarySessions, wakeLine, type SendResult, type WakeSession } from '../notice-wake/wake.ts';
 import type { ClaudeSessionFile } from '../core/claude-sessions.ts';
 import { guardHit } from '../usage/usage-files.ts';
 
@@ -48,12 +49,12 @@ export interface DeliverDeps {
   root?: string;
   env?: NodeJS.ProcessEnv;
   now?: number;
-  /** Instead of the running secretary sessions. */
-  sessions?: () => ClaudeSessionFile[];
+  /** Instead of the running secretary sessions of every account. */
+  sessions?: () => WakeTarget[];
   /** Instead of the Haiku sender (a test). */
-  send?: (target: ClaudeSessionFile, line: string) => Promise<SendResult>;
-  /** Instead of the usage guard's reading. */
-  guard?: () => { label: string; pct: number; resetsAt?: string } | null;
+  send?: (target: WakeTarget, line: string) => Promise<SendResult>;
+  /** Instead of the usage guard's reading for the account (provider) of the session to wake. */
+  guard?: (provider: string) => { label: string; pct: number; resetsAt?: string } | null;
   /** Instead of the phone channels (a test). */
   push?: (message: Notice) => Promise<PushResult>;
   /** Instead of this PC's phone-push section. */
@@ -104,6 +105,21 @@ async function failed(store: Store, n: SecretaryNotice, reason: string, d: Deliv
 
 export type DeliverOutcome = 'sent' | 'failed' | 'escalated' | 'pushed' | 'nothing' | 'busy';
 
+/** A session a wake may go to; one with no provider runs on account a's default login. */
+export type WakeTarget = ClaudeSessionFile & Partial<Pick<WakeSession, 'provider' | 'configDir'>>;
+
+/** Account a: the default login, and the account the guard is read for when no session runs (as before there could be more). */
+const DEFAULT_ACCOUNT = 'subscription';
+const accountOf = (t: WakeTarget | null) => t?.provider || DEFAULT_ACCOUNT;
+
+/** The usage guard of a provider's account, read as its own clean environment would (not this process's CLAUDE_CONFIG_DIR). */
+const accountGuard = (provider: string) => guardHit(provider, { account: { clean: true } });
+
+/** The session a wake goes to now: the most recently active one among every account's (null: none runs). */
+function wakeTarget(store: Store, d: DeliverDeps): WakeTarget | null {
+  return pickWakeTarget((d.sessions ?? (() => secretarySessions(d.root ?? PROJECT_ROOT)))(), (ids) => store.lastLogAtBySession(ids));
+}
+
 /**
  * Delivers one row now: a wake to the most recent secretary session (or failed / escalated, as above), a notify row of a
  * phone source to the phone channels. A row taken by another deliverer, or with nothing left to do, is left as it is.
@@ -131,13 +147,15 @@ export async function deliverNotice(store: Store, id: number, d: DeliverDeps = {
     n = await escalate(store, n, '깨우기 기능(notice-wake)이 꺼져 있어 다음 질문에 붙임', d);
     return { outcome: 'escalated', notice: n };
   }
-  const hit = (d.guard ?? (() => guardHit()))();
+  // The session first (every account's), then the usage guard of the account it runs on: the sender would run there.
+  const target = wakeTarget(store, d);
+  const hit = (d.guard ?? accountGuard)(accountOf(target));
   if (hit) {
     const until = hit.resetsAt ? `, 초기화 ${formatLocal(hit.resetsAt)}` : '';
-    n = await failed(store, n, `사용량 정지 장치(${hit.label} ${Math.round(hit.pct)}%${until}): 사용량이 풀린 뒤 한 번 더 보냄`, d);
+    const who = target && accountOf(target) !== DEFAULT_ACCOUNT ? `${accountOf(target)} ` : '';
+    n = await failed(store, n, `사용량 정지 장치(${who}${hit.label} ${Math.round(hit.pct)}%${until}): 사용량이 풀린 뒤 한 번 더 보냄`, d);
     return { outcome: n.escalated_at ? 'escalated' : 'failed', notice: n };
   }
-  const target = pickWakeTarget((d.sessions ?? (() => secretarySessions(root)))(), (ids) => store.lastLogAtBySession(ids));
   if (!target) {
     n = await failed(store, n, '깨울 비서 세션이 없음: 다음 비서 세션의 첫 질문에 붙임', d, true);
     return { outcome: 'escalated', notice: n };
@@ -149,7 +167,9 @@ export async function deliverNotice(store: Store, id: number, d: DeliverDeps = {
     r = { sent: false, out: `전달 실패: ${(err as Error).message}` };
   }
   if (r.sent) {
-    n = store.updateNotice(n.id, { status: 'sent', attempts: n.attempts + 1, delivered_session: target.sessionId, claimed_at: null, last_error: null }, new Date(now).toISOString())!;
+    // The woken session's prompt hook can mark the row 'seen' while the sender is still finishing: keep that.
+    const seen = store.getNotice(n.id)?.status === 'seen';
+    n = store.updateNotice(n.id, { ...(seen ? {} : { status: 'sent' as const }), attempts: n.attempts + 1, delivered_session: target.sessionId, claimed_at: null, last_error: null }, new Date(now).toISOString())!;
     return { outcome: 'sent', notice: n, detail: target.name };
   }
   n = await failed(store, n, `전달용 Haiku가 못 보냄(${target.name}): ${r.out}`, d);
@@ -205,12 +225,15 @@ export function claimForWatcher(store: Store, source: string, sessionId: string,
 export async function noticeIdleTick(store: Store, d: DeliverDeps = {}): Promise<string[]> {
   const now = d.now ?? Date.now();
   const did: string[] = [];
-  const guard = d.guard ?? (() => guardHit());
+  const guard = d.guard ?? accountGuard;
+  // Whether the account a wake would go to now is at the usage guard's limit: read once a tick, only when a failed wake waits.
+  let held: boolean | undefined;
+  const blocked = () => (held ??= !!guard(accountOf(wakeTarget(store, d))));
   for (const n of store.noticesWithStatus(['pending', 'failed'])) {
     const age = now - Date.parse(n.updated_at);
     if (n.kind === 'wake') {
       if (n.status === 'pending' && age < PENDING_WAIT_MS) continue;
-      if (n.status === 'failed' && (n.escalated_at || guard())) continue;
+      if (n.status === 'failed' && (n.escalated_at || blocked())) continue;
     } else if (n.pushed_at || n.attempts >= WAKE_ATTEMPTS || (n.attempts === 0 && age < PENDING_WAIT_MS) || now - Date.parse(n.created_at) > PUSH_RETRY_WITHIN_MS) continue;
     const r = await deliverNotice(store, n.id, { ...d, guard });
     if (r.outcome !== 'nothing' && r.outcome !== 'busy') did.push(`notice#${n.id}-${r.outcome}`);

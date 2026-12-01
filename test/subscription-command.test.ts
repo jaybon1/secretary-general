@@ -60,6 +60,8 @@ test('subscription add: every place at once, personalDataAllowed false unless gi
   assert.deepEqual(d.installed, [configDir]);
   assert.match(out, /개인정보 허용 값을 받지 않아 false/);
   assert.match(out, new RegExp(`\\$env:CLAUDE_CONFIG_DIR="${configDir.replace(/\\/g, '\\\\')}"; claude auth login; Remove-Item env:CLAUDE_CONFIG_DIR`));
+  // 없으면 놓치는 실수: 새 설정 폴더가 폴더 신뢰·Remote Control 동의를 받지 않아 그 계정의 숨긴 비서 서버가 끝없이 다시 켜진다.
+  assert.match(out, /claude remote-control --spawn=same-dir/);
 
   subscriptionAdd('subscription-g', { cli: 'codex-cli', personalData: true }, d);
   const g = providers()['subscription-g'];

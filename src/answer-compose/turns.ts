@@ -94,7 +94,7 @@ export function turnKind(prompt: string): TurnKind {
   const source = promptSource(prompt);
   if (source !== 'machine') return source;
   if (/<task-notification[\s>]/.test(prompt)) return 'notification';
-  if (/^\s*(?:Another Claude session sent a message:|<agent-message\b)/.test(prompt)) return 'peer';
+  if (/^\s*(?:Another Claude session sent a message:|<(?:agent|cross-session)-message\b)/.test(prompt)) return 'peer';
   return 'machine';
 }
 

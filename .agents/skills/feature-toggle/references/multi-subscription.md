@@ -13,7 +13,7 @@ Claude 구독이 둘 이상일 때(계정 a = 비서 대화용, 다른 구독 = 
    node src/cli.ts subscription add subscription-<x> --cli claude-subscription --personal-data true
    ```
    명령이 한꺼번에 하는 일: `scripts/lib/providers.json` 항목, 키 폴더(`%USERPROFILE%\.secretary\keys`)의 `subscription-<x>.env`(설정 폴더 환경변수 한 줄, 예: `CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude-<x>`)와 키 폴더 README 표 줄, 사용량 조회 목록(`this-secretary.local.json`의 `usage-poll`을 골라 두었을 때, 조회가 되는 종류만), 사용량 정지 장치 설치(Claude 종류). 그 설정 폴더에는 MCP·스킬을 넣지 않는다(run-job이 필요한 것만 붙인다).
-2. 사용자가 할 일(그 계정 로그인): 명령이 마지막 줄에 낸 로그인 명령(예: `$env:CLAUDE_CONFIG_DIR="<그 폴더>"; claude auth login; Remove-Item env:CLAUDE_CONFIG_DIR`)을 이 PC의 일반 PowerShell에서 실행하고, 열리는 브라우저에서 **그** 계정으로 로그인한다.
+2. 사용자가 할 일(그 계정 로그인): 명령이 마지막 줄에 낸 로그인 명령(예: `$env:CLAUDE_CONFIG_DIR="<그 폴더>"; claude auth login; Remove-Item env:CLAUDE_CONFIG_DIR`)을 이 PC의 일반 PowerShell에서 실행하고, 열리는 브라우저에서 **그** 계정으로 로그인한다. 그 계정으로 비서 서버도 띄울 거라면(아래 6), 이어서 명령이 낸 `claude remote-control --spawn=same-dir` 줄도 사용자가 한 번 실행해 새 설정 폴더의 폴더 신뢰와 Remote Control 동의를 마친다(안 하면 숨긴 서버가 그 질문에서 멈춰 계속 다시 켜진다).
 3. `scripts/lib/providers.json`의 `"default"`를 바꾼다(업무 세션·run-job이 그 공급자로 돈다. 비서 대화와 쉬는 시간 작업은 그대로 a):
    - 보낼 계정이 하나면 그 이름(`"subscription-<x>"`).
    - 둘 이상이면 `"auto"`: 업무 세션·run-job을 시작할 때마다 위 규칙으로 가장 여유 있는 계정을 골라 그 계정으로 돈다(`<secretary-usage>` 줄과 같은 규칙, `node src/cli.ts subscription-pick`가 지금 고를 계정을 알려 준다). 보낼 계정으로 띄운 비서 대화(아래 6)에서 맡기면 그 계정으로 돈다. 특정 계정으로 돌리려면 `-Provider subscription-<x>`처럼 준다. `"auto"` 대신 한 계정 이름을 두면 그 계정으로만 돌고, 다른 계정이 더 여유 있으면 `<secretary-usage>` 줄이 `-Provider`를 주라고 알린다.

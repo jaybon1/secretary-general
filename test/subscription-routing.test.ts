@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { usageFile } from '../src/usage/usage-files.ts';
-import { subscriptionPick, pauseLimit, routingContext } from '../src/usage/subscription-routing.ts';
+import { subscriptionPick, pauseLimit, routingContext, runAccount } from '../src/usage/subscription-routing.ts';
+import { subscriptionAccounts } from '../src/core/provider-accounts.ts';
+import { staffAccountArgs } from '../src/staff/launch.ts';
 import { tempDir } from './helpers.ts';
 
 const NOW = Date.parse('2026-11-08T05:00:00Z');
@@ -99,4 +101,60 @@ test('two subscriptions (a and b): the usage line shows the numbers, and b is th
   assert.equal(pauseLimit({}), 90);
   // 없으면 놓치는 실수: SECRETARY_USAGE_GUARD_PCT로 정한 기준을 계정 고르기가 읽지 않는다.
   assert.equal(pauseLimit({ SECRETARY_USAGE_GUARD_PCT: '85' }), 85);
+});
+
+// 없으면 놓치는 실수: 기억 정리처럼 프로그램이 띄우는 run-job이 계정 a가 다 차도 a로만 돌아 멈추거나, 다른 계정에 여유가 있는데
+// 모두 찼다고 멈추거나, API 키·게이트웨이·개인정보를 보내지 않는 계정을 고르거나, 구독이 하나뿐인데 동작이 달라진다.
+test('a program run: its own subscription while the guard lets it through, else the one with the most room, none when all are full', () => {
+  const f = fixture(['subscription-b', 'subscription-c', 'subscription-x']);
+  const lib = path.join(f.root, 'scripts', 'lib', 'providers.json');
+  const config = JSON.parse(fs.readFileSync(lib, 'utf8'));
+  for (const n of ['subscription', 'subscription-b', 'subscription-c', 'gw']) config.providers[n].personalDataAllowed = true;
+  config.providers.api = { type: 'claude-api-key', personalDataAllowed: true };
+  // subscription-x has no personalDataAllowed; subscription-d has no key file (it would run on account a's login).
+  config.providers['subscription-d'] = { type: 'claude-subscription', personalDataAllowed: true };
+  fs.writeFileSync(lib, JSON.stringify(config));
+  const env = { SECRETARY_TEST_LOGIN_HOME: f.home };
+  const accounts = subscriptionAccounts(f.root, env, f.keys);
+  assert.deepEqual(accounts.map((a) => [a.provider, a.configDir ? path.basename(a.configDir) : null, a.personalData]), [
+    ['subscription', null, true],
+    ['subscription-b', 'cfg-b', true],
+    ['subscription-c', 'cfg-c', true],
+    ['subscription-x', 'cfg-x', false],
+  ]);
+  const pick = (preferred = 'subscription') => runAccount(preferred, { root: f.root, keysDir: f.keys, env, dir: f.usage, now: NOW });
+  // Readings of the real files: a under the limit stays a.
+  f.set('subscription', 50);
+  f.set('subscription-b', 70);
+  f.set('subscription-c', 20);
+  f.set('subscription-x', 0);
+  assert.equal(pick(), 'subscription');
+  // a at the limit (5 hours, or the week): the open one with the lowest 5 hours, not x (no personal data).
+  f.set('subscription', 95);
+  assert.equal(pick(), 'subscription-c');
+  f.set('subscription', 10, { week_pct: 92, week_resets_at: iso(-86_400_000) });
+  assert.equal(pick(), 'subscription-c');
+  f.set('subscription-c', 91);
+  assert.equal(pick(), 'subscription-b');
+  // Every one it may go to full: none (nothing starts). A reading over 30 minutes old does not stop work (the guard would read again).
+  f.set('subscription-b', 99);
+  assert.equal(pick(), null);
+  f.set('subscription-b', 99, { updated_at: iso(31 * 60_000) });
+  assert.equal(pick(), 'subscription-b');
+  // A provider that is not such a subscription is kept as chosen.
+  assert.equal(pick('api'), 'api');
+  assert.equal(pick('gw'), 'gw');
+  // One subscription (account a alone): a, or none when it is full; and the staff member's run-job arguments say the same.
+  const solo = fixture([]);
+  const soloLib = path.join(solo.root, 'scripts', 'lib', 'providers.json');
+  const c2 = JSON.parse(fs.readFileSync(soloLib, 'utf8'));
+  c2.providers.subscription.personalDataAllowed = true;
+  fs.writeFileSync(soloLib, JSON.stringify(c2));
+  const soloPick = (p: string) => runAccount(p, { root: solo.root, keysDir: solo.keys, env: { SECRETARY_TEST_LOGIN_HOME: solo.home }, dir: solo.usage, now: NOW });
+  assert.deepEqual(subscriptionAccounts(solo.root, {}, solo.keys).map((a) => a.provider), ['subscription']);
+  solo.set('subscription', 40);
+  assert.deepEqual(staffAccountArgs({ provider: 'subscription' }, soloPick), []);
+  solo.set('subscription', 96);
+  assert.throws(() => staffAccountArgs({ provider: 'subscription' }, soloPick), /모든 구독 계정이 사용량 정지 장치에/);
+  assert.deepEqual(staffAccountArgs({ provider: 'subscription' }, () => 'subscription-b'), ['-Account', 'subscription-b']);
 });

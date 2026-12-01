@@ -54,7 +54,7 @@ export const REPORT_TOOL = /^(Agent|Task|TaskOutput|mcp__secretary__get_work)$/;
 export const REPORT_COMMAND = /run-job|wait-job|start-worker|worker-logs|watch-worker|worker-status/i;
 
 /** A message from another session as the harness frames it (core/prompt-sender.ts). */
-const PEER_MESSAGE = /^(?:Another Claude session sent a message:|<agent-message\b)/;
+const PEER_MESSAGE = /^(?:Another Claude session sent a message:|<(?:agent|cross-session)-message\b)/;
 
 const norm = (s: string) => s.replace(/\\\\/g, '/').replace(/\\/g, '/').toLowerCase();
 

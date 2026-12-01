@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { claudeProcessRunning } from '../core/claude-sessions.ts';
+import { wakeAccounts } from '../notice-wake/wake.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { NOTICE_SOURCE } from '../core/names.ts';
 import { NOTICE_KINDS, type NoticeKind, type SecretaryNotice, type Store } from '../store/store.ts';
@@ -26,6 +27,12 @@ export interface CommandDeps {
   processRunning?: (pid: number) => boolean;
   root?: string;
 }
+
+/**
+ * Whether the Claude process `pid` still runs a session on any attached subscription: a watcher started from another
+ * account's session (its own config folder) has its session file there, not in this process's sessions folder.
+ */
+export const processRunningOnAnyAccount = (pid: number, accounts = wakeAccounts()) => accounts.some((a) => claudeProcessRunning(pid, a.sessionsDir));
 
 /** The value after `name`, undefined when it is not there. */
 const opt = (args: string[], name: string) => {
@@ -137,7 +144,7 @@ export async function secretaryNoticeCommand(args: string[], d: CommandDeps): Pr
     case 'alive': {
       const pid = Number(rest[0]);
       if (!Number.isInteger(pid) || pid <= 0) throw d.usage();
-      const on = (d.processRunning ?? claudeProcessRunning)(pid);
+      const on = (d.processRunning ?? processRunningOnAnyAccount)(pid);
       return { out: [on ? 'alive' : 'gone'], code: on ? 0 : 2 };
     }
     default:

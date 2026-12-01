@@ -35,6 +35,12 @@ test('idle jobs: consolidation after 30 quiet minutes with 60 waiting, nothing w
   assert.deepEqual(calls, []);
   await runIdleJobs(s, { ...deps, now: now + 90 * MIN });
   assert.deepEqual(calls, ['consolidate']);
+  // 없으면 놓치는 실수: 모든 구독이 사용량 정지 장치에 걸렸는데 정리를 띄워 실패로 남기거나(한 시간 기다림), 풀린 뒤에도 안 돈다.
+  calls.length = 0;
+  s.setMeta('consolidate_job', JSON.stringify({ startedAt: new Date(now + 20 * MIN).toISOString(), done: true, ok: true }));
+  assert.deepEqual(await runIdleJobs(s, { ...deps, now: now + 95 * MIN, consolidateAccountFree: () => false }), ['consolidate-waits-usage']);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await runIdleJobs(s, { ...deps, now: now + 100 * MIN, consolidateAccountFree: () => true }), ['consolidate']);
 });
 
 // Without it, talk that never pauses 30 minutes keeps 60+ entries waiting for hours, an answer waiting on background
