@@ -577,10 +577,31 @@ export function questionAnswered(store: Store, value: string): boolean | undefin
   return closed.length > 0 && closed.every((r) => r.reason === 'answered');
 }
 
-/** Open questions with the text after their label and their short name, if the closing step gave one (the to-do summary, todo-summary/todo-summary.ts). */
-export function openQuestionItems(store: Store): Array<{ label: string; text: string; name?: string }> {
+/**
+ * Open questions with the text after their label, their short name if the closing step gave one, and the row that asked
+ * them (the to-do summary, todo-summary/todo-summary.ts; the answer tool's open-question judgments, answer-compose/).
+ */
+export function openQuestionItems(store: Store): Array<{ label: string; text: string; name?: string; logId?: number }> {
   const state = readState(store);
-  return state.open.map((l) => ({ label: l, name: state.defs[l]?.name, text: (state.defs[l]?.text ?? '').replace(/^\s*(?:[-*]\s*)?[A-Z]{1,2}(?:\s?\([^()\n]{1,60}\))?\.\s*/, '') }));
+  return state.open.map((l) => ({
+    label: l,
+    name: state.defs[l]?.name,
+    text: (state.defs[l]?.text ?? '').replace(/^\s*(?:[-*]\s*)?[A-Z]{1,2}(?:\s?\([^()\n]{1,60}\))?\.\s*/, ''),
+    ...(state.defs[l]?.logId ? { logId: state.defs[l].logId } : {}),
+  }));
+}
+
+/** An open question's sentence alone: its text up to the first question mark (the options and basis lines after it left out). */
+export const questionSentenceOf = (text: string): string => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  const q = flat.search(/[?？]/);
+  return q >= 0 ? flat.slice(0, q + 1) : flat;
+};
+
+/** "B(#1234에서 물음) 색을 바꿀까요?": an open question as the turn's notice and the answer tool's refusal name it. */
+export function openQuestionLine(q: { label: string; text: string; logId?: number }): string {
+  const s = questionSentenceOf(q.text);
+  return `${q.label}${q.logId ? `(#${q.logId}에서 물음)` : ''} ${s.length > 80 ? `${s.slice(0, 80)}…` : s}`;
 }
 
 /** Open questions as "- A. …?" lines, as they are (the situation board shown without relabelling). */

@@ -29,7 +29,7 @@ import { execFileSync } from 'node:child_process';
 import type { Store } from '../store/store.ts';
 import { inventedWords } from '../mistake-guards/invented-words.ts';
 import { readGuardSettings } from '../mistake-guards/mistake-guard-settings.ts';
-import { labelAt, labelIndex, nextLabel, openQuestionItems } from '../store/open-questions.ts';
+import { labelAt, labelIndex, nextLabel, openQuestionItems, questionSentenceOf } from '../store/open-questions.ts';
 import { addStructuredMessage, type ShownValues } from '../store/structured-messages.ts';
 import { buildSummary, renderSummary } from '../todo-summary/todo-summary.ts';
 import { disabledItems } from '../core/features.ts';
@@ -41,7 +41,7 @@ import { EvidenceIndex } from './evidence.ts';
 import { listText, readSeenList, type SeenList } from './seen-list.ts';
 import { nextSteps, nothingNext, pathExtras, REMAINING_STEP, remainingStep, renderAnswer } from './render.ts';
 import { sourceQuotes } from './source-quotes.ts';
-import { REVIEW_ITEMS, SCHEMA_VERSION, type ComposeInput } from './schema.ts';
+import { REVIEW_ITEMS, SCHEMA_VERSION, type ComposeInput, type MemoryActionInput } from './schema.ts';
 import { addTurnItems, liveOpenTurn, noteRefusal, notePassed, openTurn, readTurn, type TurnInfo } from './turns.ts';
 import { laterKeysOf } from './turn-items.ts';
 import { addLaterKeys } from '../store/turn-later.ts';
@@ -158,6 +158,45 @@ export function handledAnswerWords(turn: Pick<TurnInfo, 'items'> | undefined, in
   return out;
 }
 
+/** The open questions the answer closes: open_questions' close and defer, and the old settled field (read as close). */
+export function closedByAnswer(input: Pick<ComposeInput, 'open_questions' | 'settled'>): string[] {
+  return [...(input.open_questions ?? []).filter((j) => j.do !== 'keep').map((j) => j.label.toUpperCase()), ...(input.settled ?? []).map((s) => s.label.toUpperCase())];
+}
+
+/** The key of the memory action a deferred question's to-do is saved under (one per label: a call made again matches it). */
+export const DEFER_KEY_PREFIX = 'defer-question:';
+
+/**
+ * A deferred question becomes a to-do of the secretary's (the user's call 2026-12-01): asked again once its condition is
+ * met. Each is a remember memory action under its own key (memory-actions.ts), so a call made again skips it, a changed
+ * condition rewrites it and a defer taken back (keep or close on the next call) ends it. The words name the question by
+ * its sentence, the row that asked it and its label then ("알파벳 B": "질문 B" is refused as words without meaning
+ * later, memory/label-words.ts); its source row is the one that asked it. A label not open now makes none (refused by the checks).
+ */
+export function deferActions(input: Pick<ComposeInput, 'open_questions'>, open: Array<{ label: string; text: string; logId?: number }>): MemoryActionInput[] {
+  const byLabel = new Map(open.map((q) => [q.label, q]));
+  return (input.open_questions ?? []).flatMap((j) => {
+    const q = byLabel.get(j.label.toUpperCase());
+    if (j.do !== 'defer' || !q || !j.condition?.trim()) return [];
+    const where = [q.logId ? `대화 #${q.logId}에서 물음` : '', `그때 알파벳 ${q.label}`].filter(Boolean).join(', ');
+    const content = `비서 할 일: 보류한 질문을 조건이 채워지면 사용자에게 다시 묻는다. 질문: "${questionSentenceOf(q.text)}"(${where}). 다시 물을 조건: ${j.condition.trim()}. 보류한 까닭: ${j.why.trim()}`;
+    return [
+      {
+        key: `${DEFER_KEY_PREFIX}${q.label}`,
+        remember: {
+          kind: 'action' as const,
+          owner: 'secretary' as const,
+          condition: { kind: 'text' as const, value: j.condition.trim() },
+          content,
+          tags: j.tags?.length ? j.tags : ['보류 질문'],
+          allow_similar: true,
+          ...(q.logId ? { source_log_id: q.logId } : {}),
+        },
+      },
+    ];
+  });
+}
+
 /**
  * The works this answer deals with, as the answer shows them (the user's call: the work at hand in one line; the whole
  * remaining plan only when a report comes in, on a new session's first question, or when the plan is made again). Here: a
@@ -242,10 +281,12 @@ export async function composeWithMemory(store: Store, given: ComposeInput, deps:
   if ('refused' in resolved) return { ok: false, text: resolved.refused };
   const turn = resolved.turn;
   const prior = turn?.memory ?? {};
-  if (!given.memory?.length && !Object.keys(prior).length) return composeAnswer(store, given, deps);
+  // A deferred open question runs as one more memory action: the secretary's to-do that asks it again.
+  const defers = deferActions(given, openQuestionItems(store));
+  if (!given.memory?.length && !defers.length && !Object.keys(prior).length) return composeAnswer(store, given, deps);
   const memory = await runMemoryActions(
     store,
-    given,
+    defers.length ? { ...given, memory: [...(given.memory ?? []), ...defers] } : given,
     prior,
     {
       said: turn ? (turn.said ?? []) : null,
@@ -301,6 +342,7 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
     said: turn ? (turn.said ?? []) : null,
     memory: (id) => store.getMemory(id),
     openLabels: turn ? openItems.map((q) => q.label) : null,
+    openQuestions: turn ? openItems : null,
     answered: turn?.answered ?? [],
     firstFree,
     logExists: (id) => !!store.db.prepare('SELECT 1 FROM raw_log WHERE id = ?').get(id),
@@ -347,8 +389,9 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
     };
   }
 
-  // Passed: the remaining questions are the open ones less those the user answered this turn or the answer settles, then this answer's.
-  const answered = new Set([...answeredByHandled(turn, input), ...(input.settled ?? []).map((s) => s.label.toUpperCase())]);
+  // Passed: the remaining questions are the open ones less those the user answered this turn or the answer closes or
+  // defers (settled read as close), then this answer's: of the judged ones only those kept go on.
+  const answered = new Set([...answeredByHandled(turn, input), ...closedByAnswer(input)]);
   const asked = new Set(labels);
   const remaining = [
     ...openQuestionItems(store)
@@ -370,7 +413,7 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
     workTitle: (id: number) => store.getWork(id)?.title,
     works: worksShown(store, input),
   };
-  const todoSummary = todoOn && nothingNext(input, ctx) ? renderSummary(buildSummary(store)) : undefined;
+  const todoSummary = todoOn && nothingNext(input, ctx) ? renderSummary(buildSummary(store, Date.now(), answered)) : undefined;
   const markdown = renderAnswer(input, { ...ctx, ...(todoSummary ? { todoSummary } : {}) });
   // Kept with the fields: what the program added as the answer shows it (the questions' labels, the closing steps with the
   // remaining step and the wait steps' words), for the situation board to show the last answer from the fields.

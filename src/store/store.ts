@@ -329,6 +329,11 @@ export class Store {
     return worksDb.listWorks(this.db, f);
   }
 
+  /** The latest update of a work and the works below it (store/works.ts treeUpdatedAt). */
+  workTreeUpdatedAt(id: number): string | undefined {
+    return worksDb.treeUpdatedAt(this.db, id);
+  }
+
   /** The rows right under a work, in order. */
   childWorks(id: number): WorkWithWorkspace[] {
     return worksDb.childWorks(this.db, id);

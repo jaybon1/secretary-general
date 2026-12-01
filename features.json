@@ -152,7 +152,7 @@
       "checks": [],
       "notices": ["memory-consolidation"],
       "scheduledTasks": [],
-      "rules": ["`<secretary-consolidate-report>`에 정리 보고를 붙인다"]
+      "rules": ["`<secretary-consolidate-report>`에 정리 보고의 합계와 비서가 손댈 칸"]
     },
     {
       "id": "secretary-notices",

@@ -9,7 +9,9 @@ import { formatLocal } from '../src/core/kst-time.ts';
 import { recall } from '../src/memory/recall.ts';
 import { CALENDAR_META } from '../src/todo-summary/calendar.ts';
 import type { ActionInput, Store } from '../src/store/store.ts';
+import { overviewText, STALE_MARK } from '../src/todo-summary/overview.ts';
 import { say, tempDir, tempStore } from './helpers.ts';
+import { mainAgendaBlock } from '../src/hooks/session-start.ts';
 
 /** 2026-11-14 12:00 in Korea. */
 const NOW = Date.parse('2026-11-14T03:00:00Z');
@@ -131,4 +133,34 @@ test('secretary to-dos: a review date when nothing else brings them back, its no
   s.forget(bare, '정리함');
   assert.equal(dueNotice(s, 'sess', undefined, later), '');
   assert.deepEqual(s.closedActionCounts(), { counts: { done: 1, dropped: 0, merged: 0, wrong: 0, none: 1 }, without: [bare] });
+});
+
+// 없으면 놓치는 실수(2026-12-01 사용자 결정): "기억 정리 확인"의 할 일 보기에서 오래 멈춘 주요 현안이 표시되지 않거나, 아래 업무가 최근에 움직인
+// 안건까지 멈춘 것으로 표시되거나, 핵심 프로필에 번호가 붙거나 빈 줄이 빠져 원문과 다른 모양으로 보인다.
+test('the overview for "기억 정리 확인": to-dos, main agenda with lines idle two weeks marked, the profile as stored', () => {
+  const s = tempStore();
+  assert.equal(overviewText(s, NOW), '[핵심 프로필] (v0)\n없음\n\n[주요 현안]\n없음\n\n[할 일]\n없음');
+  const old = new Date(NOW - 20 * 86_400_000).toISOString();
+  const idle = s.createWork({ title: '텃밭 정리', status: '진행', mainAgenda: true }).work;
+  const moving = s.createWork({ title: '이사 준비', status: '진행', mainAgenda: true }, { steps: [{ title: '짐 싸기' }] });
+  s.db.prepare('UPDATE works SET updated_at = ? WHERE id IN (?, ?)').run(old, idle.id, moving.work.id);
+  s.db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(new Date(NOW - 86_400_000).toISOString(), moving.steps[0].id);
+  s.updateProfile('# 사용자\n\n- 호칭: 시험\n- 답은 짧게', 'test');
+  action(s, '씨앗 주문하기', { owner: 'user' });
+  const text = overviewText(s, NOW);
+  assert.match(text, /\n\[할 일\]\n- 기한 없는 할 일\n {2}- 씨앗 주문하기$/);
+  assert.match(text, new RegExp(`\\[#${idle.id}\\] 텃밭 정리 — 진행 · [^\\n]* ${STALE_MARK.replace(/[()]/g, '\\$&')}`));
+  assert.match(text, new RegExp(`\\[#${moving.work.id}\\] 이사 준비 — 진행 · [^\\n(]*갱신\\n`));
+  assert.match(text, /^\[핵심 프로필\] \(v1\)\n# 사용자\n\n- 호칭: 시험\n- 답은 짧게\n\n\[주요 현안\]/);
+});
+
+// 없으면 놓치는 실수(2026-12-01 사용자 결정): 세션을 열 때 붙는 주요 현안에 오래 멈춘 줄 표시가 없어, 비서가 낡은 현안을 세션 내내 못 알아챈다.
+test('the session-start main agenda marks a line idle two weeks', () => {
+  const s = tempStore();
+  const idle = s.createWork({ title: '텃밭 정리', status: '진행', mainAgenda: true }).work;
+  const fresh = s.createWork({ title: '이사 준비', status: '진행', mainAgenda: true }).work;
+  s.db.prepare('UPDATE works SET updated_at = ? WHERE id = ?').run(new Date(Date.now() - 20 * 86_400_000).toISOString(), idle.id);
+  const lines = mainAgendaBlock(s).split('\n');
+  assert.ok(lines.some((l) => l.includes(`[#${idle.id}]`) && l.endsWith(STALE_MARK)), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(`[#${fresh.id}]`) && !l.includes(STALE_MARK)), lines.join('\n'));
 });

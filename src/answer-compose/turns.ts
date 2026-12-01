@@ -8,7 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../store/store.ts';
 import { personText, promptSource } from '../core/prompt-sender.ts';
-import { parseAnswers, type QuestionShape } from '../store/open-questions.ts';
+import { openQuestionItems, openQuestionLine, parseAnswers, type QuestionShape } from '../store/open-questions.ts';
+import { questionsToJudge } from './checks.ts';
 import { getStructuredMessage } from '../store/structured-messages.ts';
 import type { ComposeInput } from './schema.ts';
 import { PROJECT_ROOT } from '../core/config.ts';
@@ -404,8 +405,22 @@ export function turnNotice(store: Store, sessionId: string, prompt: string, tran
   const hasAnswers = (t.items ?? []).some((i) => i.kind === 'user-answer');
   const wordsNeed = hasAnswers ? ' · 사용자 답은 처리할 것의 항목마다 saved/not_saved(그 밖의 말은 user_words에 적어도 된다)' : ' · 사용자 말 처리(user_words) 필수';
   const needs = said ? `${wordsNeed}${dates.length ? ` · 날짜 표현 "${dates.slice(0, 3).join(', ')}": user_words.calendar 필수` : ''}` : '';
-  const list = [itemsBlock(t.items ?? []), ...(t.notes ?? [])].filter(Boolean);
+  const list = [itemsBlock(t.items ?? []), openQuestionsBlock(store, t), ...(t.notes ?? [])].filter(Boolean);
   return `<${TAG.turn} id="${t.id}">이번 턴: ${TURN_KIND_TEXT[t.kind]}${needs}. 할 일을 마친 뒤 ${TOOL.composeAnswer}(turn="${t.id}", …)의 칸을 채워 검사받고(출처는 첫 거절 때 오는 번호 목록의 { "seen": "t3" }로), 돌려받은 검사 결과·재검토로 JSON을 다시 본 뒤 그 JSON을 보고 마크다운 답을 직접 쓴다.${list.length ? `\n${list.join('\n')}\n` : ''}</${TAG.turn}>`;
+}
+
+/**
+ * The questions still open that the answer is to judge (the user's call 2026-12-01: each open question kept, closed or
+ * deferred every turn), as the turn's block lists them: those the user answered this turn are left out (they are the
+ * list's user-answer items, or closed by the pick). '' when there are none.
+ */
+export function openQuestionsBlock(store: Store, t: Pick<TurnInfo, 'answered' | 'items'>): string {
+  const open = questionsToJudge({ openQuestions: openQuestionItems(store), answered: t.answered, items: t.items ?? [] }, new Set());
+  if (!open.length) return '';
+  return [
+    `열린 질문(${open.length}개, 이 답에서 같은 알파벳으로 다시 묻지 않는 질문마다 ${TOOL.composeAnswer}의 open_questions에 { "label": "B", "do": "…", "why": "한 줄" }로 적는다. keep 아직 답을 기다림 · close 필요 없어짐·말로 답을 받음 · defer 지금 일과 이어지지 않아 나중에 다시 물음("condition": 다시 물을 조건 글, 프로그램이 닫고 비서 할 일로 남긴다). keep한 것만 남은 질문 단계에 오른다):`,
+    ...open.map((q) => `- ${openQuestionLine(q)}`),
+  ].join('\n');
 }
 
 /** The turn id in a block turnNotice wrote ('' when there is none). */

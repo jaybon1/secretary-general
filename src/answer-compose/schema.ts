@@ -44,8 +44,9 @@ import { ANSWER_REASON_KINDS, CLOSE_KINDS } from '../store/store.ts';
  * 6 (2026-11-30): a next step's wait names a work by its id ({ work }), a step may name the work it carries on (`work`,
  *   kind continue), a relay names its report's work (`work`).
  * 7 (2026-12-01): the kept fields carry `shown` beside them, what the program added as the answer shows it (store/structured-messages.ts ShownValues).
+ * 8 (2026-12-01): `open_questions`, a judgment for each question open at the turn's start (keep, close, defer); `settled` is read as close.
  */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /** A message with the field's right shape, for a schema's own issues. */
 const shape = (example: string) => ({ error: () => `바른 모양: ${example}` });
@@ -173,7 +174,7 @@ const QUESTION = z
     judgment: JUDGMENT.optional().describe('origin=report면 필수: 담당자 추천과 같은지(다르면 왜), 비서가 무엇을 봤는지와 그 출처'),
     depends_on: z.string().optional().describe('다른 질문의 답에 기대는 질문이면 그 알파벳(같은 답의 질문이면 거절: 답을 받은 다음 턴에 묻는다)'),
     after_section: z.number().int().min(1).optional().describe('몇 번째 섹션(1부터) 뒤에 둘지. 비우면 답 끝(다음 행동 위)'),
-    options: z.array(OPTION).min(2).describe('2개 이상. "기타 (직접 입력)"은 프로그램이 붙인다'),
+    options: z.array(OPTION).min(1).describe('1개 이상(승인을 받는 질문은 하나여도 된다). "기타 (직접 입력)"은 프로그램이 붙인다'),
   })
   .strict();
 export type Question = z.infer<typeof QUESTION>;
@@ -297,6 +298,26 @@ const HANDLED = z.strictObject(
 );
 export type Handled = z.infer<typeof HANDLED>;
 
+/**
+ * What the secretary does with a question still open from an earlier answer (the user's call 2026-12-01: every turn, each
+ * open question judged, a missing one refused): keep it waiting, close it, or defer it (closed now, asked again once its
+ * condition is met: the program saves a to-do of the secretary's for it, compose.ts deferActions).
+ */
+export const OPEN_QUESTION_DOS = ['keep', 'close', 'defer'] as const;
+export type OpenQuestionDo = (typeof OPEN_QUESTION_DOS)[number];
+
+const OPEN_QUESTION = z.strictObject(
+  {
+    label: z.string().regex(/^[A-Z]{1,2}$/).describe('열린 질문의 알파벳'),
+    do: z.enum(OPEN_QUESTION_DOS).describe('keep 아직 답을 기다림 · close 필요 없어짐·말로 답을 받음(닫음) · defer 지금 일과 이어지지 않아 나중에 다시 물음(닫고 비서 할 일로 남김)'),
+    why: z.string().min(1).describe('한 줄 까닭(keep이면 왜 아직 필요한지)'),
+    condition: z.string().min(1).optional().describe('defer면 필수: 다시 물을 조건 글(할 일의 condition text가 된다)'),
+    tags: z.array(z.string().min(1)).max(3).optional().describe('defer일 때 그 할 일의 태그(주제 1개 + 세부). 비우면 "보류 질문"'),
+  },
+  shape('{ "label": "B", "do": "keep", "why": "답을 기다림" } · { "label": "C", "do": "close", "why": "말로 답을 받음" } · { "label": "D", "do": "defer", "why": "지금 일과 안 이어짐", "condition": "알림 작업을 다시 시작할 때" }'),
+);
+export type OpenQuestionJudgment = z.infer<typeof OPEN_QUESTION>;
+
 const VERDICT = z.strictObject({ ok: z.boolean(), why: z.string().min(1).describe('한 줄 이유') }, shape('{ "ok": true, "why": "한 줄 이유" }'));
 
 /** What the program cannot see, judged by the secretary (checks.ts says which a turn needs and where a false one goes back). */
@@ -333,7 +354,11 @@ export const COMPOSE_SHAPE = {
   relay: z.array(RELAY).optional().describe('서브에이전트·run-job·업무 세션·다른 세션의 보고를 전할 때(보고를 받은 턴이면 필수)'),
   done: z.array(DONE).optional().describe('이번 턴에 다른 도구로 한 일(커밋·push·테스트는 이 턴 도구 출력에 있어야 한다)'),
   paths: z.array(z.object({ name: z.string().min(1), path: z.string().min(1).describe('이 PC 경로 하나. 다른 PC 경로·폰 링크는 프로그램이 정해 돌려준다') }).strict()).optional(),
-  settled: z.array(z.object({ label: z.string().min(1), why: z.string().min(1) }).strict()).optional().describe('사용자가 알파벳 말고 말로 답했거나 필요 없어진 남은 질문(열린 질문의 알파벳만)'),
+  open_questions: z
+    .array(OPEN_QUESTION)
+    .optional()
+    .describe('턴 안내 "열린 질문" 목록이 있으면 필수: 이 답에서 같은 알파벳으로 다시 묻지 않는 열린 질문마다 keep(남김)·close(닫음)·defer(보류: condition 필수, 프로그램이 닫고 다시 물을 조건을 붙인 비서 할 일로 남긴다). keep한 것만 남은 질문 단계에 오른다'),
+  settled: z.array(z.object({ label: z.string().min(1), why: z.string().min(1) }).strict()).optional().describe('옛 칸: open_questions의 close와 같게 읽는다(새로는 open_questions에 쓴다)'),
   next: z
     .union([z.literal('none'), z.object({ steps: z.array(STEP).min(1) }).strict()], shape('"none" 또는 { "steps": [{ "text": "…" }] }'))
     .describe('사용자가 지금 할 일. 없으면 "none". "남은 질문에 답해 주세요" 단계는 넣지 않는다(프로그램이 정해 돌려준다)'),

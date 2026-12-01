@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { consolidateLineShown, consolidateNotice, saveConsolidateReport, unseenReports, type ConsolidateReport } from '../src/memory/consolidate-notice.ts';
+import { consolidateLineShown, consolidateNotice, reportCells, saveConsolidateReport, totalsLine, unseenReports, type ConsolidateReport } from '../src/memory/consolidate-notice.ts';
 import { planJudgement, type Duration, type Plan, type VerdictInput } from '../src/memory/consolidate-verdicts.ts';
 import type { Memory } from '../src/store/store.ts';
 import { readTally, todoSection } from '../src/memory/consolidate-tally.ts';
@@ -53,19 +53,87 @@ test('consolidation notice: the line is asked for until an answer of the session
   for (const p of ['정리 확인', '정리확인']) assert.doesNotMatch(consolidateNotice(s, 'a', p), REPORT, p);
   assert.equal(unseenReports(s).length, 2);
 
-  const out = consolidateNotice(s, 'a', '기억 정리 확인');
+  const out = consolidateNotice(s, 'a', '기억 정리 확인', () => '[할 일]\n없음');
   assert.match(out, /<secretary-consolidate-report>/);
-  assert.match(out, /get_profile/);
-  assert.match(out, /정리 끝남 · 대화 #1~#2\]\n새 기억 2개/);
-  assert.match(out, /정리 실패[^\n]*\]\nrate limited/);
+  assert.match(out, /정리 끝남 · 대화 #1~#2\] 비서가 손댈 칸 없음/);
+  assert.match(out, /실패 1개\([^)]*rate limited\)/);
+  assert.match(out, /\[할 일\]\n없음/);
   assert.deepEqual(unseenReports(s), []);
   assert.deepEqual(s.listNotices({ source: 'memory-consolidation' }).map((n) => n.status), ['acked', 'acked'], '"기억 정리 확인" closes the rows');
-  assert.equal(consolidateNotice(s, 'a', '기억 정리 확인'), '');
+  // 없으면 놓치는 실수(2026-12-01 사용자 결정): 보고가 없을 때 "기억 정리 확인"을 보내면 아무것도 안 붙어, 할 일을 보려던 사용자가 빈 답을 받는다.
+  const none = consolidateNotice(s, 'a', '기억 정리 확인', () => '[할 일]\n없음');
+  assert.match(none, /<secretary-consolidate-report>[\s\S]*기다리는 기억 정리 보고 없음[\s\S]*\[할 일\]\n없음/);
+  assert.equal(consolidateNotice(s, 'a', '안녕'), '', 'no report, no line for other prompts');
 
   // Another session's message is not the person's, whatever it starts with (this release has no session that speaks for the person).
   saveConsolidateReport(s, report({ text: '새 기억 1개' }));
   const peer = 'Another Claude session sent a message:\n<agent-message from="relay01">\n[전달]\n기억정리확인\n</agent-message>';
   assert.doesNotMatch(consolidateNotice(s, 'a', peer), /<secretary-consolidate-report>/);
+});
+
+// 없으면 놓치는 실수(2026-12-01 사용자 결정): "기억 정리 확인"이 보고 원문(9개면 약 3만 자)을 통째로 붙여 비서가 다 풀어 쓰거나, 줄이다가
+// 비서가 손댈 줄(바뀐 듯한 안건, 끝났을 듯 할 일, 확인할 답 대화)까지 빠지거나, 합계가 보고마다의 프로그램 숫자와 어긋난다.
+test('"기억 정리 확인" hands over the totals and only the sections the secretary acts on', () => {
+  const text = [
+    '처리 범위: #900001~#900050',
+    '새 기억:',
+    '- 계정 b를 치웠다',
+    '**바뀐 듯한 안건:**',
+    '- [#900010] 소개 페이지: 진행 → 사용자 차례 (#900020)',
+    '',
+    '- 새 일: 없음 → 진행 (#900030)',
+    '개선 후보: 없음',
+    '남은 질문:',
+    '- A 알림 시각 (#900040)',
+    '주제 요약(따로 돈 단계):',
+    '- 비서: 다시 씀',
+    '',
+    '[프로그램이 센 이번 정리 결과] 새 기억 3개(그중 대체된 기억의 바뀌지 않은 나머지 1개) · 대체 2개 · 무효 1개 · 판정 없이 버린 후보 0개 · 주제 요약 1개 · 프로필 갱신 안 함',
+    '새 기억 번호: #900101, #900102, #900103',
+    '가까운 기억 짝 다시 판정 2개(대체한 짝 1개)',
+    '',
+    '나머지로 새로 생긴 할 일 1개(대체된 할 일의 바뀌지 않은 나머지, 그사이 비서가 같은 일을 닫았는지 확인):',
+    '- #900103 계정 c를 만든다',
+    '',
+    '대화에 나온 할 일 판단(정리 담당, 닫지 않음. 끝났을 듯·조건 채워졌을 듯은 할 일에 표시해 비서 할 일 알림으로도 간다): 끝났을 듯 1 · 조건 채워졌을 듯 0 · 그대로 1 · 쓸모없을 듯 1',
+    '- #900201 끝났을 듯(대화 #900045): 보고서 보내기 — 보냈다고 함',
+    '- #900202 쓸모없을 듯: 옛 일 — 다른 결정으로 바뀜',
+    '- 그대로: #900203',
+    '',
+    '검수(다른 Haiku, 읽기만): 1번 · 본 것 3개 · 문제 0개(고침 0 · 받아들이지 않음 0 · 답 없음 0) · 비용 0.010달러',
+    '',
+    '비서가 확인할 답 대화: 1개 (질문 알파벳이나 짧은 승인으로 답한 줄 가운데, 줄마다 프로그램이 셈)',
+    '- #900048 (ZZ) "zz1"',
+  ].join('\n');
+  assert.deepEqual(reportCells(text), [
+    '바뀐 듯한 안건:',
+    '- [#900010] 소개 페이지: 진행 → 사용자 차례 (#900020)',
+    '- 새 일: 없음 → 진행 (#900030)',
+    '나머지로 새로 생긴 할 일 1개:',
+    '- #900103 계정 c를 만든다',
+    '대화에 나온 할 일 판단:',
+    '- #900201 끝났을 듯(대화 #900045): 보고서 보내기 — 보냈다고 함',
+    '- #900202 쓸모없을 듯: 옛 일 — 다른 결정으로 바뀜',
+    '비서가 확인할 답 대화 1개:',
+    '- #900048 (ZZ) "zz1"',
+  ]);
+  // An old report without those headings has none; a sentence that starts with a heading's words is not one.
+  assert.deepEqual(reportCells('처리 범위 #900001~#900009\n새 기억 2개\n개선 후보는 이번에 없다.'), []);
+  assert.deepEqual(reportCells('개선 후보:\n1. 같은 질문을 두 번 함 (#900060)'), ['개선 후보:', '1. 같은 질문을 두 번 함 (#900060)']);
+
+  const reports = [report({ text }), report({ text: `${text.replace('새 기억 3개', '새 기억 4개')}` }), report({ ok: false, text: 'rate limited' })];
+  assert.match(totalsLine(reports), /^\[기억 정리 합계\] 보고 3개 · 새 기억 7개 · 대체 4개 · 무효 2개 · 실패 1개\([^)]*rate limited\)$/);
+
+  const s = tempStore();
+  saveConsolidateReport(s, reports[0]);
+  s.setJson('consolidate_rules_chars', 1000);
+  const out = consolidateNotice(s, 'a', '기억 정리 확인', () => '[핵심 프로필] (v0)\n없음\n\n[주요 현안]\n없음\n\n[할 일]\n없음');
+  // The AGENTS.md size line left the report (2026-12-01), and its old meta value goes.
+  assert.ok(!out.includes('규칙 파일 크기'));
+  assert.equal(s.getJson('consolidate_rules_chars'), undefined);
+  for (const gone of ['계정 b를 치웠다', '알림 시각', '주제 요약(', '새 기억 번호', '검수(', '그대로: #900203', '가까운 기억 짝']) assert.ok(!out.includes(gone), gone);
+  assert.match(out, /\[기억 정리 합계\] 보고 1개 · 새 기억 3개/);
+  assert.match(out, /\[기억 정리 합계\][\s\S]*\[핵심 프로필\][\s\S]*\[주요 현안\][\s\S]*\[할 일\][\s\S]*\[비서가 손댈 칸\][\s\S]*바뀐 듯한 안건:/);
 });
 
 // [늘 남김] 없으면 놓치는 실수: 정리 담당의 판정을 코드가 작업으로 잘못 바꿔, 옛 상태가 대체되지 않고 남거나("UAC 꺼짐" 기억이

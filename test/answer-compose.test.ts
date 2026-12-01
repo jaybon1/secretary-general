@@ -74,6 +74,7 @@ test('compose: a pass hands back the review and the program\'s values, never a d
       },
     ],
     paths: [{ name: '결과', path: path.join(AI, 'workspaces', 'w', 'output', 'R.md') }],
+    open_questions: [{ label: 'B', do: 'keep', why: '색은 아직 답을 기다림' }],
     next: { steps: [{ text: '남은 질문에 답해 주세요: B' }, { text: '기다리기', wait: { work: job }, eta: '10분' }] },
   });
   assert.ok(result.ok, result.text);
@@ -301,7 +302,11 @@ test('stop compare: the pieces of the passed fields an answer leaves out, wordin
   ].join('\n');
   assert.deepEqual(missingFromAnswer(full, input, ['C', 'D'], ['C(저장 위치)', 'D(보고 질문)']), []);
   const thin = full.replace('   > 근거: 자료 있음, 못 봄(a, 이유: b)\n', '').replace('> 비서 판단: 같음\n', '').replace('2. 멈춘다\n', '').replace('1. 남은 질문에 답해 주세요: C(저장 위치), D(보고 질문)\n', '');
-  assert.deepEqual(missingFromAnswer(thin, input, ['C', 'D'], ['C(저장 위치)']), ['C의 추천 근거 줄', 'D의 선택지 2("멈춘다")', 'D의 비서 판단 줄', '남은 질문 단계']);
+  assert.deepEqual(missingFromAnswer(thin, input, ['C', 'D'], ['C(저장 위치)']), ['C의 추천 근거 줄', 'D의 선택지(2개 중 1개만 있음)', 'D의 비서 판단 줄', '남은 질문 단계', '다음 행동 단계(2개 중 1개만 있음)']);
+  // Reworded options and steps with their sense kept are not caught.
+  const reworded = full.replace('1. 노트 폴더 (추천)', '1. 노트 폴더에 둔다 (추천)').replace('2. 멈춘다', '2. 여기서 멈춘다').replace('2. 파일을 열어 봐 주세요', '2. 그 파일을 열어 주세요');
+  assert.deepEqual(missingFromAnswer(reworded, input, ['C', 'D'], ['C(저장 위치)', 'D(보고 질문)']), []);
+  assert.deepEqual(missingFromAnswer(full.replace(' (추천)', ''), input, ['C', 'D'], ['C(저장 위치)', 'D(보고 질문)']), ['C의 추천 표시']);
   assert.deepEqual(missingFromAnswer('**정리했어요.**', input, ['C', 'D'], []), ['질문 C(저장 위치) 줄', '질문 D(보고 질문) 줄', '"다음 행동 및 순서" 줄']);
 });
 
@@ -467,6 +472,7 @@ test('compose holes: unable, guess, relay, claims in every field, support, judgm
     relay: [relay],
     support: ['r1.c1'],
     memory: [{ key: 'w1', task: { id: work, event: { kind: '보고', text: '조사 보고 옴' } } }],
+    open_questions: [{ label: 'A', do: 'keep', why: '답을 기다림' }],
     next: { steps: [{ text: '테스트 결과 기다리기', wait: { work } }] },
     review: { ...BASE.review, report_cross_checked: { ok: true, why: '파일을 열어 봄' } },
   };
@@ -668,7 +674,8 @@ test('user answers: picks are said with their option\'s words; each needs saved 
   assert.match(turnNotice(store, 'sp', '그걸로 진행해'), /\[사용자 말\] 앞 답의 추천·물음을 받은 듯: "그걸로 진행해"/);
   const told = turnNotice(store, 'dv', '앞으로는 표로 보여 줘');
   assert.match(told, /지시·선호 같은 말\("앞으로는"\)/);
-  const warned = composeAnswer(store, { ...BASE, turn: turnIdIn(told) } as ComposeInput, deps);
+  const keepAll = ['A', 'B', 'C', 'D'].map((label) => ({ label, do: 'keep' as const, why: '답을 기다림' }));
+  const warned = composeAnswer(store, { ...BASE, turn: turnIdIn(told), open_questions: keepAll } as ComposeInput, deps);
   assert.ok(warned.ok, warned.text);
   assert.match(warned.text, /알림[^]*지시·선호 같은 말이 있는데 이 턴에 저장한 기억이 없다/);
 });
@@ -687,6 +694,35 @@ test('to-do summary: a pass with nothing next hands back the summary with the cl
   assert.deepEqual(missingFromAnswer(answer, input, [], [], summary), []);
   assert.deepEqual(missingFromAnswer('**정리했어요.**\n\n다음 행동 및 순서: 없음', input, [], [], summary), ['할 일 요약 블록']);
   assert.deepEqual(missingFromAnswer(answer.replace('  - A(알림 시각)\n', ''), input, [], [], summary), ['할 일 요약의 "A(알림 시각)"']);
+});
+
+// 없으면 놓치는 실수: 이번 턴에 답했거나 이 답이 닫는 질문이, Stop 훅이 닫기 전 DB를 그대로 읽은 할 일 요약에 '남은 질문'으로 남는다.
+test('to-do summary: a question this answer settles is not listed as left, though the DB still has it open', () => {
+  const store = testStore();
+  const at = new Date().toISOString();
+  writeOpenQuestionState(store, { lastLogId: 0, open: ['A'], defs: { A: { text: 'A. 알림 시각을 바꿀까요?', session: 'sq', at, name: '알림 시각' } } });
+  const t = startTurn(store, 'sq', '정리해 줘');
+  const r = composeAnswer(store, { ...BASE, turn: t.id, open_questions: [{ label: 'A', do: 'close', why: '말로 답을 받음' }] } as ComposeInput, { ...deps, todoSummary: true });
+  assert.ok(r.ok, r.text);
+  const summary = readTurn(store, t.id)?.passed?.todoSummary ?? '';
+  assert.match(summary, /할 일 요약/, 'an answer with nothing next still gets the summary');
+  assert.ok(!/A\(알림 시각\)/.test(summary), summary);
+});
+
+// 없으면 놓치는 실수(2026-12-01 사용자 결정): "기억 정리 확인" 답에 할 일이 보고 안 [할 일] 칸과 답 끝 할 일 요약으로 두 번 붙는다.
+test('"기억 정리 확인": the to-do notice is one line and the answer tool adds no summary; another prompt gets the summary', async () => {
+  const { PROMPT_NOTICES, promptNotices } = await import('../src/hooks/prompt-notices.ts');
+  const { NOTICE } = await import('../src/core/names.ts');
+  const store = testStore();
+  const notices = PROMPT_NOTICES.filter((n) => ([NOTICE.memoryConsolidation, NOTICE.todoSummary, NOTICE.answerTurn] as string[]).includes(n.name));
+  const out = await promptNotices({ store, prompt: '기억 정리 확인', sessionId: 'rep' }, notices);
+  assert.match(out, /<secretary-consolidate-report>/);
+  assert.match(out, /<secretary-todo>할 일 요약: 기억 정리 확인에서 표시됨\./);
+  assert.equal(readTurn(store, turnIdIn(out))?.attach.todoSummary, undefined);
+  closeTurn(store, 'rep');
+  const other = await promptNotices({ store, prompt: '안녕', sessionId: 'rep2' }, notices);
+  assert.doesNotMatch(other, /기억 정리 확인에서 표시됨/);
+  assert.ok(readTurn(store, turnIdIn(other))?.attach.todoSummary);
 });
 
 // 없으면 놓치는 실수: 이 턴에 저장한 기억으로 끝난 열린 할 일을 알리지 않거나, 의미 검색이 느릴 때 마감 도구가 기다린다.
@@ -896,6 +932,67 @@ test('user answers: handled closes a question by words or pick unless it asked b
   });
 });
 
+// 없으면 놓치는 실수: 사용자가 말로 답한 열린 질문을 비서가 닫지 않고 넘어가도 마감 도구가 통과시켜 질문이 계속 남거나, 턴 안내에 판단할 열린 질문이
+// 안 보이거나(사용자 답 항목과 겹치거나), 보류한 질문이 비서 할 일로 남지 않거나 다시 부를 때 두 번 저장되거나, 닫거나 보류한 질문이 남은 질문 단계에 남는다.
+test('open questions: each one open at the turn\'s start is kept, closed or deferred; a defer saves a to-do; only kept ones stay', async () => {
+  const store = testStore();
+  say(store, 'oq', 'assistant', 'A. 알림 시각을 바꿀까요?\n1. 예\n2. 아니오');
+  const asked = store.sessionTail('oq', 1, 'assistant')[0].id;
+  const at = new Date().toISOString();
+  const def = (l: string, text: string, name: string) => ({ text: `${l}. ${text} 1. 예 2. 아니오 3. 기타 (직접 입력)`, session: 'oq', at, logId: asked, name });
+  writeOpenQuestionState(store, {
+    lastLogId: asked,
+    open: ['A', 'B', 'C', 'D', 'E'],
+    defs: { A: def('A', '알림 시각을 바꿀까요?', '알림 시각'), B: def('B', '색을 바꿀까요?', '색'), C: def('C', '이름을 바꿀까요?', '이름'), D: def('D', '글꼴을 바꿀까요?', '글꼴'), E: def('E', '순서를 바꿀까요?', '순서') },
+  });
+  store.setJson('question_labels:oq', { next: 5 });
+  // The turn's block lists the open questions to judge, less the one the user picked (a user-answer item already).
+  const block = turnNotice(store, 'oq', 'b1');
+  assert.match(block, /열린 질문\(4개[^\n]*open_questions[^\n]*keep[^\n]*close[^\n]*defer/);
+  assert.match(block, new RegExp(`- A\\(#${asked}에서 물음\\) 알림 시각을 바꿀까요\\?\\n- C`));
+  assert.ok(!/^- B/m.test(block), 'B is the user-answer item, not listed twice');
+  const id = turnIdIn(block);
+  const item = Number(/(\d+)\. \[사용자 답\] B1/.exec(block)?.[1]);
+  const reask = { label: 'E', short: '순서', text: '순서를 바꿀까요', origin: 'secretary' as const, options: [{ text: '예' }, { text: '아니오' }] };
+  const base = { ...BASE, turn: id, user_words: undefined, handled: [{ item, not_saved: { kind: 'one_off' as const, why: '이번 색만' } }], questions: [reask] } as ComposeInput;
+  const call = (open_questions?: ComposeInput['open_questions'], extra: Partial<ComposeInput> = {}) => composeWithMemory(store, { ...base, ...(open_questions ? { open_questions } : {}), ...extra } as ComposeInput, { ...deps, search: null });
+  // None judged: refused with the missing ones' labels, rows and sentences (E is asked again, B answered: neither needed).
+  const missing = await call();
+  assert.equal(missing.ok, false);
+  assert.match(missing.text, new RegExp(`\\[JSON\\] 열린 질문 3개의 판단이 빠졌다: A\\(#${asked}에서 물음\\) 알림 시각을 바꿀까요\\? / C[^\\n]* / D`));
+  assert.ok(!/빠졌다:[^\n]*(?:B|E)\(#/.test(missing.text));
+  // A defer names its condition; a closed question is not asked again in the same answer; only open labels.
+  const keepA = { label: 'A', do: 'keep' as const, why: '아직 답을 기다림' };
+  const closeC = { label: 'C', do: 'close' as const, why: '사용자가 말로 답함' };
+  const deferD = { label: 'D', do: 'defer' as const, why: '지금 일과 이어지지 않음', condition: '글꼴 작업을 다시 시작할 때' };
+  assert.match((await call([keepA, closeC, { label: 'D', do: 'defer', why: '나중' }])).text, /open_questions\[2\]\(D\): defer\(보류\)에는 condition/);
+  assert.match((await call([keepA, closeC, deferD, { label: 'E', do: 'close', why: '필요 없음' }])).text, /E을 닫는다면서 같은 답의 questions에서 다시 묻는다/);
+  assert.match((await call([keepA, closeC, deferD, { label: 'Q', do: 'close', why: '필요 없음' }])).text, /Q은 열린 질문이 아니다/);
+  // Judged: passes; D's to-do is saved once (a call made again skips it); only A (kept) and E (asked again) remain.
+  const ok = await call([keepA, closeC, deferD]);
+  assert.ok(ok.ok, ok.text);
+  assert.match(ok.text, /다음 행동 및 순서 1번: 남은 질문에 답해 주세요: A\(알림 시각\), E\(순서\)$/m);
+  // Saved on the first call that deferred D (memory actions run before the checks, a refused call too), once.
+  const made = readTurn(store, id)!.memory!['defer-question:D'].made!;
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM memories WHERE kind = 'action'").get()!.n, 1);
+  const memory = store.getMemory(made)!;
+  assert.equal(memory.kind, 'action');
+  assert.match(memory.content, new RegExp(`글꼴을 바꿀까요\\?[^]*#${asked}[^]*알파벳 D[^]*글꼴 작업을 다시 시작할 때[^]*지금 일과 이어지지 않음`));
+  const action = store.getAction(made)!;
+  assert.deepEqual([action.owner, action.cond_kind, action.cond_value], ['secretary', 'text', '글꼴 작업을 다시 시작할 때']);
+  const again = await call([keepA, closeC, deferD]);
+  assert.ok(again.ok && /defer-question:D 그대로/.test(again.text), again.text);
+  // The defer taken back (kept on the next call): its to-do ends, and D stays in the remaining step.
+  const kept = await call([keepA, closeC, { label: 'D', do: 'keep', why: '다시 보니 지금 필요함' }]);
+  assert.ok(kept.ok, kept.text);
+  assert.notEqual(store.getMemory(made)!.valid_to, null);
+  assert.match(kept.text, /남은 질문에 답해 주세요: A\(알림 시각\), D\(글꼴\), E\(순서\)$/m);
+  // The old settled field is read as close.
+  const legacy = await call([keepA, deferD], { settled: [{ label: 'C', why: '말로 답함' }] });
+  assert.ok(legacy.ok, legacy.text);
+  assert.match(legacy.text, /남은 질문에 답해 주세요: A\(알림 시각\), E\(순서\)$/m);
+});
+
 // 없으면 놓치는 실수: 되물음(question_back)으로 처리한 숫자 선택 답("d2")을 Stop 훅이 답으로 읽어, 남은 질문 단계가 없는 답 뒤에 그 질문이 answered로 닫힌다.
 test('a pick the pass handled as asked back does not close its question as answered', () => {
   const run = (askedBack: string[]) => {
@@ -968,10 +1065,11 @@ test('bare labels: an earlier question named without its meaning warns; other ca
   const store = testStore();
   writeOpenQuestionState(store, { lastLogId: 0, open: ['A'], defs: { A: { text: 'A. 알림 시각을 바꿀까요?', session: 'b1', at: new Date().toISOString(), name: '알림 시각' } } });
   const turn = startTurn(store, 'b1', '확인해 줘');
-  const r = compose(store, { turn: turn.id, sections: [{ blocks: [{ p: 'A는 그대로 둘게요.' }] }] });
+  const keepA = [{ label: 'A', do: 'keep' as const, why: '답을 기다림' }];
+  const r = compose(store, { turn: turn.id, open_questions: keepA, sections: [{ blocks: [{ p: 'A는 그대로 둘게요.' }] }] });
   assert.ok(r.ok, r.text);
   assert.match(r.text, /알림:[^]*\[JSON\] 글 칸에 질문 알파벳을 뜻 없이 썼다: sections\[0\]\.blocks\[0\] "A는 그대로[^"]*"[^\n]*"A\(알림 시각\)"/);
-  const fine = compose(store, { turn: turn.id, sections: [{ blocks: [{ p: 'A(알림 시각)는 그대로 둘게요.' }] }] });
+  const fine = compose(store, { turn: turn.id, open_questions: keepA, sections: [{ blocks: [{ p: 'A(알림 시각)는 그대로 둘게요.' }] }] });
   assert.ok(fine.ok && !/뜻 없이/.test(fine.text), fine.ok ? fine.text : '');
 });
 

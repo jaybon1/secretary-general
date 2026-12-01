@@ -74,8 +74,11 @@ const md = (date: string) => date.slice(0, 10);
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
 const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-/** What the summary holds now (nothing written). */
-export function buildSummary(store: Store, now = Date.now()): Summary {
+/**
+ * What the summary holds now (nothing written). `settled`: questions this answer settles though still open in the DB (the
+ * user answered them this turn or the answer closes them; the Stop hook closes them only after the answer), left out.
+ */
+export function buildSummary(store: Store, now = Date.now(), settled: ReadonlySet<string> = new Set()): Summary {
   const today = formatLocal(now, true);
   const soonEnd = addDays(today, SOON_DAYS);
   const parts: SummaryPart[] = [];
@@ -84,7 +87,7 @@ export function buildSummary(store: Store, now = Date.now()): Summary {
   // A question goes by the short name the closing step gave it, else by its whole question sentence (nothing cut).
   add(
     '남은 질문',
-    openQuestionItems(store).map((q) => `${q.label}(${q.name ?? questionSentence(q.text)})`),
+    openQuestionItems(store).filter((q) => !settled.has(q.label)).map((q) => `${q.label}(${q.name ?? questionSentence(q.text)})`),
   );
   const tasks = (['진행', '사용자 차례', '할 일'] as const).flatMap((status) => store.listWorks({ status, executor: '업무 세션', limit: 20 }));
   add('도는 업무', tasks.map((t) => `업무${t.id}(${clip(t.title, 20)}) ${TASK_WORDS[t.status as keyof typeof TASK_WORDS]}`));
@@ -152,10 +155,11 @@ interface Shown {
 }
 
 /**
- * Prompt hook: the summary for this question (whole, or "앞과 같음" when this context already has the same one), and the
- * secretary's notice when one of its actions came due. Conditions code can check are marked first.
+ * Prompt hook: the summary for this question (whole, or "앞과 같음" when this context already has the same one, or
+ * "기억 정리 확인에서 표시됨" when this question's "기억 정리 확인" report already carries it: inReport, the user's call,
+ * 2026-12-01), and the secretary's notice when one of its actions came due. Conditions code can check are marked first.
  */
-export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}, sink?: ItemSink): string {
+export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}, sink?: ItemSink, inReport = false): string {
   const marked = markMetConditions(store, deps);
   const reset = store.lastContextReset(sessionId);
   const summary = buildSummary(store, deps.now);
@@ -165,10 +169,12 @@ export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps 
   const same = !!shown && shown.text === text && shown.reset === reset;
   if (!same) store.setJson(key, { text, reset } satisfies Shown);
   const ids = summary.actionIds.length ? [`(비서용, 붙이지 않음: 요약의 할 일 기억 번호 차례대로 ${summary.actionIds.map((i) => `#${i}`).join(' ')})`] : [];
-  const block = same
+  const block = inReport
+    ? `<${TAG.todoSummary}>할 일 요약: 기억 정리 확인에서 표시됨. ${hookNoticeText(NOTICE.todoSummary, 'report')}</${TAG.todoSummary}>`
+    : same
     ? `<${TAG.todoSummary}>할 일 요약: 앞과 같음. ${hookNoticeText(NOTICE.todoSummary, 'same')}</${TAG.todoSummary}>`
     : [`<${TAG.todoSummary}>`, hookNoticeText(NOTICE.todoSummary, 'summary'), '', text, '', ...ids, `</${TAG.todoSummary}>`].join('\n');
-  store.logUsage('todo_summary', estimateTokens(block), { session: sessionId, same, parts: summary.parts.length, marked: marked.map((a) => a.id) });
+  store.logUsage('todo_summary', estimateTokens(block), { session: sessionId, same, inReport, parts: summary.parts.length, marked: marked.map((a) => a.id) });
   return [block, dueNotice(store, sessionId, reset, deps.now, sink)].filter(Boolean).join('\n');
 }
 

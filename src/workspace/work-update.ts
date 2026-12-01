@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { REPORTED_EVENT_KINDS, WORK_EXECUTORS, WORK_STATUSES, isClosed, type Store, type WorkWithWorkspace } from '../store/store.ts';
 
 /** The main agenda is the user's: these words go wherever the secretary could turn it on or off. */
-export const MAIN_AGENDA_RULE = '주요 현안 표시는 사용자가 올리고 내린다. 비서는 사용자에게 묻고 동의를 받은 뒤에만 바꾼다';
+export const MAIN_AGENDA_RULE = '주요 현안 표시는 사용자가 올리고 내린다. 비서는 사용자에게 묻고 동의를 받은 뒤에만 바꾼다(완료·취소로 바꾼 업무는 프로그램이 같은 처리에서 내린다)';
 
 export const STATUS_DESCRIBE =
   '할 일 · 진행 · 사용자 차례(업무 세션이 [질문]으로 멈춘 것 포함. 묶음 행에는 쓰지 않는다: 기다리는 답이나 일은 하위 업무로 두고 그 하위를 사용자 차례로) · 미룸(condition 필수) · 운영 중(완전 자동화로 수익을 내거나 외부에 서비스하는 것) · 완료(비서가 보고를 확인한 뒤에만, evidence 필수) · 취소(evidence 필수)';

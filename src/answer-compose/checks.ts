@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import { REVIEW_ITEMS, SUPPORT_REF, type ComposeInput, type ReviewItem, type Source, type Text, type Unable } from './schema.ts';
 import { checkEnglish, checkPaths, inventedWordsInLine } from '../mistake-guards/answer-checks.ts';
-import { LABEL_LINE, labelAt, labelIndex } from '../store/open-questions.ts';
+import { LABEL_LINE, labelAt, labelIndex, openQuestionLine } from '../store/open-questions.ts';
 import type { ResultPaths } from '../core/result-paths.ts';
 import { squash, type EvidenceIndex } from './evidence.ts';
 import { fullResult, type SeenEntry } from './seen-list.ts';
@@ -94,6 +94,11 @@ export interface CheckDeps {
   records?: Record<string, ActionRecord>;
   /** Whether a work's status changed in this turn by any path (update_work too), its first row left out. */
   workStatusChanged?: (id: number) => boolean;
+  /**
+   * The questions open when the turn started, with their sentence and the row that asked them (null when unknown: no turn):
+   * each one the answer neither asks again nor had answered by the user this turn needs a judgment (openQuestionProblems).
+   */
+  openQuestions?: Array<{ label: string; text: string; logId?: number }> | null;
   /**
    * Earlier questions' labels the answer may name, each with its short name ('' when none): the open questions and those
    * the user answered this turn. This answer's own questions are added from the fields.
@@ -358,6 +363,7 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
       const l = s.label.toUpperCase();
       if (!open.has(l) && !(d.answered ?? []).includes(l)) no(`settled:${l}`, 'json', `settled의 ${l}은 열린 질문이 아니다(열린 질문: ${[...open].join(', ') || '없음'}).`);
     }
+  openQuestionProblems(input, d, given).forEach((p) => refuse.push(p));
 
   for (const [ri, r] of (input.relay ?? []).entries()) {
     if ((r.from === 'run-job' || r.from === 'work-session') && !r.report_path) no(`report-path:${ri}`, 'json', `relay[${ri}]: ${r.from} 보고에는 report_path(보고서 경로)를 넣는다.`);
@@ -636,6 +642,46 @@ function userWordsProblems(input: ComposeInput, d: CheckDeps): Problem[] {
   const cal = u?.calendar;
   if (cal && 'event_id' in cal && d.evidence && !d.evidence.turn.some((e) => e.input.toLowerCase().includes(cal.event_id.toLowerCase()) || fullResult(e).toLowerCase().includes(cal.event_id.toLowerCase())))
     out.push({ key: 'calendar-id', back: 'check', text: `user_words.calendar.event_id "${cal.event_id}"가 이 턴 도구 출력에 없다. 일정을 넣은 결과의 id를 넣는다.` });
+  return out;
+}
+
+/**
+ * The open questions that need a judgment this turn (the user's call 2026-12-01): those open when the turn started, less
+ * the ones the user answered this turn (a pick, or words after a label: a user-answer item handled on its own) and the
+ * ones this answer asks again under the same label. `asked`: the labels this answer's questions were given.
+ */
+export function questionsToJudge(d: Pick<CheckDeps, 'openQuestions' | 'answered' | 'items'>, asked: ReadonlySet<string>): Array<{ label: string; text: string; logId?: number }> {
+  const answered = new Set([...(d.answered ?? []), ...(d.items ?? []).flatMap((i) => (i.kind === 'user-answer' && i.label ? [i.label] : []))].map((l) => l.toUpperCase()));
+  return (d.openQuestions ?? []).filter((q) => !answered.has(q.label) && !asked.has(q.label));
+}
+
+/**
+ * Each open question judged (keep, close, defer), and only open ones; a defer names its condition; a question asked again
+ * in this answer is not closed or deferred in the same call. `given`: the labels this answer's questions were given.
+ */
+function openQuestionProblems(input: ComposeInput, d: CheckDeps, given: ReadonlyMap<string, number>): Problem[] {
+  const out: Problem[] = [];
+  const no = (key: string, text: string) => out.push({ key, back: 'json', text });
+  const judged = new Set<string>();
+  const openNow = d.openQuestions ? new Set(d.openQuestions.map((q) => q.label)) : null;
+  (input.open_questions ?? []).forEach((j, i) => {
+    const l = j.label.toUpperCase();
+    const at = `open_questions[${i}](${l})`;
+    if (judged.has(l)) no(`open-question-twice:${l}`, `${at}: ${l}을 두 번 적었다. 질문마다 한 번만 적는다.`);
+    judged.add(l);
+    if (openNow && !openNow.has(l)) no(`open-question:${l}`, `${at}: ${l}은 열린 질문이 아니다(열린 질문: ${[...openNow].join(', ') || '없음'}).`);
+    if (j.do === 'defer' && !j.condition?.trim()) no(`open-question-condition:${l}`, `${at}: defer(보류)에는 condition(다시 물을 조건 글)을 넣는다.`);
+    if (j.do !== 'defer' && (j.condition || j.tags)) no(`open-question-condition:${l}`, `${at}: condition·tags는 defer(보류)에만 넣는다.`);
+    if (j.do !== 'keep' && given.has(l)) no(`open-question-asked:${l}`, `${at}: ${l}을 ${j.do === 'close' ? '닫는다' : '보류한다'}면서 같은 답의 questions에서 다시 묻는다. 다시 묻는다면 open_questions에서 뺀다.`);
+  });
+  if (!d.openQuestions) return out;
+  const settled = new Set((input.settled ?? []).map((s) => s.label.toUpperCase()));
+  const missing = questionsToJudge(d, new Set(given.keys())).filter((q) => !judged.has(q.label) && !settled.has(q.label));
+  if (missing.length)
+    no(
+      'open-questions-missing',
+      `열린 질문 ${missing.length}개의 판단이 빠졌다: ${missing.map(openQuestionLine).join(' / ')} — 질문마다 open_questions에 { "label": "…", "do": "keep"(아직 답을 기다림) | "close"(필요 없어짐·말로 답을 받음) | "defer"(지금 일과 이어지지 않아 나중에 다시 물음, "condition": 다시 물을 조건 글), "why": "한 줄" }을 넣는다(이 답에서 같은 알파벳으로 다시 묻는 질문은 넣지 않는다).`,
+    );
   return out;
 }
 

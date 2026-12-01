@@ -8,6 +8,7 @@
 import { boardBlock, markBoardPending } from '../session-continuity/situation-board.ts';
 import { renderMainAgenda, type Store } from '../store/store.ts';
 import { openSubtree } from '../workspace/work-update.ts';
+import { staleSuffix } from '../todo-summary/overview.ts';
 import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { accountLabel, chatProvider } from '../usage/usage-files.ts';
@@ -91,7 +92,7 @@ export function mainAgendaBlock(store: Store): string {
   const rows = store.mainAgenda();
   const lines = renderMainAgenda(rows)
     .split('\n')
-    .flatMap((line, i) => (rows[i] ? [line, ...openSubtree(store, rows[i].id, '  ', MAIN_AGENDA_TREE_MAX)] : [line]));
+    .flatMap((line, i) => (rows[i] ? [line + staleSuffix(store, rows[i]), ...openSubtree(store, rows[i].id, '  ', MAIN_AGENDA_TREE_MAX)] : [line]));
   return [
     `<${TAG.mainAgenda}>`,
     rows.length

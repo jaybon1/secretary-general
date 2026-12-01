@@ -184,6 +184,23 @@ test('works: every status change and main agenda change is in the history, closi
   assert.equal(s.workEvents(w.id).at(-1)?.text, '올림(무름)');
 });
 
+// 없으면 놓치는 실수(2026-12-01 사용자 규칙): 완료·취소한 업무가 주요 현안에 남아, "기억 정리 확인"의 할 일 보기와 세션 시작 현안에 끝난 일이 계속 보인다.
+test('works: closing a work (완료·취소) takes it off the main agenda in the same change, with a history row', () => {
+  const s = tempStore();
+  const done = s.createWork({ title: '이사 준비', executor: '비서', mainAgenda: true }).work;
+  s.updateWork(done.id, { status: '완료', evidence: '이사 끝남 #900002' });
+  assert.equal(s.getWork(done.id)?.main_agenda, 0);
+  assert.deepEqual(s.workEvents(done.id).slice(-2).map((e) => [e.kind, e.status, e.text]), [['상태', '완료', '이사 끝남 #900002'], ['주요 현안', null, '내림(완료·취소)']]);
+  const dropped = s.createWork({ title: '텃밭', executor: '비서', mainAgenda: true }).work;
+  s.updateWork(dropped.id, { status: '취소', evidence: '안 하기로 함 #900003' });
+  assert.equal(s.mainAgenda().length, 0);
+  // Raising a closed work does nothing; reopened, it can go up again.
+  s.updateWork(dropped.id, { mainAgenda: true });
+  assert.equal(s.getWork(dropped.id)?.main_agenda, 0);
+  s.updateWork(dropped.id, { status: '진행', mainAgenda: true });
+  assert.equal(s.getWork(dropped.id)?.main_agenda, 1);
+});
+
 // 없으면 놓치는 실수: 묶음 행(담당자가 빈 행)이 사용자 차례가 되어 하위가 다 끝난 뒤에도 '답 기다림'으로 남는다(만들 때든 고칠 때든, 사용자 차례인 행을
 // 묶음으로 바꿀 때든). 이 규칙 전에 이미 사용자 차례인 묶음 행은 다른 칸을 고치거나 다른 상태로 옮길 수 있어야 한다.
 test('works: a group row never takes the user\'s turn; one already there can still be changed and moved on', () => {

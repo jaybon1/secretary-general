@@ -4,15 +4,13 @@
  * nudge when too much talk waits unconsolidated. The run itself is memory/consolidate-run.ts (started by the idle jobs or by\r
  * /consolidate); the steps are the consolidate skill's references/procedure.md.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { PROJECT_ROOT } from '../core/config.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { personText } from '../core/prompt-sender.ts';
 import type { Store } from '../store/store.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { NOTICE_SOURCE, TAG } from '../core/names.ts';
 import { closesWithNothingNext } from '../store/open-questions.ts';
+import { MISSED_HEAD } from './missed-answers.ts';
 
 const REPORTS_KEY = 'consolidate_reports';
 /**
@@ -73,25 +71,10 @@ function unshownRows(store: Store, reports: ConsolidateReport[]) {
   return reports.map((r) => reportRow(store, r)).filter((n) => n.status === 'pending');
 }
 
-const RULES_SIZE_KEY = 'consolidate_rules_chars';
-
-/**
- * AGENTS.md's size now and at the last report handed over (decided 2026-11-12: no limit on the rules file, the growth is
- * only told at each report so a line that belongs in a hook notice or a skill is noticed). '' when the file cannot be read.
- */
-export function rulesSizeLine(store: Store, root = PROJECT_ROOT): string {
-  let chars: number;
-  try {
-    chars = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8').length;
-  } catch {
-    return '';
-  }
-  const last = store.getJson<number>(RULES_SIZE_KEY);
-  store.setJson(RULES_SIZE_KEY, chars);
-  const diff = typeof last === 'number' ? chars - last : null;
-  const since = diff === null ? '지난 보고 때 기록 없음' : diff === 0 ? '지난 보고 때와 같음' : `지난 보고 때 ${last}자, ${diff > 0 ? '+' : ''}${diff}자`;
-  return `규칙 파일 크기: AGENTS.md ${chars}자 (${since})`;
-}
+/** The line a "기억 정리 확인" carries when no report waits (the overview still comes: the user looks at the to-dos). */
+export const NO_REPORT = '기다리는 기억 정리 보고 없음';
+/** AGENTS.md's size at the last report, kept until 2026-12-01 when the size line left the report: dropped at the next one. */
+const OLD_RULES_SIZE_KEY = 'consolidate_rules_chars';
 
 /** The line an answer carries while reports wait (its words are what the Stop hook looks for: consolidateLineShown). */
 const REPORT_LINE_END = "'기억 정리 확인'을 보내 주세요.";
@@ -100,31 +83,129 @@ const NUDGE_LINE_END = '/consolidate 하세요.';
 const LINE_PLACE =
   '"다음 행동 및 순서"가 "없음"인 답에만, 답변 마지막("다음 행동 및 순서: 없음" 위, /compact·/clear 안내가 있으면 그 윗줄)에 "{line}" 한 줄을 앞뒤 줄과 빈 줄로 띄운 따로 된 문단으로 붙인다. 할 일이 있는 답에는 붙이지 않는다(그 줄을 붙인 답이 나올 때까지 이 안내가 다시 온다).';
 
+/** Sections of a report (its own words or the program's lines under it) whose lines the secretary acts on. */
+const CELL_HEADS = ['바뀐 듯한 안건', '개선 후보', '대화에 나온 할 일 판단', '글 조건 할 일 훑기', '나머지로 새로 생긴 할 일', MISSED_HEAD, '정리 멈춤'] as const;
+/** Program-written headings: what follows them on the heading line is a count or an aside, not an item. */
+const PROGRAM_HEADS = new Set<string>(['대화에 나온 할 일 판단', '글 조건 할 일 훑기', '나머지로 새로 생긴 할 일', MISSED_HEAD]);
+/** In the to-do judgement sections only these lines are kept ("그대로", "판단 안 함" are left out). */
+const JUDGED = /끝났을 듯|채워졌을 듯|쓸모없을 듯/;
+const LIST_LINE = /^\s*([-*·•]|\d+[.)])\s|^\s+\S/;
+const plain = (line: string) => line.replace(/^[\s#>]+/, '').replace(/[*_`]+/g, '').trim();
+/** After a heading: a count, an aside in brackets, then a colon or nothing ("나머지로 새로 생긴 할 일 2개(…):"). */
+const HEAD_TAIL = /^\s*(\d+개)?\s*(\([^)]*\))?\s*([:：]|$)/;
+/** The heading a line is, not a sentence that starts with its words ("개선 후보는 없다"). */
+const headOf = (line: string) => {
+  const p = plain(line);
+  return CELL_HEADS.find((h) => p.startsWith(h) && HEAD_TAIL.test(p.slice(h.length)));
+};
+
 /**
- * Prompt hook. With reports waiting: a "기억 정리 확인" prompt gets them (and clears them); any other prompt gets the one
- * line to put above the /compact·/clear nudge, every prompt until an answer of this session carries it (the Stop hook
- * marks it shown: consolidateLineShown), so an answer with things to do, which leaves it out, does not lose it.
+ * The lines of one report the secretary acts on (the user's call, 2026-12-01: the reports were handed over whole, about
+ * 32,000 characters for nine, and the answer that spelled them out was too heavy): each section under CELL_HEADS with its
+ * list lines, a judgement section with only its done·met·useless lines. New memories, replacements, remaining questions,
+ * topic summaries, close pairs and the review lines are left out. [] when the report has none (an old report's headings too).
  */
-export function consolidateNotice(store: Store, sessionId: string, prompt: string): string {
+export function reportCells(text: string): string[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const head = headOf(lines[i]);
+    if (!head) continue;
+    const rest = plain(lines[i]).slice(head.length);
+    const count = rest.match(/^\s*[:：]?\s*(\d+)개/)?.[1];
+    const inline = PROGRAM_HEADS.has(head) ? '' : rest.replace(HEAD_TAIL, '').trim();
+    const items: string[] = [];
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      if (!lines[j].trim()) {
+        // A blank line inside a list (a model may space its items) goes on; one before anything else ends the section.
+        const next = lines.slice(j + 1).find((l) => l.trim());
+        if (next && LIST_LINE.test(next) && !headOf(next)) continue;
+        break;
+      }
+      if (!LIST_LINE.test(lines[j]) || headOf(lines[j])) break;
+      items.push(lines[j].replace(/\s+$/, ''));
+    }
+    i = j - 1;
+    if (head === '정리 멈춤') {
+      out.push(`정리 멈춤: ${inline}`);
+      continue;
+    }
+    const kept = head === '대화에 나온 할 일 판단' || head === '글 조건 할 일 훑기' ? items.filter((l) => JUDGED.test(l)) : items;
+    const inlineItem = inline && !/^없음\.?$/.test(inline) ? inline : '';
+    if (!kept.length && !inlineItem) continue;
+    out.push(`${head}${count ? ` ${count}개` : ''}:`, ...(inlineItem ? [`- ${inlineItem}`] : []), ...kept);
+  }
+  return out;
+}
+
+const TALLY = /\[프로그램이 센 이번 정리 결과\] 새 기억 (\d+)개[^·\n]*· 대체 (\d+)개 · 무효 (\d+)개/;
+/** A failed report's reason: its words before the program's lines, cut. */
+const failReason = (r: ConsolidateReport) => r.text.split('[프로그램이 센')[0].replace(/\s+/g, ' ').trim().slice(0, 150);
+const reportHead = (r: ConsolidateReport) =>
+  `[${formatLocal(r.at)} ${r.by === 'manual' ? '/consolidate ' : r.by === 'idle' ? '쉬는 시간 ' : ''}정리 ${r.ok ? '끝남' : '실패'} · 대화 #${r.fromLogId + 1}~#${r.throughLogId}]`;
+
+/** One line for all the reports: how many, the program's counts added up (each report's tally line), failures with why. */
+export function totalsLine(reports: ConsolidateReport[]): string {
+  let added = 0;
+  let replaced = 0;
+  let forgotten = 0;
+  for (const r of reports) {
+    const m = r.text.match(TALLY);
+    if (!m) continue;
+    added += Number(m[1]);
+    replaced += Number(m[2]);
+    forgotten += Number(m[3]);
+  }
+  const failed = reports.filter((r) => !r.ok);
+  const fails = failed.length ? ` · 실패 ${failed.length}개(${failed.map((r) => `${formatLocal(r.at)}: ${failReason(r)}`).join(' / ')})` : '';
+  return `[기억 정리 합계] 보고 ${reports.length}개 · 새 기억 ${added}개 · 대체 ${replaced}개 · 무효 ${forgotten}개${fails}`;
+}
+
+/**
+ * Prompt hook. "기억 정리 확인" gets the waiting reports cut to what the secretary acts on (reportCells) with their totals,
+ * and what the user asks next ("이제 뭘 해야 하지"): `overview`, the to-dos, main agenda and core profile, made by the
+ * prompt hook since todo-summary/ sits above this folder. With no report waiting it gets the overview alone (the user's
+ * call, 2026-12-01). With reports waiting, any other prompt gets the one line to put above the /compact·/clear nudge,
+ * every prompt until an answer carries it (the Stop hook marks it shown: consolidateLineShown), so an answer with things
+ * to do, which leaves it out, does not lose it.
+ */
+export function consolidateNotice(store: Store, sessionId: string, prompt: string, overview: () => string = () => ''): string {
   const reports = unseenReports(store);
-  if (reports.length === 0) return '';
   // The person's typed words only: a report or task notice may quote "기억 정리 확인".
-  if (isConsolidateConfirm(personText(prompt))) {
+  const confirm = isConsolidateConfirm(personText(prompt));
+  // What to do: .agents/hook-notices/memory-consolidation-report.md (core/hook-notice-text.ts).
+  if (confirm && reports.length === 0)
+    return [`<${TAG.consolidateReport}>`, hookNoticeText('memory-consolidation-report', 'none'), '', NO_REPORT, '', overview(), `</${TAG.consolidateReport}>`].join('\n');
+  if (reports.length === 0) return '';
+  if (confirm) {
     const at = new Date().toISOString();
     for (const r of reports) {
       const row = reportRow(store, r);
       if (row.status !== 'acked') store.updateNotice(row.id, { status: 'acked', acked_at: at, ...(row.seen_at ? {} : { seen_at: at }), delivered_session: row.delivered_session ?? sessionId }, at);
     }
     store.deleteMeta(REPORTS_KEY);
+    store.deleteMeta(OLD_RULES_SIZE_KEY);
+    const cells = reports.flatMap((r) => {
+      const c = reportCells(r.text);
+      const head = `${reportHead(r)}${r.ok ? '' : ` 이유: ${failReason(r)}`}`;
+      return c.length ? [head, ...c, ''] : [`${head}${r.ok ? ' 비서가 손댈 칸 없음' : ''}`];
+    });
     return [
       `<${TAG.consolidateReport}>`,
-      '기억 정리(쉬는 시간 정리나 /consolidate)의 보고다. 사용자가 "기억 정리 확인"을 청했다. 사용자는 이 보고를 아직 못 봤으니, 먼저 보고마다 처리 범위와 새 기억·대체 개수(보고 끝 "[프로그램이 센 이번 정리 결과]" 줄의 숫자)를 쓰고, 보고에 적힌 새 기억·대체·고친 안건을 줄마다 내용이 드러나게 빠짐없이 보여 준다(실패한 보고는 이유를 그대로 전한다). 그 아래 "새 기억 번호:" 줄에 있는데 보고 목록에 없는 기억은 recall(ids)로 찾아 함께 보여 준다.',
-      // What to do with a report: .agents/hook-notices/memory-consolidation-report.md (core/hook-notice-text.ts).
+      '기억 정리(쉬는 시간 정리나 /consolidate)의 보고와 할 일 보기다. 사용자가 "기억 정리 확인"을 청했다. 보고 원문은 프로그램이 합계 한 줄과 비서가 손댈 칸만 남기고 줄였다.',
       hookNoticeText('memory-consolidation-report', 'todo'),
-      rulesSizeLine(store),
-      ...reports.map((r) => `\n[${formatLocal(r.at)} ${r.by === 'manual' ? '/consolidate ' : r.by === 'idle' ? '쉬는 시간 ' : ''}정리 ${r.ok ? '끝남' : '실패'} · 대화 #${r.fromLogId + 1}~#${r.throughLogId}]\n${r.text}`),
+      '',
+      totalsLine(reports),
+      '',
+      overview(),
+      '',
+      '[비서가 손댈 칸] (보고마다, 사용자에게 그대로 옮기지 않는다)',
+      ...cells,
       `</${TAG.consolidateReport}>`,
-    ].join('\n');
+    ]
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n');
   }
   if (!unshownRows(store, reports).length) return '';
   const failed = reports.filter((r) => !r.ok);

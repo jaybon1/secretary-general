@@ -27,10 +27,10 @@ export interface NoticeMarks {
  */
 export const HOOK_NOTICE_KEYS: Record<string, string[]> = {
   [NOTICE.situationBoard]: ['reading'],
-  [NOTICE.todoSummary]: ['summary', 'same', 'due', 'pending'],
+  [NOTICE.todoSummary]: ['summary', 'same', 'report', 'due', 'pending'],
   [NOTICE_SOURCE.jobStall]: ['notice'],
   [NOTICE.secretaryNotices]: ['attach', 'woken', 'wake-failed', 'ack', 'waiting', 'watch-orphan'],
-  'memory-consolidation-report': ['todo'],
+  'memory-consolidation-report': ['todo', 'none'],
   'semantic-search-misses': ['todo', 'ask', 'queue'],
   'hook-error': ['todo', 'stop', 'summary', 'repeat'],
   'backup-stale': ['stale'],

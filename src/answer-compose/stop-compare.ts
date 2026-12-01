@@ -6,7 +6,8 @@
  * its recommendation's basis line and a report question's judgment line, the closing list, each next step and the
  * remaining-questions step, the to-do summary the pass handed back for an answer with nothing next, and the quoted line
  * of the user's words another session passed on (a turn of that kind). The first-line check skips the head quotes (that
- * line, "> 이어서:", "> 바로잡음"): the conclusion comes after them. Wording is free; a piece is found by its first letters, spaces and marks aside. What the answer
+ * line, "> 이어서:", "> 바로잡음"): the conclusion comes after them. Wording is free: options and next steps are counted
+ * (numbered lines), not matched by their words, so rewording that keeps the sense is never caught. What the answer
  * adds is read too (addedToAnswer): a first line that is not the conclusion, a label the fields lack, more "(확인 안 됨)"
  * or "(짐작)" marks than the kept Markdown. A draft kept in an older schema is read the same way: these pieces kept their
  * meaning.
@@ -21,11 +22,12 @@ import { mcpToolName, TOOL } from '../core/names.ts';
 import { openTurn } from './turns.ts';
 import { squash } from './evidence.ts';
 import type { ComposeInput } from './schema.ts';
-import { waitName } from './render.ts';
 
 export const COMPOSE_TOOL = mcpToolName(TOOL.composeAnswer);
 
 const NEXT = /다음\s*행동\s*및\s*순서/;
+/** An option or a next step: a numbered line ("1. …"). */
+const NUMBERED = /^\s*\d+[.)]\s/;
 const has = (hay: string, text: string, n: number) => {
   const k = squash(text).slice(0, n);
   return !k || hay.includes(k);
@@ -63,9 +65,11 @@ export function missingFromAnswer(answer: string, input: ComposeInput, labels: s
     const end = starts.find((i) => i > at) ?? lines.length;
     const block = lines.slice(at, end);
     const hay = squash(block.join('\n'));
-    q.options.forEach((o, oi) => {
-      if (!has(hay, o.text, 12)) out.push(`${label}의 선택지 ${oi + 1}("${o.text.slice(0, 15)}")`);
-    });
+    // The options are counted, not matched by their words: rewording that keeps the sense is not caught (the user's call,
+    // 2026-12-01: every option the word match caught over a month was reworded with its sense kept).
+    const numbered = block.filter((l) => NUMBERED.test(l)).length;
+    if (numbered < q.options.length) out.push(`${label}의 선택지(${q.options.length}개 중 ${numbered}개만 있음)`);
+    if (q.options.some((o) => o.recommended) && !hay.includes(squash('(추천)'))) out.push(`${label}의 추천 표시`);
     if (q.options.some((o) => o.recommended && o.basis) && !block.some((l) => /근거\s*[:：]/.test(l))) out.push(`${label}의 추천 근거 줄`);
     if (q.origin === 'report' && !block.some((l) => /비서\s*판단/.test(l))) out.push(`${label}의 비서 판단 줄`);
   });
@@ -74,11 +78,12 @@ export function missingFromAnswer(answer: string, input: ComposeInput, labels: s
   else {
     const tail = squash(lines.slice(nextAt).join('\n'));
     if (remaining.length && !tail.includes(squash('남은 질문'))) out.push('남은 질문 단계');
-    if (input.next !== 'none')
-      input.next.steps.forEach((s, i) => {
-        const key = s.kind === 'new_session' ? '새 비서 세션' : s.wait ? waitName(s.wait) : s.text;
-        if (!has(tail, key, 10)) out.push(`다음 행동 단계 "${key.slice(0, 20)}"`);
-      });
+    // The steps are counted, not matched by their words (as the options above).
+    if (input.next !== 'none') {
+      const want = input.next.steps.length + (remaining.length ? 1 : 0);
+      const got = lines.slice(nextAt + 1).filter((l) => NUMBERED.test(l)).length;
+      if (got < want) out.push(`다음 행동 단계(${want}개 중 ${got}개만 있음)`);
+    }
   }
   return out;
 }

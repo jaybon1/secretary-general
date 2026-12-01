@@ -25,6 +25,7 @@ import { watchNotice } from '../workspace/watch-check.ts';
 import { workEventsNotice } from '../workspace/work-events-notice.ts';
 import { secretaryNoticesNotice } from '../secretary-notices/render.ts';
 import { shownSummary, todoNotice } from '../todo-summary/todo-summary.ts';
+import { overviewText } from '../todo-summary/overview.ts';
 import { NOTICE, TAG } from '../core/names.ts';
 import type { TurnItemDraft } from '../core/turn-items.ts';
 import { hookErrorNotice, noteHookError } from '../core/hook-errors.ts';
@@ -44,6 +45,8 @@ export interface PromptInput {
 
 /** The sink a notice hands its items to: the prompt's list. */
 const sinkOf = (c: PromptInput) => (item: TurnItemDraft) => void c.items?.push(item);
+/** Whether this question shows the "기억 정리 확인" report (its notice ran first and handed the item over). */
+const inReport = (c: PromptInput) => !!c.items?.some((i) => i.kind === 'consolidate-report');
 
 export interface PromptNotice {
   name: string;
@@ -77,9 +80,10 @@ export const PROMPT_NOTICES: PromptNotice[] = [
     name: NOTICE.memoryConsolidation,
     run: (c) => {
       if (!c.sessionId) return '';
-      const text = consolidateNotice(c.store, c.sessionId, c.prompt) || consolidateNudge(c.store, c.sessionId);
+      // The to-dos, main agenda and core profile go with the reports (made here: todo-summary/ sits above memory/).
+      const text = consolidateNotice(c.store, c.sessionId, c.prompt, () => overviewText(c.store)) || consolidateNudge(c.store, c.sessionId);
       // The report the user asked to see is shown in this answer: an item of the turn's list.
-      if (text.includes(`<${TAG.consolidateReport}>`)) sinkOf(c)({ kind: 'consolidate-report', key: 'consolidate-report', text: '기억 정리 보고 보여 주기(사용자가 "기억 정리 확인"을 청함)' });
+      if (text.includes(`<${TAG.consolidateReport}>`)) sinkOf(c)({ kind: 'consolidate-report', key: 'consolidate-report', text: '기억 정리 보고와 할 일 보여 주기(사용자가 "기억 정리 확인"을 청함)' });
       return text;
     },
   },
@@ -103,7 +107,8 @@ export const PROMPT_NOTICES: PromptNotice[] = [
   { name: NOTICE.questionLabel, run: (c) => (c.sessionId ? labelNotice(c.store, c.sessionId) : '') },
   // Feature 'todo-summary': what waits on the user, for an answer whose closing list is "없음" (after the board, which
   // relabels carried questions on a new session's first prompt), and the secretary's own actions that came due.
-  { name: NOTICE.todoSummary, run: (c) => (c.sessionId ? todoNotice(c.store, c.sessionId, {}, sinkOf(c)) : '') },
+  // On "기억 정리 확인" the report's overview already carries the summary: one line here, and none added by the answer tool.
+  { name: NOTICE.todoSummary, run: (c) => (c.sessionId ? todoNotice(c.store, c.sessionId, {}, sinkOf(c), inReport(c)) : '') },
   // Feature 'answer-compose': the turn's id and kind, for the answer tool (answer-compose/), with the items the notices above
   // handed over numbered. Last: the items are all in by then, and what the tool adds by itself is read from the notices
   // above once they all ran (promptNotices).
@@ -141,7 +146,7 @@ export async function promptNotices(given: PromptInput, notices = activeNotices(
       setTurnAttach(c.store, turnIdIn(turnBlock), {
         ...attachFromNotices(text(NOTICE.contextSize), text(NOTICE.memoryConsolidation)),
         // The to-do summary for an answer with nothing next: the notice ran (its feature on) and showed it.
-        ...(text(NOTICE.todoSummary) && c.sessionId ? { todoSummary: shownSummary(c.store, c.sessionId) || undefined } : {}),
+        ...(text(NOTICE.todoSummary) && c.sessionId && !inReport(c) ? { todoSummary: shownSummary(c.store, c.sessionId) || undefined } : {}),
       });
     } catch (err) {
       noteHookError('prompt', err, NOTICE.answerTurn);

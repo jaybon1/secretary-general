@@ -292,6 +292,7 @@ export function charterBlockLines(id: string, c: CharterContext): string[] | nul
         `- 조사에서 Ego Lite로 연 페이지는 근거로 남긴다: ${skillRef(root, WEB_RESEARCH_SKILL)}의 "연 페이지를 근거로 남기기"대로 비서 프로그램 \`ego-grab.mjs\`의 \`grab\`으로 페이지 본문을 txt로 저장한다.`,
         renderFindSecretary(root),
         `- 사용자에게 말하는 방식은 \`${TASK_FILE}\`의 "알아둘 맥락"을 따른다.`,
+        "- 사용자가 읽는 글(답변, 문서·표 같은 결과물)에는 한 글자 낱말을 최대한 자제한다(예: '겹1' 대신 '1단계').",
       ];
     case 'code':
       return renderCodeRules('small');

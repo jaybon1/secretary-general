@@ -215,7 +215,7 @@ async function doAction(store: Store, key: string, a: MemoryActionInput, side: T
       const was = store.getWork(g.id);
       if (!was) return { error: `업무 #${g.id} 없음` };
       const now = store.updateWork(g.id, { mainAgenda: g.on })!;
-      return { record: { kind, hash: '', id: g.id, before: changedState(was, now) }, line: `업무 #${g.id} ${now.title} 주요 현안 ${g.on ? '올림' : '내림'}` };
+      return { record: { kind, hash: '', id: g.id, before: changedState(was, now) }, line: `업무 #${g.id} ${now.title} 주요 현안 ${now.main_agenda ? '올림' : g.on ? '올리지 않음(완료·취소된 업무)' : '내림'}` };
     }
     if ('mistake' in a) {
       if (!guardsOn()) return { error: '실수 기록 기능(mistake-guards)이 꺼져 있어 기록하지 않았다.' };

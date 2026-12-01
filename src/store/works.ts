@@ -164,6 +164,17 @@ export function childWorks(db: DatabaseSync, id: number): WorkWithWorkspace[] {
   return db.prepare(`${SELECT} WHERE t.parent_id = ? ORDER BY t.position, t.id`).all(id) as unknown as WorkWithWorkspace[];
 }
 
+/** The latest updated_at of a work and every work below it (any depth, any status); undefined when there is no such work. */
+export function treeUpdatedAt(db: DatabaseSync, id: number): string | undefined {
+  const row = db
+    .prepare(
+      `WITH RECURSIVE tree(id) AS (SELECT id FROM works WHERE id = ? UNION SELECT w.id FROM works w JOIN tree ON w.parent_id = tree.id)
+       SELECT max(w.updated_at) AS at FROM works w JOIN tree ON w.id = tree.id`,
+    )
+    .get(id) as { at: string | null } | undefined;
+  return row?.at ?? undefined;
+}
+
 /** The works a work sits under, nearest first. */
 export function ancestorWorks(db: DatabaseSync, id: number): Work[] {
   const out: Work[] = [];
@@ -333,7 +344,10 @@ export function updateWork(db: DatabaseSync, id: number, patch: WorkPatch, actor
       position = makeRoom(db, to, patch.position, id);
       parent = to;
     }
-    const mainAgenda = patch.mainAgenda === undefined ? cur.main_agenda : patch.mainAgenda ? 1 : 0;
+    // A finished or cancelled work leaves the main agenda in the same change (the user's rule, 2026-12-01: the agenda holds
+    // what is still going; a closed line stayed up until the secretary asked the user and took it down).
+    const closedOff = isClosed(status) && (cur.main_agenda === 1 || !!patch.mainAgenda);
+    const mainAgenda = closedOff ? 0 : patch.mainAgenda === undefined ? cur.main_agenda : patch.mainAgenda ? 1 : 0;
     db.prepare(
       `UPDATE works SET parent_id = ?, position = ?, title = ?, goal = ?, status = ?, executor = ?, workspace_id = ?, name = ?, output_dir = ?,
          session_ref = ?, result = ?, evidence = ?, defer_condition = ?, main_agenda = ?, meta = ?, updated_at = ? WHERE id = ?`,
@@ -347,7 +361,8 @@ export function updateWork(db: DatabaseSync, id: number, patch: WorkPatch, actor
       const why = status === '미룸' ? condition : isClosed(status) ? evidence : '';
       addWorkEvent(db, { workId: id, kind: '상태', status, text: clean(why), actor, sourceLogId: patch.sourceLogId, at: now });
     }
-    if (mainAgenda !== cur.main_agenda) addWorkEvent(db, { workId: id, kind: '주요 현안', text: mainAgenda ? '올림' : '내림', actor, sourceLogId: patch.sourceLogId, at: now });
+    if (mainAgenda !== cur.main_agenda)
+      addWorkEvent(db, { workId: id, kind: '주요 현안', text: mainAgenda ? '올림' : closedOff ? '내림(완료·취소)' : '내림', actor, sourceLogId: patch.sourceLogId, at: now });
     if (patch.event) addWorkEvent(db, { workId: id, kind: patch.event.kind, text: patch.event.text, actor, sourceLogId: patch.sourceLogId, at: now });
     if (patch.workspaceId != null) db.prepare('UPDATE workspaces SET updated_at = ? WHERE id = ?').run(now, patch.workspaceId);
     return getWork(db, id);
