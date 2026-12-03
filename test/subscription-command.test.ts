@@ -106,6 +106,10 @@ test('subscription remove: a preview first, --yes removes every trace of that pr
   fs.writeFileSync(path.join(d.desktopDirs![0], '비서 c 켜기.lnk'), lnk('-Action restart -Now -Provider subscription-c -Notify'));
   fs.writeFileSync(path.join(d.desktopDirs![0], '비서 cc 켜기.lnk'), lnk('-Action restart -Provider subscription-cc -Notify'));
   write(path.join(d.workspaceRoot!, 'space', 'output', 'products', 'tool', 'config.json'), `{\n  "key": "C:/keys/subscription-c.env"\n}`);
+  // The removed account's server window keeps serving it until the PC restarts unless remove stops it.
+  const stoppedPids: number[] = [];
+  d.findServerPids = (name) => (name === 'subscription-c' ? [4242] : []);
+  d.stopPid = (pid) => stoppedPids.push(pid);
 
   // The default: stops, lists, removes nothing.
   const pf = path.join(d.root!, 'scripts', 'lib', 'providers.json');
@@ -120,11 +124,13 @@ test('subscription remove: a preview first, --yes removes every trace of that pr
   const preview = subscriptionRemove('subscription-c', false, d);
   const text = preview.lines.join('\n');
   assert.equal(preview.blocked, false);
-  for (const want of [/providers\.json 항목 subscription-c/, /키 파일 .*subscription-c\.env/, /README의 subscription-c\.env 줄/, /사용량 조회 목록/, /subscription-kim9\.json/, /usage-guard-override-subscription-kim9\.json/, /server-c/, /업무 세션 기록 1건.*w1/, /run-job 재사용 세션 기록 1건/, /비서 c 켜기\.lnk/, /지우지 않음: 계정 설정 폴더/, /config\.json:2/]) assert.match(text, want);
+  for (const want of [/providers\.json 항목 subscription-c/, /키 파일 .*subscription-c\.env/, /README의 subscription-c\.env 줄/, /사용량 조회 목록/, /subscription-kim9\.json/, /usage-guard-override-subscription-kim9\.json/, /server-c/, /서버 창\(PID 4242\) 끄기/, /업무 세션 기록 1건.*w1/, /run-job 재사용 세션 기록 1건/, /비서 c 켜기\.lnk/, /지우지 않음: 계정 설정 폴더/, /config\.json:2/]) assert.match(text, want);
   assert.doesNotMatch(text, /비서 cc 켜기|server-a|subscription-other/);
   assert.ok(providers()['subscription-c'] && fs.existsSync(path.join(d.keysDir!, 'subscription-c.env')), 'a preview removes nothing');
 
+  assert.deepEqual(stoppedPids, [], 'a preview stops nothing');
   subscriptionRemove('subscription-c', true, d);
+  assert.deepEqual(stoppedPids, [4242]);
   assert.equal(providers()['subscription-c'], undefined);
   assert.equal(fs.existsSync(path.join(d.keysDir!, 'subscription-c.env')), false);
   assert.doesNotMatch(fs.readFileSync(path.join(d.keysDir!, 'README.md'), 'utf8'), /subscription-c/);

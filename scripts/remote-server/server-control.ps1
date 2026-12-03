@@ -8,6 +8,8 @@
 #       conhost.exe --headless로 이걸 부른다. 작업 스케줄러가 PowerShell을 바로 띄우면 콘솔이 Windows Terminal로 넘어가 숨겨지지 않고,
 #       창 없는 이 스크립트가 Start-Process -WindowStyle로 띄운 서버 창은 conhost 창이라 숨기고 보일 수 있다.
 # -Notify: 누르자마자 '켜는 중' 알림을 띄운다(바탕화면 바로가기용). 연결 알림은 서버 창이 따로 띄운다.
+# 계정 a 서버를 -Now로 켤 때(로그인 자동 실행 포함)는 이 PC에 붙은 다른 구독(subscription add, providers.ps1 Get-AttachedSubscriptions)의
+# 서버 가운데 꺼져 있는 것도 함께 켠다(떠 있는 것은 건드리지 않는다). 그래서 구독을 붙이거나 떼도 예약 작업은 다시 등록하지 않는다.
 #
 # 예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/remote-server/server-control.ps1 -Action restart -Provider subscription-<x> -Visible
 
@@ -39,10 +41,10 @@ public delegate bool EnumWindowsProc(System.IntPtr hwnd, System.IntPtr lParam);
 [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr handler, bool add);
 '@
 
-# 이 계정의 서버 창(remote-server.ps1을 돌리는 PowerShell).
-function Get-ServerWindow {
+# 이 계정(또는 -For 계정)의 서버 창(remote-server.ps1을 돌리는 PowerShell).
+function Get-ServerWindow([string]$For = $Provider) {
   Get-WinProcess | Where-Object {
-    $_.Name -in 'powershell.exe', 'pwsh.exe' -and (Test-ServerScriptCommand $_.CommandLine) -and (Get-ArgProvider $_.CommandLine) -eq "$Provider"
+    $_.Name -in 'powershell.exe', 'pwsh.exe' -and (Test-ServerScriptCommand $_.CommandLine) -and (Get-ArgProvider $_.CommandLine) -eq "$For"
   } | Select-Object -First 1
 }
 
@@ -135,3 +137,12 @@ try { & node --no-warnings src\cli.ts catch-up-transcripts *> $null } catch {} f
 $serverArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', $style, '-File', "`"$serverScript`"")
 if ($Provider) { $serverArgs += @('-Provider', $Provider) }
 Start-Process powershell.exe -ArgumentList $serverArgs -WindowStyle $style -WorkingDirectory $SecretaryRoot
+
+# 계정 a 서버를 켰으면 붙은 다른 구독의 서버 가운데 꺼진 것을 숨김으로 켠다(로그인 자동 실행이 계정 a만 부르므로).
+if (-not $Provider) {
+  . "$PSScriptRoot\..\lib\providers.ps1"
+  foreach ($p in @(Get-AttachedSubscriptions)) {
+    if (Get-ServerWindow $p) { continue }
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$serverScript`"", '-Provider', $p) -WindowStyle Hidden -WorkingDirectory $SecretaryRoot
+  }
+}

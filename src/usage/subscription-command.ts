@@ -10,7 +10,7 @@
  *
  * remove: without --yes only lists what it would remove. What: the providers.json entry (stops when it is the default), the
  * key file and its README row, the usage reader's list, the account's usage files in ~/.secretary/usage (kept when another
- * provider logs in as the same account), the secretary server's log folder logs/server-<x>, the provider's records in
+ * provider logs in as the same account), the account's running server window and its log folder logs/server-<x>, the provider's records in
  * state/worker-sessions.json and state/run-job-sessions.json, a desktop shortcut that starts the server with -Provider <name>.
  * The account's config folder (.claude-<x>, its transcripts and login) is kept. Places in other workspaces that name the key
  * file are listed, not changed. When a person or the secretary removed a provider step by step, some of these were missed; this finds them all.
@@ -22,6 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { PROJECT_ROOT, WORKSPACE_ROOT } from '../core/config.ts';
 import { scriptPath, secretaryLogDir, secretaryStateDir, USAGE_DIR } from '../core/paths.ts';
 import { keyFileConfigDir, keysDir as defaultKeysDir } from '../core/provider-accounts.ts';
+import { listProcessesSync } from '../core/windows-process.ts';
 import { thisSecretaryFile, writeThisSecretary } from '../core/this-secretary.ts';
 import { CLI, FEATURE } from '../core/names.ts';
 import { readCliTypes, type CliType } from './cli-types.ts';
@@ -45,6 +46,23 @@ export interface SubscriptionDeps {
   types?: Record<string, CliType>;
   /** Installs the usage guard into a config folder; returns what it printed. */
   installGuard?: (configDir: string, root: string) => string;
+  /** The PIDs of the server windows (remote-server.ps1 -Provider <name>) of this copy that are running. */
+  findServerPids?: (name: string, root: string) => number[];
+  /** Stops a process and its children. */
+  stopPid?: (pid: number) => void;
+}
+
+/** This copy's remote-server.ps1 windows started with -Provider <name> (scripts/remote-server/server-lib.ps1 reads the same). */
+function runningServerPids(name: string, root: string): number[] {
+  if (process.platform !== 'win32') return [];
+  const procs = listProcessesSync("Name='powershell.exe' OR Name='pwsh.exe'") ?? [];
+  const script = path.win32.join(root, 'scripts').toLowerCase();
+  const re = new RegExp(`-Provider\\s+"?${name.replace(/[-.]/g, '\\$&')}(?![\\w.-])`, 'i');
+  return procs.filter((p) => { const c = p.cmd?.toLowerCase() ?? ''; return c.includes(script) && c.includes('remote-server.ps1') && re.test(p.cmd ?? ''); }).map((p) => p.pid);
+}
+
+function killTree(pid: number): void {
+  spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
 }
 
 interface Resolved {
@@ -59,6 +77,8 @@ interface Resolved {
   now: Date;
   types: Record<string, CliType>;
   installGuard: (configDir: string, root: string) => string;
+  findServerPids: (name: string, root: string) => number[];
+  stopPid: (pid: number) => void;
 }
 
 function defaultDesktops(home: string): string[] {
@@ -93,6 +113,8 @@ function resolve(d: SubscriptionDeps): Resolved {
     now: d.now ?? new Date(),
     types: d.types ?? readCliTypes(),
     installGuard: d.installGuard ?? runInstallGuard,
+    findServerPids: d.findServerPids ?? runningServerPids,
+    stopPid: d.stopPid ?? killTree,
   };
 }
 
@@ -431,7 +453,12 @@ export function subscriptionRemove(name: string, yes: boolean, d: SubscriptionDe
     else for (const f of files) places.push({ what: `사용량 파일 ${f}`, remove: () => fs.rmSync(f) });
   }
   const serverLogs = path.join(r.logDir, `server-${accountPart(name)}`);
-  if (fs.existsSync(serverLogs)) places.push({ what: `비서 서버 기록 폴더 ${serverLogs}`, remove: () => fs.rmSync(serverLogs, { recursive: true, force: true }) });
+  // A server that ever ran left its log folder: only then look for its window (a process query takes a moment). Its window
+  // would otherwise keep serving the removed account until the PC restarts; a forced stop is fine, the account is going.
+  if (fs.existsSync(serverLogs)) {
+    for (const pid of r.findServerPids(name, r.root)) places.push({ what: `돌고 있는 비서-${accountPart(name)} 서버 창(PID ${pid}) 끄기`, remove: () => r.stopPid(pid) });
+    places.push({ what: `비서 서버 기록 폴더 ${serverLogs}`, remove: () => fs.rmSync(serverLogs, { recursive: true, force: true }) });
+  }
 
   const workerFile = path.join(r.stateDir, 'worker-sessions.json');
   const workerIds = Object.entries(readState(workerFile)).filter(([, v]) => (v as { provider?: unknown })?.provider === name).map(([k]) => k);

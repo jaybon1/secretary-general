@@ -233,6 +233,18 @@ function Get-AccountConfigDirs {
   $dirs.ToArray()
 }
 
+# 계정 a(subscription) 말고 이 PC에 붙은 다른 구독 공급자 이름: providers.json의 claude-subscription 가운데 키 폴더 <이름>.env에
+# CLAUDE_CONFIG_DIR이 있는 것(subscription add가 쓴다), 파일 순서대로. 계정 a 서버를 켤 때 꺼진 다른 구독 서버도 켜는 데(server-control.ps1) 쓴다.
+# TS 쪽 짝: src/core/provider-accounts.ts subscriptionAccounts(설치 점검의 서버 실행 항목).
+function Get-AttachedSubscriptions {
+  foreach ($prop in (Get-ProviderConfig).providers.PSObject.Properties) {
+    if ($prop.Name -eq 'subscription' -or $prop.Value.type -ne 'claude-subscription') { continue }
+    $path = Join-Path (Get-KeysDir) "$($prop.Name).env"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    if (Get-Content -Encoding UTF8 -LiteralPath $path | Where-Object { $_ -match '^\s*CLAUDE_CONFIG_DIR\s*=' }) { $prop.Name }
+  }
+}
+
 # 사용량 기록 이름(~/.secretary/usage/<이름>.json, <이름>.refresh, usage-guard-override-<이름>.json): Claude 구독 공급자는 "subscription-<로그인 계정>"
 # (로그인 폴더 .claude.json의 oauthAccount.emailAddress에서 @ 앞, 예: subscription-kim2), 계정을 못 읽거나 계정이 없는 공급자는 공급자 이름.
 # 공급자 이름(subscription, subscription-<x> 등)은 넣지 않는다: 계정이 같으면 같은 파일이다.

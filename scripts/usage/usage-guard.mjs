@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { usageDir, readUsage, refreshFile, failureWait, currentProvider, onSubscription, readOverrideUntil, guardOff } from './usage-file.mjs';
+import { usageDir, readUsage, refreshFile, failureWait, currentProvider, unattachedAccount, onSubscription, readOverrideUntil, guardOff } from './usage-file.mjs';
 
 // 기준 SECRETARY_USAGE_GUARD_PCT.
 const limit = Number(process.env.SECRETARY_USAGE_GUARD_PCT ?? 90);
@@ -20,10 +20,13 @@ const WRAP_UP_TOOLS = /^(Read|Write|Edit|Glob|Grep|SendMessage|mcp__secretary__(
 let input = {}, state = null;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch {}
 // 사용량 폴더(~/.secretary/usage)의 이 계정 기록.
-try { state = readUsage(currentProvider()); } catch {}
+// 비서에 붙이지 않은 계정으로 연 세션(usage-files.ts UNATTACHED_PROVIDER)은 읽을 기록도 조회할 방법도 없으니 막지도 갱신하지도 않는다.
+let unattached = false;
+try { unattached = unattachedAccount(); } catch {}
+try { if (!unattached) state = readUsage(currentProvider()); } catch {}
 
 const now = Date.now();
-const subscribed = onSubscription();
+const subscribed = onSubscription() && !unattached;
 if (subscribed) refreshIfStale();
 
 // 사용자가 "90퍼센트를 초과하더라도 진행"이라고 하면 프롬프트 훅(src/usage/usage-guard-override.ts)이 문구에 적힌 계정(없으면 이 대화의 계정)만 초기화 시각까지 풀어 둔다

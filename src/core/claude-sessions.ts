@@ -22,6 +22,8 @@ export interface ClaudeSessionFile {
   /** ms since epoch: the file's updatedAt, else its startedAt, else 0. */
   updatedMs: number;
   bridgeSessionId?: string;
+  /** How it was started: "sdk-cli" (a Remote Control server's session), "claude-desktop", "cli"…; '' when the file has none. */
+  entrypoint?: string;
 }
 
 /** Where Claude Code keeps one file per running session. */
@@ -54,6 +56,7 @@ export function readSessionFiles(dir = sessionsDir()): ClaudeSessionFile[] {
       name: str(v.name),
       status: str(v.status),
       updatedMs: Number(v.updatedAt) || Number(v.startedAt) || 0,
+      entrypoint: str(v.entrypoint),
       ...(str(v.bridgeSessionId) ? { bridgeSessionId: str(v.bridgeSessionId) } : {}),
     });
   }

@@ -110,25 +110,71 @@ export function providerLoginFile(provider: string, d: AccountDeps = {}): string
 }
 
 /** Each login file is read again only when it changed (the prompt hook asks on every question; the dashboard keeps running). */
-const accountCache = new Map<string, { mtimeMs: number; account: string | null }>();
+const accountCache = new Map<string, { mtimeMs: number; account: string | null; uuid: string | null }>();
 
-/** The account in a login file: its oauthAccount.emailAddress before the @. null when the file or the address is not there. */
-export function loginAccount(file: string): string | null {
+function readLogin(file: string): { account: string | null; uuid: string | null } {
   let mtimeMs: number;
   try {
     mtimeMs = fs.statSync(file).mtimeMs;
   } catch {
-    return null;
+    return { account: null, uuid: null };
   }
   const hit = accountCache.get(file);
-  if (hit && hit.mtimeMs === mtimeMs) return hit.account;
+  if (hit && hit.mtimeMs === mtimeMs) return hit;
   let account: string | null = null;
+  let uuid: string | null = null;
   try {
-    const email: unknown = readJsonStrict<{ oauthAccount?: { emailAddress?: unknown } } | null>(file)?.oauthAccount?.emailAddress;
-    if (typeof email === 'string') account = email.split('@')[0].trim() || null;
+    const o = readJsonStrict<{ oauthAccount?: { emailAddress?: unknown; accountUuid?: unknown } } | null>(file)?.oauthAccount;
+    if (typeof o?.emailAddress === 'string') account = o.emailAddress.split('@')[0].trim() || null;
+    if (typeof o?.accountUuid === 'string') uuid = o.accountUuid.trim() || null;
   } catch {}
-  accountCache.set(file, { mtimeMs, account });
-  return account;
+  const entry = { mtimeMs, account, uuid };
+  accountCache.set(file, entry);
+  return entry;
+}
+
+/** The account in a login file: its oauthAccount.emailAddress before the @. null when the file or the address is not there. */
+export function loginAccount(file: string): string | null {
+  return readLogin(file).account;
+}
+
+/** A subscription's server name after "비서-" (scripts/remote-server/remote-server.ps1 names the window the same way). */
+export const serverAccountPart = (provider: string): string => provider.replace(/^subscription-/, '');
+
+/** The account's id in a login file (oauthAccount.accountUuid), or null. */
+export function loginAccountUuid(file: string): string | null {
+  return readLogin(file).uuid;
+}
+
+/**
+ * The variables Claude Code sets with the account a session really runs on, whatever login file it was started with:
+ * the desktop app's local session (CLAUDE_CODE_ACCOUNT_UUID) and a Remote Control server's session (the server's owner).
+ * Neither is set by a plain terminal claude; scripts/lib/common.ps1 Clear-HostClaudeEnv drops both (all CLAUDE*), so a
+ * child started for another provider never takes its parent's account.
+ */
+export const SESSION_ACCOUNT_UUID_ENVS = ['CLAUDE_CODE_ACCOUNT_UUID', 'CLAUDE_CODE_BRIDGE_OWNER_ACCOUNT_UUID'] as const;
+
+/** The account id the session says it runs on, or undefined. */
+export function sessionAccountUuid(env = process.env): string | undefined {
+  for (const k of SESSION_ACCOUNT_UUID_ENVS) if (env[k]?.trim()) return env[k]!.trim();
+  return undefined;
+}
+
+/**
+ * Which attached subscription a session's account id belongs to: the provider whose login file has that accountUuid;
+ * 'unattached' when the logins of the attached subscriptions could be read and none has it (an account never added with
+ * `subscription add`); null when none of their logins could be read (nothing to compare with: keep the old default).
+ */
+export function providerForAccountUuid(uuid: string, root = PROJECT_ROOT, env = process.env): string | 'unattached' | null {
+  let readable = false;
+  for (const a of subscriptionAccounts(root, env)) {
+    const file = a.configDir ? path.join(a.configDir, '.claude.json') : path.join(loginHome(env), '.claude.json');
+    const id = loginAccountUuid(file);
+    if (!id) continue;
+    readable = true;
+    if (id === uuid) return a.provider;
+  }
+  return readable ? 'unattached' : null;
 }
 
 /** The account a provider logs in as (e.g. hong for hong@example.com), or null: not a Claude subscription, or its login can't be read. */

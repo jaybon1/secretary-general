@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import { DB_PATH, PROJECT_ROOT } from '../core/config.ts';
 import { originalOnlyChecks } from '../core/features.ts';
 import { accountConfigDirs, keysDir } from '../core/provider-accounts.ts';
+import type { ServerState } from '../core/server-sessions.ts';
 import { MODEL_PATH } from '../semantic-search/client.ts';
 import { activeChecks, CHECKS } from './check-items.ts';
 import { probeWindows } from './windows-probe.ts';
@@ -116,6 +117,8 @@ export interface SetupOptions {
   configDirs: string[];
   /** `tailscale status --json` output (tests); default runs tailscale (core/tailscale.ts, never under the test mark). */
   tailscaleStatus?: () => string | null;
+  /** Whether a provider's server runs by its session files (core/server-sessions.ts; tests). */
+  serverState?: (provider: string, o: { root: string }) => ServerState;
 }
 
 export function setupOptions(over: Partial<SetupOptions> = {}): SetupOptions {

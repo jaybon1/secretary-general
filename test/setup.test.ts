@@ -117,6 +117,18 @@ test('missing tasks raise the notice: items, fixes, the opening line and what th
   assert.equal(reminder.split('\n').length, 1);
 });
 
+// Without it the check run from a desktop app session (no administrator rights: the server window's command line reads
+// empty) says a running server is down, or stays 'unknown' for ever.
+test('server-running: a window whose command line does not read falls back to the session files of that account', async () => {
+  const hidden = { procs: [{ pid: 41, name: 'powershell.exe', exe: null, cmd: null }] };
+  for (const [state, want] of [['up', 'ok'], ['down', 'missing'], ['unknown', 'unknown']] as const) {
+    const { opts } = fixture(hidden);
+    const asked: string[] = [];
+    const report = await checkSetup({ ...opts, serverState: (p) => (asked.push(p), state) });
+    assert.equal(status(report)['server-running'], want, state);
+    assert.deepEqual(asked, ['subscription']);
+  }
+});
 
 test('secretary id: made once (4 letters, no look-alikes), kept, read back; a broken file is replaced; task names carry it', () => {
   const root = tempDir();

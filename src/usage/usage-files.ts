@@ -15,7 +15,8 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { readJsonFile } from '../core/json-file.ts';
 import { SECRETARY_HOME, USAGE_DIR } from '../core/paths.ts';
-import { providerAccount, type AccountDeps } from '../core/provider-accounts.ts';
+import { providerAccount, providerForAccountUuid, sessionAccountUuid, type AccountDeps } from '../core/provider-accounts.ts';
+import { PROJECT_ROOT } from '../core/config.ts';
 import { labeler, readProviders } from './provider-usage.ts';
 
 export { USAGE_DIR };
@@ -28,10 +29,33 @@ export const GUARD_OFF_FILE = join(SECRETARY_HOME, 'usage-guard-off');
 /** Whether the guard is switched off. */
 export const guardOff = (files: string[] = [GUARD_OFF_FILE]): boolean => files.some((f) => fs.existsSync(f));
 
-/** The provider this process runs on; providers.ps1 Use-Provider and the b server pass it as SECRETARY_PROVIDER. */
-export function currentProvider(env: NodeJS.ProcessEnv = process.env): string {
-  return env.SECRETARY_PROVIDER || 'subscription';
+/**
+ * What currentProvider() gives for a session whose account was never attached with `subscription add` (its account id
+ * matches no attached login): no usage file has this name, so the usage guard stops nothing, and the session-start hook
+ * says to attach it (session-account.ts).
+ */
+export const NOT_ADDED_PROVIDER = 'unattached-account';
+
+/**
+ * The provider this process runs on. In order: SECRETARY_PROVIDER (providers.ps1 Use-Provider, the server of another
+ * subscription); else the account the session says it runs on (the desktop app's local session, a Remote Control server's
+ * session: core/provider-accounts.ts sessionAccountUuid) matched to an attached subscription's login, NOT_ADDED_PROVIDER
+ * when it matches none; else 'subscription' (this PC's default login). Before the account ids were read, a desktop app
+ * session logged in as another account was taken for account a and stopped by a's usage.
+ */
+export function currentProvider(env: NodeJS.ProcessEnv = process.env, root = PROJECT_ROOT): string {
+  if (env.SECRETARY_PROVIDER) return env.SECRETARY_PROVIDER;
+  const uuid = sessionAccountUuid(env);
+  if (uuid) {
+    const p = providerForAccountUuid(uuid, root, env);
+    if (p === 'unattached') return NOT_ADDED_PROVIDER;
+    if (p) return p;
+  }
+  return 'subscription';
 }
+
+/** Whether this session runs on an account no `subscription add` attached (NOT_ADDED_PROVIDER). */
+export const unattachedAccount = (provider = currentProvider()): boolean => provider === NOT_ADDED_PROVIDER;
 
 /**
  * Whether this process runs Claude Code on a subscription login, the only kind the usage guard stops
@@ -162,5 +186,6 @@ export function chatProvider(env = process.env): string {
 
 /** The provider's display name (usage/provider-usage.ts: its label in providers.json, else 계정 a / 계정 b / its name). */
 export function accountLabel(provider: string): string {
+  if (provider === NOT_ADDED_PROVIDER) return '비서에 붙이지 않은 계정';
   return labeler(readProviders())(provider);
 }

@@ -50,6 +50,10 @@ Object.assign(process.env, {
   [NO_LOCAL_ENV]: '1',
 });
 
+// The account this session runs on (desktop app, Remote Control server: src/core/provider-accounts.ts SESSION_ACCOUNT_UUID_ENVS)
+// would otherwise come from the session that started the tests and decide every test's provider; a test sets it itself.
+for (const k of ['CLAUDE_CODE_ACCOUNT_UUID', 'CLAUDE_CODE_BRIDGE_OWNER_ACCOUNT_UUID', 'CLAUDE_CODE_ENTRYPOINT', 'SECRETARY_PROVIDER']) delete process.env[k];
+
 process.on('exit', () => {
   try {
     fs.rmSync(ENV_DIR, { recursive: true, force: true, maxRetries: 2 });

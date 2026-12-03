@@ -155,6 +155,7 @@ export const TAG = {
   profile: 'secretary-profile',
   mainAgenda: 'secretary-main-agenda',
   status: 'secretary-status',
+  sessionKind: 'secretary-session-kind',
   resultPaths: 'secretary-paths',
   situationBoard: 'secretary-board',
   memory: 'secretary-memory',

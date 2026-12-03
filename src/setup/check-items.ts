@@ -23,6 +23,8 @@ import { isClaudeCode, providersWithoutPersonalData } from './provider-personal-
 import { readNotifySettings } from '../phone-push/ntfy.ts';
 import { CHECK, CLI, FEATURE, TASK } from '../core/names.ts';
 import { parseTailscaleStatus, readTailscaleStatus } from '../core/tailscale.ts';
+import { serverAccountPart, subscriptionAccounts } from '../core/provider-accounts.ts';
+import { serverState } from '../core/server-sessions.ts';
 import { ALL_SECRETARIES_EXAMPLE, ALL_SECRETARIES_FILE, hasThisSecretary, readThisSecretary, THIS_SECRETARY_FILE } from '../core/this-secretary.ts';
 
 const ok: Outcome = { status: 'ok' };
@@ -87,10 +89,12 @@ function taskOutcome(c: Ctx, id: string): Outcome {
 const argProvider = (cmd: string) => /-Provider\s+"?([\w.-]+)/i.exec(cmd)?.[1] ?? '';
 
 /**
- * The window running this copy's remote-server.ps1 for the main account (no -Provider). Any remote-server.ps1 under
- * this copy's scripts folder counts, so a window started before the script moved folders is still found.
+ * The window running this copy's remote-server.ps1 for a provider: the main account's (no -Provider) by default, another
+ * subscription's with its name. Any remote-server.ps1 under this copy's scripts folder counts, so a window started before
+ * the script moved folders is still found.
  */
-export function serverWindow(procs: Proc[], root: string): Proc | undefined {
+export function serverWindow(procs: Proc[], root: string, provider = ''): Proc | undefined {
+  const want = provider === 'subscription' ? '' : provider.toLowerCase();
   const scripts = path.win32.join(root, 'scripts').toLowerCase() + '\\';
   const name = path.win32.basename(SCRIPTS.remoteServer).toLowerCase();
   return procs.find((p) => {
@@ -99,7 +103,7 @@ export function serverWindow(procs: Proc[], root: string): Proc | undefined {
     // scripts\<name> or scripts\<one folder>\<name>
     const rest = at >= 0 ? cmd.slice(at + scripts.length).split(/["\s]/)[0] : '';
     const isServer = rest === name || (rest.endsWith(`\\${name}`) && rest.split('\\').length === 2);
-    return /(^|[\\/"])(powershell|pwsh)\.exe"?\s/.test(cmd) && isServer && !argProvider(cmd);
+    return /(^|[\\/"])(powershell|pwsh)\.exe"?\s/.test(cmd) && isServer && argProvider(cmd) === want;
   });
 }
 
@@ -348,13 +352,23 @@ export const CHECKS: Check[] = [
     probe: () => ({ images: ['powershell.exe', 'pwsh.exe'] }),
     run: ({ o, probe }) => {
       if (!probe?.procs) return { status: 'unknown', detail: '프로세스 조회 실패' };
-      const window = serverWindow(probe.procs, o.root);
-      const fix = `예약 작업이 있으면 \`Start-ScheduledTask -TaskName '${taskNamesFor(o.root)[TASK.server] ?? TASK.server}'\`(3~4분 뒤 연결), 안 붙으면 \`${SCRIPTS.serverControl} -Action log\`로 기록을 본다`;
-      if (window) return { status: 'ok', procs: [window] };
-      // A window started with higher rights may hide its command line from this session: it could be the server.
+      // Every attached subscription has its own server (starting account a's with server-control.ps1 -Now also starts the others that are down).
+      const providers = subscriptionAccounts(o.root).map((a) => a.provider);
+      const windows = providers.map((p) => serverWindow(probe.procs!, o.root, p));
+      let down = providers.filter((_, i) => !windows[i]);
+      const fix = `예약 작업이 있으면 \`Start-ScheduledTask -TaskName '${taskNamesFor(o.root)[TASK.server] ?? TASK.server}'\`(붙은 구독의 서버를 모두 켠다, 3~4분 뒤 연결), 안 붙으면 \`${SCRIPTS.serverControl} -Action log [-Provider <이름>]\`로 기록을 본다`;
+      const found = windows.filter((w): w is Proc => !!w);
+      if (!down.length) return { status: 'ok', procs: found };
+      // A window started with higher rights hides its command line from a session without them (the desktop app's):
+      // then the account's Claude Code session files say whether its server runs.
       const unreadable = probe.procs.filter((p) => !p.cmd).length;
-      if (unreadable) return { status: 'unknown', detail: `명령줄을 못 읽은 PowerShell 창 ${unreadable}개(권한)` };
-      return { status: 'missing', detail: 'remote-server.ps1 창이 없음', fix };
+      if (unreadable) {
+        const states = down.map((p) => (o.serverState ?? serverState)(p, { root: o.root }));
+        if (states.includes('unknown')) return { status: 'unknown', detail: `명령줄을 못 읽은 PowerShell 창 ${unreadable}개(권한)` };
+        down = down.filter((_, i) => states[i] === 'down');
+        if (!down.length) return { status: 'ok', procs: found };
+      }
+      return { status: 'missing', detail: `remote-server.ps1 창이 없음: ${down.map((p) => (p === 'subscription' ? '계정 a(비서)' : `비서-${serverAccountPart(p)}`)).join(', ')}`, fix };
     },
   },
   {

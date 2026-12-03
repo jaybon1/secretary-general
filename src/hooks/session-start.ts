@@ -18,6 +18,7 @@ import { readResultPaths, type ResultPaths } from '../core/result-paths.ts';
 import { noteHookError } from '../core/hook-errors.ts';
 import { syncFileSources } from '../secretary-notices/sources.ts';
 import { carryGuardWarnings } from '../mistake-guards/stop-guard.ts';
+import { sessionKindBlock } from './session-kind.ts';
 
 /** A record's line, or '' when reading it failed (recorded; the profile and the rest still go out). */
 function recordLine(part: string, read: () => string): string {
@@ -52,6 +53,8 @@ export function sessionStartContext(store: Store, sessionId?: string, source?: s
     mainAgendaBlock(store),
     `<${TAG.status}>${chatProvider() === 'subscription' ? '' : `이 세션: ${accountLabel(chatProvider())} · `}활성 기억 ${s.memoriesActive}개 · 정리 대기 대화 ${s.unconsolidated}건</${TAG.status}>`,
   ];
+  const kind = recordLine('session-kind', () => sessionKindBlock());
+  if (kind) parts.push(kind);
   const paths = resultPathsBlock(readResultPaths());
   if (paths) parts.push(paths);
   // A brand-new conversation, and a compacted one (decided 2026-11-12: the summary loses detail), wakes up with the
