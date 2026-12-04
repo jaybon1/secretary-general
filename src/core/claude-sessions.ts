@@ -3,7 +3,7 @@
  * (pid, sessionId, cwd, kind "interactive" | …, name, status, updatedAt; bridgeSessionId when Remote Control is on). A
  * session that ends takes its file away; a file whose process is gone is left from a crash. Read by the end notice's tap
  * address (phone-push/ntfy.ts) and by the wake of a secretary session (notice-wake/), and asked from the scripts through
- * `node src/cli.ts secretary-notice alive <session id>` (whether the session that started a watcher still runs).
+ * `node src/cli.ts secretary-notice alive <claude pid>` (whether the Claude process that started a watcher still runs a session).
  * `claude agents --json` reads the same files; reading them here starts no process.
  */
 import fs from 'node:fs';
@@ -65,12 +65,6 @@ export function readSessionFiles(dir = sessionsDir()): ClaudeSessionFile[] {
 
 /** The same folder, whatever the case and slashes (Windows paths). */
 export const samePath = (a: string, b: string) => path.resolve(a).replace(/[\\/]+$/, '').toLowerCase() === path.resolve(b).replace(/[\\/]+$/, '').toLowerCase();
-
-/** Whether the session runs: its file is there and its process is alive. */
-export function sessionRunning(sessionId: string, dir = sessionsDir(), alive: (pid: number) => boolean = pidAlive): boolean {
-  if (!sessionId) return false;
-  return readSessionFiles(dir).some((s) => s.sessionId === sessionId && alive(s.pid));
-}
 
 /**
  * The session the Claude process `pid` runs now ('' when `pid` runs none: another CLI, a wrapper process, a crash). An MCP

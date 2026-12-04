@@ -28,7 +28,6 @@ param(
   [string]$FakeTasksFile
 )
 $ErrorActionPreference = 'Stop'
-try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 . "$PSScriptRoot\..\lib\common.ps1"
 
 if ($Listen -notmatch '^[\w.\[\]:-]*:\d{1,5}$') { throw "-Listen은 '주소:포트' 형식이어야 해요: $Listen" }

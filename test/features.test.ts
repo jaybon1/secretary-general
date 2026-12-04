@@ -7,9 +7,9 @@ import { tempDir } from './helpers.ts';
 import { changedReleaseFiles, readReleaseFiles } from '../src/setup/release-files.ts';
 import { PROJECT_ROOT } from '../src/core/config.ts';
 import { scriptPath } from '../src/core/paths.ts';
-import { featureOn, readFeatures, type Feature } from '../src/core/features.ts';
+import { featureEnabled, featureOn, readFeatures, type Feature } from '../src/core/features.ts';
 import { checkSetup, saveReport, setupReminder, type SetupOptions } from '../src/setup/setup-check.ts';
-import { DOC_TESTS, patchedNames, pickTests } from './run-changed.ts';
+import { DOC_TESTS, parseArgs, patchedNames, pickTests } from './run-changed.ts';
 import { testReach } from './import-graph.ts';
 import { appendFailures, envRevision, failureLine, FAILURES_ENV, FAILURES_FILE, failuresFile, gitRevision, releaseRunEnv, runRecord } from './test-failures.ts';
 import { ENV_DIR } from './env.ts';
@@ -224,4 +224,24 @@ test('the install check skips a turned-off feature, and its kept result leaves t
   assert.equal(setupReminder(opts), '');
   fs.writeFileSync(path.join(root, 'features.json'), JSON.stringify({ features }));
   assert.match(setupReminder(opts), /쉬는 시간 작업 예약 작업/);
+});
+
+// 없으면 놓치는 실수: 기능 켜짐을 한 함수로 모으며 판정이 어긋나거나(목록 없음·목록에 없는 기능은 켜짐), 읽은 목록을 기억해 두다 파일이 바뀐 뒤에도 옛 값을 준다.
+test('featureEnabled: on without the file or the entry, off as listed, read again after the file changes', () => {
+  const root = tempDir();
+  assert.equal(featureEnabled('x', root), true, 'no features.json');
+  const write = (list: unknown[]) => fs.writeFileSync(path.join(root, 'features.json'), JSON.stringify({ features: list }));
+  write([{ id: 'x', enabled: false, files: [] }, { id: 'c', core: true, enabled: false, files: [] }]);
+  assert.deepEqual([featureEnabled('x', root), featureEnabled('c', root), featureEnabled('other', root)], [false, true, true]);
+  write([{ id: 'x', enabled: true, files: [] }]);
+  assert.equal(featureEnabled('x', root), true, 'the changed file is read again');
+  fs.writeFileSync(path.join(root, 'features.json'), '{ broken');
+  assert.equal(featureEnabled('x', root), true, 'an unreadable list leaves everything on');
+});
+
+// 없으면 놓치는 실수: test:changed에 잘못 친 인자(--lsit 등)가 무시되어, 고르기만 보려던 것이 시험 전체로 돈다.
+test('test:changed takes --base <ref> and --list only: anything else is an error, not a run', () => {
+  assert.deepEqual(parseArgs([]), { base: 'main', listOnly: false });
+  assert.deepEqual(parseArgs(['--base', 'dev', '--list']), { base: 'dev', listOnly: true });
+  for (const bad of [['--lsit'], ['--base'], ['--base', '--list'], ['extra']]) assert.ok('error' in parseArgs(bad), bad.join(' '));
 });

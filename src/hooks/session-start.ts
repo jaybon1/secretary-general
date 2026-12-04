@@ -13,6 +13,7 @@ import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { accountLabel, chatProvider } from '../usage/usage-files.ts';
 import { NOTICE, TAG } from '../core/names.ts';
+import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { forgetContextNudge } from './context-size-nudge.ts';
 import { readResultPaths, type ResultPaths } from '../core/result-paths.ts';
 import { noteHookError } from '../core/hook-errors.ts';
@@ -48,7 +49,7 @@ export function sessionStartContext(store: Store, sessionId?: string, source?: s
     `<${TAG.profile}>`,
     profile
       ? `핵심 프로필 v${profile.version} (${formatLocal(profile.created_at, true)} 갱신)\n${profile.content}`
-      : '핵심 프로필이 아직 없습니다. 첫 대화라면 부를 호칭과 핵심 선호를 짧게 묻고(이름은 묻지 않는다) update_profile 도구로 만들어 주세요.',
+      : `핵심 프로필이 아직 없습니다. ${hookNoticeText('first-use', 'empty-profile')}`,
     `</${TAG.profile}>`,
     mainAgendaBlock(store),
     `<${TAG.status}>${chatProvider() === 'subscription' ? '' : `이 세션: ${accountLabel(chatProvider())} · `}활성 기억 ${s.memoriesActive}개 · 정리 대기 대화 ${s.unconsolidated}건</${TAG.status}>`,

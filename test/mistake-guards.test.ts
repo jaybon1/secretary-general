@@ -16,7 +16,7 @@ import { DEFAULT_LEVELS, guardsOn, readGuardSettings, type GuardSettings } from 
 import { guardWarnNotice, recordGuardMistakes, stopGuard, warnLabel } from '../src/mistake-guards/stop-guard.ts';
 import { subagentReportHook } from '../src/mistake-guards/subagent-report-hook.ts';
 import { type Line, type Turn } from '../src/mistake-guards/last-turn.ts';
-import { seenSinceCompaction } from '../src/mistake-guards/seen-sources.ts';
+import { windowOf } from '../src/mistake-guards/transcript-window.ts';
 import { addInventedWords, baseInventedWords, inventedWords } from '../src/mistake-guards/invented-words.ts';
 import { formatGuardHits, formatMistake, guardSections } from '../src/mcp/mistake-tools.ts';
 
@@ -298,7 +298,7 @@ test('pre-tool hook: refuses with a deny reason through its own entry, lets othe
   assert.equal(preToolProblem({ tool_name: 'Bash', tool_input: { command: `ls ${ai}` } }, ai), null);
   // As Claude Code runs it: JSON in, a deny out (the results folder of this copy is its parent folder).
   const real = path.dirname(PROJECT_ROOT);
-  const run = (input: object) => execFileSync(process.execPath, ['--no-warnings', path.join(PROJECT_ROOT, 'src', 'mistake-guards', 'pre-tool-hook.ts')], { input: JSON.stringify(input), encoding: 'utf8' });
+  const run = (input: object) => execFileSync(process.execPath, ['--no-warnings', path.join(PROJECT_ROOT, 'src', 'hooks', 'pre-tool.ts')], { input: JSON.stringify(input), encoding: 'utf8' });
   const out = JSON.parse(run({ tool_name: 'Write', tool_input: { file_path: path.join(real, 'zz-guard-test-new', 'a.txt') }, cwd: PROJECT_ROOT }));
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /^\[폴더 위치 규칙\] .*zz-guard-test-new/);
@@ -329,7 +329,7 @@ test('pre-tool hook: a subagent brief asking for a report file is refused; one s
   assert.equal(agent(`먼저 ${brief} 를 읽고 그 지시를 따르라.`), null);
   assert.equal(preToolProblem({ tool_name: 'Bash', tool_input: { command: 'node scripts/subagent-report/subagent-report.ts abc out/ > out/REPORT.md' }, cwd: path.join(ai, 'workspaces') }, ai), null, 'the secretary saving it');
   const settings = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf8'));
-  assert.ok(settings.hooks.PreToolUse.some((h: { matcher?: string }) => /\bAgent\b/.test(h.matcher ?? '') && /pre-tool-hook/.test(JSON.stringify(h))), 'the hook sees Agent calls');
+  assert.ok(settings.hooks.PreToolUse.some((h: { matcher?: string }) => /\bAgent\b/.test(h.matcher ?? '') && /src\/hooks\/pre-tool\.ts/.test(JSON.stringify(h))), 'the hook sees Agent calls');
 });
 
 // ---- the mistakes record --------------------------------------------------------------------------------------------
@@ -371,7 +371,7 @@ const compactLine = (uuid: string) => line({ type: 'system', subtype: 'compact_b
 
 // 없으면 놓치는 실수: 서브에이전트·업무 세션 보고가 올린 질문을 비서 판단 없이 그대로 옮겨 묻는다(2026-11-18 사용자 결정: 질문마다 "비서 판단:" 줄). 또는 보고가 없는 턴이나 뒤에서 돈 명령이 끝난 알림에도 알린다.
 test('report-judgment: questions in a turn that received a report each want a "비서 판단:" line; other turns are left alone', () => {
-  const fromAgent = seenSinceCompaction(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사' }), resultOf('r1', 't1', '보고: 질문 둘')));
+  const fromAgent = windowOf(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사' }), resultOf('r1', 't1', '보고: 질문 둘')));
   // The rule's form: a quote line right under the question line, above the options (AGENTS.md 질문).
   const answer = [
     '조사가 끝났어요.',
@@ -402,20 +402,27 @@ test('report-judgment: questions in a turn that received a report each want a "�
   // The older form, an indented line between the question and its options, is read too.
   assert.deepEqual(questionsWithoutJudgment(answer.replace('> 비서 판단:', '   비서 판단:')), ['B']);
   // No report this turn, or only a background command's end: nothing.
-  assert.equal(checkReportJudgment(answer, seenSinceCompaction(parsedLines(userSays('u1', '어때?'), says('a1', '답')))), null);
-  const bgDone = seenSinceCompaction(parsedLines(userSays('n1', '<task-notification><summary>Background command "npm test" completed</summary></task-notification>')));
-  assert.equal(bgDone.reports.length, 1);
+  assert.equal(checkReportJudgment(answer, windowOf(parsedLines(userSays('u1', '어때?'), says('a1', '답')))), null);
+  const bgDone = windowOf(parsedLines(userSays('n1', '<task-notification><summary>Background command "npm test" completed</summary></task-notification>')));
+  assert.equal(bgDone.entries.length, 1);
+  assert.equal(bgDone.reportReceived, false);
   assert.equal(checkReportJudgment(answer, bgDone), null);
   assert.equal(DEFAULT_LEVELS['report-judgment'], 'block');
   // Read off the structure (2026-11-28): a background subagent's launch confirmation is no report, nor a wait still
   // running or with no record (by its output file's first line); a wait's end line and another session's message are.
-  const launched = seenSinceCompaction(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사', run_in_background: true }), resultOf('r1', 't1', 'Async agent launched successfully.\nagentId: x')));
+  const launched = windowOf(parsedLines(userSays('u1', '조사해 줘'), toolWith('a1', 't1', 'Agent', { prompt: '조사', run_in_background: true }), resultOf('r1', 't1', 'Async agent launched successfully.\nagentId: x')));
   assert.equal(checkReportJudgment(answer, launched), null);
+  // A run-job started in the background: its result is only the start, for the Stop hook as for the answer tool's list
+  // (one walk, transcript-window.ts; before it the Stop hook alone took this for a report and asked for judgment lines).
+  const started = windowOf(parsedLines(userSays('u1', '돌려 줘'), toolWith('a1', 't1', 'PowerShell', { command: 'powershell -NoProfile -File scripts/run-job/run-job.ps1 -PromptFile a.txt', run_in_background: true }), resultOf('r1', 't1', 'Command running in background with ID: b1. Output is being written to: x')));
+  assert.equal(started.reportReceived, false);
+  assert.equal(started.entries[0].kind, 'launch');
+  assert.equal(checkReportJudgment(answer, started), null);
   const dir = tempDir('guards-wait-');
   const waited = (first: string) => {
     const out = path.join(dir, `${first.length}.txt`);
     fs.writeFileSync(out, `${first}\n출력 마지막 줄: …\n`);
-    return seenSinceCompaction(
+    return windowOf(
       parsedLines(
         userSays('u0', '기다려 줘'),
         toolWith('a0', 'w1', 'PowerShell', { command: String.raw`scripts\run-job\wait-job.ps1 -Id 7`, run_in_background: true }),
@@ -426,7 +433,7 @@ test('report-judgment: questions in a turn that received a report each want a "�
   assert.equal(checkReportJudgment(answer, waited('아직 도는 중(55분 기다림, 시작 뒤 166분): run-job.ps1 7')), null);
   assert.equal(checkReportJudgment(answer, waited('종료: 뒤에서 띄운 일 7 의 기록이 없어요(x).')), null);
   assert.equal(checkReportJudgment(answer, waited('끝: run-job.ps1 7 (종료 코드 0, 12분)'))?.check, 'report-judgment');
-  const peer = seenSinceCompaction(parsedLines(userSays('m1', 'Another Claude session sent a message:\n<agent-message from="w">보고: 끝났어요</agent-message>')));
+  const peer = windowOf(parsedLines(userSays('m1', 'Another Claude session sent a message:\n<agent-message from="w">보고: 끝났어요</agent-message>')));
   assert.equal(checkReportJudgment(answer, peer)?.check, 'report-judgment');
 });
 
@@ -448,12 +455,14 @@ test('invented-word: a listed word in a question, option or basis without an exp
   assert.deepEqual(addInventedWords(store, ['자리표']), []);
 });
 
-// 없으면 놓치는 실수: 다른 질문의 답("SF1이면")에 기대는 질문을 같은 답에서 같이 물어, 앞 질문이 정해지기 전에 뒤 질문을 읽게 한다(사용자 결정 2026-11-13).
-test('dependent-question: a question or option leaning on another question of the same answer is told to wait for the next turn', () => {
+// 없으면 놓치는 실수: 다른 질문의 답("SF1이면")에 기대는 질문을 같은 답에서 조건 없이 같이 물어, 앞 질문이 정해지기 전에 뒤 질문을 읽게 한다(사용자 결정 2026-11-13, 2026-12-04부터 조건부 질문으로).
+test('dependent-question: a question leaning on another question of the same answer without a condition note is told to ask it as conditional', () => {
   const answer = ['SF. 설정을 어디에 둘까요?', '1. 담당자 폴더 (추천)', '2. 기타 (직접 입력)', '', 'SH. 다른 쪽은 어떻게 할까요?', '1. 담당자 설정 파일(SF1이면)에서 읽는다 (추천)', '2. 기타 (직접 입력)'].join('\n');
   const f = checkDependentQuestions(answer);
   assert.equal(f?.check, 'dependent-question');
-  assert.match(f!.reason, /SH가 SF의 답에 기댐[^]*다음 턴에 묻는다/);
+  assert.match(f!.reason, /SH가 SF의 답에 기댐[^]*depends_on[^]*SH\(SF가 1일 때만\)/);
+  // Asked as conditional (its line's note says the condition): nothing.
+  assert.equal(checkDependentQuestions(answer.replace('SH. 다른', 'SH(SF가 1일 때만). 다른')), null);
   // Two questions on their own, or a label from an earlier answer: nothing.
   assert.equal(checkDependentQuestions(['A. 알림 시각은?', '1. 9시 (추천)', '', 'B. 주말에도?', '1. 예 (추천)'].join('\n')), null);
   assert.equal(checkDependentQuestions(['B. 주말에도?', '1. 지난번 A1이면 예 (추천)'].join('\n')), null);
@@ -542,3 +551,28 @@ test('subagent report: a briefed subagent\'s report with a missing line, part or
   // A subagent given no brief file (web-fetch, Explore): left alone.
   assert.equal(handback('n1', agentTranscript(dir, 'https://example.com 페이지를 요약해 줘'), '요약: …'), '');
 });
+
+// 없으면 놓치는 실수: 마감 도구를 통과한 답에 이미 본 검사(covered)를 다 돌리고 결과만 버려, 대화 기록 읽기·지어낸 말 목록 읽기를 헛되이 하고,
+// 건너뛰기가 결과를 바꾸면(남겨야 할 검사까지 빠짐) 통과한 답의 영어·경로 실수를 놓친다.
+test('checkAnswer skip: the skipped checks are not run at all, and the rest find what they found before', async () => {
+  const { COVERED_CHECKS } = await import('../src/mistake-guards/answer-check-table.ts');
+  const throwing = new Proxy({}, { get: () => { throw new Error('read the conversation for a skipped check'); } });
+  const roots = { aiRoot: 'C:\\ai', otherPcRoot: null, phoneRoot: null };
+  const answers = [
+    'I wrote this in English with no Korean at all, which is caught.',
+    '결과는 C:\\ai\\proj\\output\\a.html 에 있어요.\n\nA. 자리표를 쓸까요?\n1. 예 (추천)\n2. 아니오\n\nB. 다른 쪽은?\n1. A1이면 예\n\n다음 행동 및 순서: 없음',
+    '근거 줄이 옛 형식이에요.\n\nA. 할까요?\n1. 예 (추천)\n   > 근거: 확인 안 함(짐작)\n\n다음 행동 및 순서: 없음',
+  ];
+  for (const a of answers) {
+    const all = checkAnswer(a, roots, { seen: { reportReceived: true }, inventedWords: ['자리표'] });
+    const skipped = checkAnswer(a, roots, { seen: throwing as never }, COVERED_CHECKS);
+    assert.deepEqual(skipped, all.filter((f) => !COVERED_CHECKS.has(f.check)));
+  }
+  // A check set off on this PC is not run either: the Stop hook reads no conversation for a pass, nor for report-judgment off.
+  const turn: Turn = { startUuid: 'u', startText: 'q', tools: [], answer: 'A. 할까요?\n1. 예\n\n다음 행동 및 순서: 없음', synthetic: false, lastUuid: 'a' };
+  const store = testStore();
+  const view = () => ({ called: true, refused: 0, turnId: 't', draft: { id: 1, markdown: 'x' } });
+  assert.deepEqual(stopGuard(store, { session_id: 'sk' }, { settings: { ...settingsOf(), levels: { ...DEFAULT_LEVELS } }, turn, seen: throwing as never, compose: view }).findings, []);
+  assert.doesNotThrow(() => stopGuard(store, { session_id: 'sk2' }, { settings: { ...settingsOf(), levels: { ...DEFAULT_LEVELS, 'report-judgment': 'off' } }, turn, seen: throwing as never }));
+});
+const settingsOf = (): GuardSettings => ({ on: true, levels: { ...DEFAULT_LEVELS }, aiRoot: 'C:\\ai', otherPcRoot: null, phoneRoot: null });

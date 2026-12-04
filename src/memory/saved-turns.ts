@@ -11,14 +11,12 @@
 import type { LogEntry, Memory, Store } from '../store/store.ts';
 import { parseQuestions } from '../store/open-questions.ts';
 import { RECAP_PREFIX } from '../store/conversation-log.ts';
+import { clipFlat } from '../core/text.ts';
 
 /** The turn recap row (log/transcript-entries.ts): short, kept whole. */
 const RECAP = RECAP_PREFIX;
 const CLIP = 300;
-const clip = (s: string) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > CLIP ? `${t.slice(0, CLIP)}…` : t;
-};
+const clip = (s: string) => clipFlat(s, CLIP);
 
 /** Live memories the secretary saved during the chat (source_session set), by the prompt row they are linked to. */
 export function chatSavedByRow(store: Store, logIds: number[]): Map<number, Memory[]> {

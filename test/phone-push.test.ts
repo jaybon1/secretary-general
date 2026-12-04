@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { tempDir, write as writeFile } from './helpers.ts';
 import { NO_MODEL_ENV } from '../src/core/no-model-calls.ts';
 import { PROJECT_ROOT } from '../src/core/config.ts';
-import { alertServer, clearServerAlert, main as serverAlertMain, RESTART_LOOP_MINUTES } from '../scripts/phone-push/server-alert.ts';
+import { alertServer, clearServerAlert, main as serverAlertMain } from '../scripts/phone-push/server-alert.ts';
 import { planNotice, sessionName, type Notice, type NotifySettings, notifyAfterStop } from '../src/phone-push/ntfy.ts';
 
 const SETTINGS: NotifySettings = { url: 'http://127.0.0.1:2586', topic: 'secretary-test', title: '{session}', priority: 4, click: null, tokenFile: null, timeoutMs: 2500 };
@@ -66,16 +66,16 @@ test('server alert: a stuck state is sent once until it clears, a failed send is
   const sent: Notice[] = [];
   let ok = true;
   const d = { env: LIVE_ENV, root: ON.root, settings: { ...SETTINGS, click: 'https://claude.ai/code' }, send: async (n: Notice) => (sent.push(n), ok) };
-  assert.match(await alertServer(state, '비서', 'login', undefined, d), /^보냄\(login\)/);
+  assert.match(await alertServer(state, '비서', 'login', {}, d), /^보냄\(login\)/);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].title, '비서');
   assert.match(sent[0].message, /로그인이 풀렸어요.*claude auth login/);
   assert.equal(sent[0].click, 'https://claude.ai/code');
-  assert.match(await alertServer(state, '비서', 'login', undefined, d), /^이미 알림/);
+  assert.match(await alertServer(state, '비서', 'login', {}, d), /^이미 알림/);
   assert.equal(sent.length, 1, 'the same state is not sent again');
   // Another problem is new; clearing one that is not the kept one leaves it.
-  assert.match(await alertServer(state, '비서', 'restart-loop', '69', d), /^보냄\(restart-loop\)/);
-  assert.match(sent[1].message, new RegExp(`${RESTART_LOOP_MINUTES}분 넘게.*종료 코드 69`));
+  assert.match(await alertServer(state, '비서', 'restart-loop', { exitCode: '69', minutes: '15' }, d), /^보냄\(restart-loop\)/);
+  assert.match(sent[1].message, /15분 넘게.*종료 코드 69/);
   assert.equal(clearServerAlert(state, 'login'), '');
   assert.ok(fs.existsSync(state));
   assert.match(clearServerAlert(state, 'restart-loop'), /풀림\(restart-loop\)/);
@@ -83,19 +83,19 @@ test('server alert: a stuck state is sent once until it clears, a failed send is
   assert.equal(clearServerAlert(state, 'all'), '', 'nothing to clear');
   // The server did not take it: not kept, so the next call tries again.
   ok = false;
-  assert.match(await alertServer(state, '비서-b', 'login', undefined, d), /^못 보냄/);
+  assert.match(await alertServer(state, '비서-b', 'login', {}, d), /^못 보냄/);
   assert.ok(!fs.existsSync(state));
   ok = true;
-  assert.match(await alertServer(state, '비서-b', 'login', undefined, d), /^보냄/);
+  assert.match(await alertServer(state, '비서-b', 'login', {}, d), /^보냄/);
   assert.equal(sent.length, 4);
   assert.match(clearServerAlert(state, 'all'), /풀림/);
-  assert.match(await alertServer(state, '비서', 'login', undefined, { ...d, settings: null }), /설정 없음/);
-  assert.match(await alertServer(state, '비서', 'login', undefined, { ...d, env: process.env }), /시험 실행/);
+  assert.match(await alertServer(state, '비서', 'login', {}, { ...d, settings: null }), /설정 없음/);
+  assert.match(await alertServer(state, '비서', 'login', {}, { ...d, env: process.env }), /시험 실행/);
   assert.equal(sent.length, 4);
   // The command line: a usage problem is told, not thrown.
   assert.equal((await serverAlertMain(['--state', state, '--problem', 'nope', '--server', 'x'], d)).ok, false);
   assert.equal((await serverAlertMain(['--state', state, '--clear', 'all'], d)).ok, true);
-  // The server window calls it for both states, with the same restart-loop minutes.
+  // The server window calls it for both states, passing its restart-loop minutes (the message's number comes from there).
   const ps = fs.readFileSync(path.join(PROJECT_ROOT, 'scripts', 'remote-server', 'remote-server.ps1'), 'utf8');
-  for (const k of ['server-alert.ts', "'--problem', 'login'", "'--problem', 'restart-loop'", "Clear-ServerAlert 'login'", "Clear-ServerAlert 'restart-loop'", `$restartLoopMinutes = ${RESTART_LOOP_MINUTES}`]) assert.ok(ps.includes(k), k);
+  for (const k of ['server-alert.ts', "'--problem', 'login'", "'--problem', 'restart-loop', '--minutes', \"$restartLoopMinutes\"", "Clear-ServerAlert 'login'", "Clear-ServerAlert 'restart-loop'"]) assert.ok(ps.includes(k), k);
 });

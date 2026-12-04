@@ -21,15 +21,16 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PROJECT_ROOT, WORKSPACE_ROOT } from '../core/config.ts';
 import { scriptPath, secretaryLogDir, secretaryStateDir, USAGE_DIR } from '../core/paths.ts';
-import { keyFileConfigDir, keysDir as defaultKeysDir } from '../core/provider-accounts.ts';
+import { keyFileConfigDir, keysDir as defaultKeysDir, serverAccountPart, serverLogFolder, serverName } from '../core/provider-accounts.ts';
+import { serverWindows } from '../core/server-sessions.ts';
 import { listProcessesSync } from '../core/windows-process.ts';
+import { parseJsonText, updateJsonFile } from '../core/json-file.ts';
 import { thisSecretaryFile, writeThisSecretary } from '../core/this-secretary.ts';
 import { CLI, FEATURE } from '../core/names.ts';
 import { readCliTypes, type CliType } from './cli-types.ts';
 import { usageKey } from './usage-files.ts';
+import { AUTO_PROVIDER, CHAT_ACCOUNT } from './subscription-routing.ts';
 
-/** Account a, the chat account: never added or removed by this. */
-const CHAT_ACCOUNT = 'subscription';
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const USAGE_SECTION = FEATURE.usagePoll;
 
@@ -52,13 +53,10 @@ export interface SubscriptionDeps {
   stopPid?: (pid: number) => void;
 }
 
-/** This copy's remote-server.ps1 windows started with -Provider <name> (scripts/remote-server/server-lib.ps1 reads the same). */
+/** This copy's remote-server.ps1 windows started with -Provider <name> (core/server-sessions.ts serverWindows, as the install check finds them). */
 function runningServerPids(name: string, root: string): number[] {
   if (process.platform !== 'win32') return [];
-  const procs = listProcessesSync("Name='powershell.exe' OR Name='pwsh.exe'") ?? [];
-  const script = path.win32.join(root, 'scripts').toLowerCase();
-  const re = new RegExp(`-Provider\\s+"?${name.replace(/[-.]/g, '\\$&')}(?![\\w.-])`, 'i');
-  return procs.filter((p) => { const c = p.cmd?.toLowerCase() ?? ''; return c.includes(script) && c.includes('remote-server.ps1') && re.test(p.cmd ?? ''); }).map((p) => p.pid);
+  return serverWindows(listProcessesSync("Name='powershell.exe' OR Name='pwsh.exe'") ?? [], root, name).map((p) => p.pid);
 }
 
 function killTree(pid: number): void {
@@ -125,7 +123,7 @@ interface ProvidersFile {
 
 function readProvidersFile(root: string): ProvidersFile {
   const file = scriptPath('providers', root);
-  const v = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as ProvidersFile;
+  const v = parseJsonText<ProvidersFile>(fs.readFileSync(file, 'utf8'));
   if (!v || typeof v.providers !== 'object') throw new Error(`providers.json에 providers가 없어요: ${file}`);
   return v;
 }
@@ -133,9 +131,6 @@ function readProvidersFile(root: string): ProvidersFile {
 function writeProvidersFile(root: string, v: ProvidersFile): void {
   fs.writeFileSync(scriptPath('providers', root), JSON.stringify(v, null, 2) + '\n');
 }
-
-/** The account part of a name: subscription-c → c (the server's log folder server-<x> and its window are named by it). */
-export const accountPart = (name: string) => name.replace(/^subscription-/, '');
 
 /** A path under the user folder written as %USERPROFILE%\… (the texts in git never hold this PC's user name). */
 function homeRelative(p: string, home: string): string {
@@ -184,7 +179,7 @@ const readText = (file: string): string | null => {
 function savedUsageList(root: string): { section: Record<string, unknown>; providers: string[] } | null {
   const text = readText(thisSecretaryFile(root));
   if (text === null) return null;
-  const all = JSON.parse(text.replace(/^﻿/, '')) as Record<string, unknown>;
+  const all = parseJsonText<Record<string, unknown>>(text);
   const section = all[USAGE_SECTION];
   if (!section || typeof section !== 'object' || !Array.isArray((section as { providers?: unknown }).providers)) return null;
   return { section: section as Record<string, unknown>, providers: ((section as { providers: unknown[] }).providers).filter((x): x is string => typeof x === 'string') };
@@ -203,7 +198,7 @@ export interface AddOptions {
 export function subscriptionAdd(name: string, o: AddOptions, d: SubscriptionDeps = {}): string[] {
   const r = resolve(d);
   if (!NAME.test(name)) throw new Error(`공급자 이름은 영어 소문자·숫자와 -만 써요(예: subscription-c): ${name}`);
-  if (name === CHAT_ACCOUNT || name === 'auto') throw new Error(`'${name}'은 붙이거나 뗄 수 없는 이름이에요.`);
+  if (name === CHAT_ACCOUNT || name === AUTO_PROVIDER) throw new Error(`'${name}'은 붙이거나 뗄 수 없는 이름이에요.`);
   const def = r.types[o.cli];
   if (!def) throw new Error(`AI 종류가 없어요: ${o.cli} (있는 종류: ${Object.keys(r.types).join(', ')}, scripts/lib/cli-types.json)`);
   const cfg = readProvidersFile(r.root);
@@ -217,7 +212,7 @@ export function subscriptionAdd(name: string, o: AddOptions, d: SubscriptionDeps
   let configDir: string | null = null;
   if (def.configDirEnv) {
     if (fs.existsSync(keyFile)) throw new Error(`키 파일이 이미 있어요: ${keyFile} (덮어쓰지 않아요)`);
-    configDir = path.resolve(o.configDir ?? path.join(r.home, (def.configDirName ?? `.${o.cli}-{x}`).replace('{x}', accountPart(name))));
+    configDir = path.resolve(o.configDir ?? path.join(r.home, (def.configDirName ?? `.${o.cli}-{x}`).replace('{x}', serverAccountPart(name))));
   } else if (o.configDir) {
     throw new Error(`${def.label}은 설정 폴더를 따로 둘 수 없어요(cli-types.json configDirEnv 없음).`);
   }
@@ -292,49 +287,11 @@ interface Place {
   remove?: () => void;
 }
 
-/**
- * Opens <file>.lock alone (no sharing), the same lock the PowerShell scripts take around a state file
- * (common.ps1 Invoke-WithFileLock: FileShare.None). libuv's UV_FS_O_EXLOCK (0x10000000) opens with no sharing on Windows.
- */
-function withFileLock<T>(file: string, body: () => T, timeoutMs = 30000): T {
-  const lock = `${file}.lock`;
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  const exlock = process.platform === 'win32' ? 0x10000000 : 0;
-  const deadline = Date.now() + timeoutMs;
-  let fd: number | undefined;
-  while (fd === undefined) {
-    try {
-      fd = fs.openSync(lock, fs.constants.O_RDWR | fs.constants.O_CREAT | exlock);
-    } catch (e) {
-      if (Date.now() >= deadline) throw new Error(`상태 파일 잠금을 못 얻었어요: ${lock} (${(e as Error).message})`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-  try {
-    return body();
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-/** Rewrites a JSON state file under its lock, through a temp file swapped in (common.ps1 Update-JsonStateFile does the same). */
-function updateStateFile(file: string, change: (s: Record<string, unknown>) => void): void {
-  withFileLock(file, () => {
-    const text = readText(file);
-    if (text === null) return;
-    const s = JSON.parse(text.replace(/^﻿/, '')) as Record<string, unknown>;
-    change(s);
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
-    fs.renameSync(tmp, file);
-  });
-}
-
 function readState(file: string): Record<string, unknown> {
   const text = readText(file);
   if (text === null) return {};
   try {
-    return JSON.parse(text.replace(/^﻿/, '')) as Record<string, unknown>;
+    return parseJsonText<Record<string, unknown>>(text);
   } catch {
     return {};
   }
@@ -410,7 +367,7 @@ export interface RemoveResult {
 
 export function subscriptionRemove(name: string, yes: boolean, d: SubscriptionDeps = {}): RemoveResult {
   const r = resolve(d);
-  if (name === CHAT_ACCOUNT || name === 'auto') throw new Error(`'${name}'은 뗄 수 없는 이름이에요(계정 a는 비서 대화용).`);
+  if (name === CHAT_ACCOUNT || name === AUTO_PROVIDER) throw new Error(`'${name}'은 뗄 수 없는 이름이에요(계정 a는 비서 대화용).`);
   if (!NAME.test(name)) throw new Error(`공급자 이름이 아니에요: ${name}`);
   const cfg = readProvidersFile(r.root);
   const entry = cfg.providers[name];
@@ -452,23 +409,23 @@ export function subscriptionRemove(name: string, yes: boolean, d: SubscriptionDe
     if (files.length && shared.length) lines.push(`지우지 않음: 사용량 파일 ${files.length}개(${key}.*)는 ${shared.join(', ')}도 같은 로그인이라 둬요.`);
     else for (const f of files) places.push({ what: `사용량 파일 ${f}`, remove: () => fs.rmSync(f) });
   }
-  const serverLogs = path.join(r.logDir, `server-${accountPart(name)}`);
+  const serverLogs = path.join(r.logDir, serverLogFolder(name));
   // A server that ever ran left its log folder: only then look for its window (a process query takes a moment). Its window
   // would otherwise keep serving the removed account until the PC restarts; a forced stop is fine, the account is going.
   if (fs.existsSync(serverLogs)) {
-    for (const pid of r.findServerPids(name, r.root)) places.push({ what: `돌고 있는 비서-${accountPart(name)} 서버 창(PID ${pid}) 끄기`, remove: () => r.stopPid(pid) });
+    for (const pid of r.findServerPids(name, r.root)) places.push({ what: `돌고 있는 ${serverName(name)} 서버 창(PID ${pid}) 끄기`, remove: () => r.stopPid(pid) });
     places.push({ what: `비서 서버 기록 폴더 ${serverLogs}`, remove: () => fs.rmSync(serverLogs, { recursive: true, force: true }) });
   }
 
   const workerFile = path.join(r.stateDir, 'worker-sessions.json');
   const workerIds = Object.entries(readState(workerFile)).filter(([, v]) => (v as { provider?: unknown })?.provider === name).map(([k]) => k);
   if (workerIds.length) {
-    places.push({ what: `업무 세션 기록 ${workerIds.length}건(state/worker-sessions.json: ${workerIds.join(', ')})`, remove: () => updateStateFile(workerFile, (s) => { for (const [k, v] of Object.entries(s)) if ((v as { provider?: unknown })?.provider === name) delete s[k]; }) });
+    places.push({ what: `업무 세션 기록 ${workerIds.length}건(state/worker-sessions.json: ${workerIds.join(', ')})`, remove: () => updateJsonFile(workerFile, (s) => { for (const [k, v] of Object.entries(s)) if ((v as { provider?: unknown })?.provider === name) delete s[k]; }) });
   }
   const runJobFile = path.join(r.stateDir, 'run-job-sessions.json');
   const runJobKeys = Object.keys(readState(runJobFile)).filter((k) => k.startsWith(`${name}|`));
   if (runJobKeys.length) {
-    places.push({ what: `run-job 재사용 세션 기록 ${runJobKeys.length}건(state/run-job-sessions.json, ${name}|…)`, remove: () => updateStateFile(runJobFile, (s) => { for (const k of Object.keys(s)) if (k.startsWith(`${name}|`)) delete s[k]; }) });
+    places.push({ what: `run-job 재사용 세션 기록 ${runJobKeys.length}건(state/run-job-sessions.json, ${name}|…)`, remove: () => updateJsonFile(runJobFile, (s) => { for (const k of Object.keys(s)) if (k.startsWith(`${name}|`)) delete s[k]; }) });
   }
   for (const dir of r.desktopDirs) {
     let ents: string[] = [];

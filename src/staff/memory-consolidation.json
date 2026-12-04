@@ -36,9 +36,7 @@
   "review": false,
   "summaryReview": false,
   "batchTokens": 6000,
-  "compact": "none",
   "trimSavedTurns": false,
-  "compactNotes": ".agents/skills/consolidate/references/compact.md",
   "retryAfterFailMinutes": 60,
   "instructions": ".agents/skills/consolidate/references/procedure.md",
   "role": [

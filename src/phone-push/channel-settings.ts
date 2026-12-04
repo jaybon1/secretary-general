@@ -11,7 +11,7 @@
  *     "url": "http://127.0.0.1:2586", "topic": "…",              ntfy, as before (or "ntfy": { …the same keys… })
  *     "telegram": { "tokenFile": "…", "chatId": "…" },           a later channel: its file plus this one line
  *     "send": { "end": ["ntfy"], "server": ["ntfy"], "notice": ["ntfy"] },   optional: which channels get which message
- *     "noticeSources": ["job-stall"]                             optional: which notice sources also go to the phone
+ *     "noticeSources": ["db-backup"]                             optional: which notice sources also go to the phone
  *   }
  *
  * Messages: end (the Stop hook's answer line, ntfy.ts), server (the server's stuck states, scripts/phone-push/server-alert.ts),
@@ -27,8 +27,8 @@ import { FEATURE, NOTICE_SOURCE } from '../core/names.ts';
 
 export const PUSH_KINDS = ['end', 'server', 'notice'] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
-/** The notice sources sent to the phone when the section does not say (the user's call, 2026-11-26: the main PC's stalled jobs only). */
-export const DEFAULT_NOTICE_SOURCES: string[] = [NOTICE_SOURCE.jobStall];
+/** The notice sources sent to the phone when the section does not say: none (the user picks them in noticeSources). */
+export const DEFAULT_NOTICE_SOURCES: string[] = [];
 /** The channel whose settings are the section's top-level keys. */
 export const NTFY = 'ntfy';
 /** Section keys that are not a channel. */

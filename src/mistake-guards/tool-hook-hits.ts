@@ -1,13 +1,14 @@
 /**
  * What the secretary's PreToolUse, PostToolUse and SubagentStop hooks caught (feature 'mistake-guards'): the folder-place
- * refusal (pre-tool-hook.ts), the repeat reminder (repeat-hook.ts), the subagent report check (subagent-report-hook.ts) and
+ * refusal (pre-tool-hook.ts), the subagent report check (subagent-report-hook.ts) and
  * the outside-work stop (outward-gate/hook.ts, with what it read as outside work). Those hooks never open the database (a tool call waits for
  * them), so each catch is one JSON line appended to a small file per session under the temp folder; the Stop hook takes the
  * session's lines when the turn ends and keeps them with the Stop checks in the turn record (turn_tools.guard, stop-guard.ts).
  * list_mistakes counts them (store guardHitSummary).
  *
- * Only the secretary's own session notes them here (CLAUDE_PROJECT_DIR is this folder): a work session or run-job runs the
- * same repeat hook but has no secretary Stop hook to take its lines. The outside-work stop's refusals there are written to
+ * Only the secretary's own session notes them here (CLAUDE_PROJECT_DIR is this folder). The repeat reminder (repeat-hook.ts)
+ * runs only in work sessions and run-jobs, which have no secretary Stop hook to take its lines: the secretary's own settings
+ * no longer run it, and its name below reads the catches noted before. The outside-work stop's refusals there are written to
  * the database by that hook itself, which has it open (outward-gate/gate.ts noteRefusalOutside). Not here: the usage guard
  * (the user's settings, every session) and a work session's worker-folder-guard. Any failure is dropped without a word:
  * noting never holds up a call.
@@ -18,6 +19,7 @@ import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { nowIso } from '../core/kst-time.ts';
 import { FEATURE } from '../core/names.ts';
+import { parseJsonLines } from '../core/json-file.ts';
 import type { GuardHit } from '../store/mistake-guards.ts';
 
 /** Where the per-session files live; tests point it elsewhere (test/env.ts). */
@@ -77,17 +79,7 @@ export function takeToolHookHits(sessionId: string, dir = hitsDir()): GuardHit[]
     return [];
   }
   try {
-    return fs
-      .readFileSync(taking, 'utf8')
-      .split('\n')
-      .flatMap((l) => {
-        try {
-          const h = JSON.parse(l) as GuardHit;
-          return h && typeof h.check === 'string' && (h.level === 'block' || h.level === 'warn') ? [h] : [];
-        } catch {
-          return [];
-        }
-      });
+    return parseJsonLines<GuardHit>(fs.readFileSync(taking, 'utf8'), (h) => !!h && typeof h.check === 'string' && (h.level === 'block' || h.level === 'warn'));
   } catch {
     return [];
   } finally {

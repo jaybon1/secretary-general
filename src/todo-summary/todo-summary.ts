@@ -22,12 +22,13 @@ import { estimateTokens } from '../core/token-estimate.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 import { NOTICE, TAG } from '../core/names.ts';
-import { openQuestionItems } from '../store/open-questions.ts';
+import { openQuestionItems, questionUnmet } from '../store/open-questions.ts';
 import { actionNote, conditionText, dueDate, localToUtc, workNote, type LiveAction, type Store } from '../store/store.ts';
 import { markMetConditions, reviewCame, type ConditionDeps } from './conditions.ts';
 import type { ItemSink } from '../core/turn-items.ts';
 import { laterKeys } from '../store/turn-later.ts';
 import { staleNote } from './calendar.ts';
+import { clipFlat } from '../core/text.ts';
 
 const SHOWN_PREFIX = 'todo_shown:';
 const TOLD_PREFIX = 'todo_told:';
@@ -37,6 +38,10 @@ const SOON_DAYS = 7;
 /** How the summary says a work session's status (사용자 차례: stopped on a [질문], waiting for the user). */
 const TASK_WORDS = { 진행: '진행 중', '사용자 차례': '질문 대기', '할 일': '대기' } as const;
 const ITEM_CHARS = 40;
+/** The part of the summary that lists the open questions. */
+const QUESTIONS_HEAD = '남은 질문';
+/** Said in the hook's block when no turn block goes with it (no answer tool to put the summary on the answer). */
+const NO_TOOL_POINTER = `마감 도구를 쓸 수 없으니 붙이는 법은 .agents/hook-notices/${NOTICE.todoSummary}.md 머리대로 한다.`;
 
 export interface SummaryPart {
   head: string;
@@ -50,10 +55,7 @@ export interface Summary {
   note: string;
 }
 
-const clip = (s: string, n = ITEM_CHARS) => {
-  const flat = s.replace(/\s+/g, ' ').trim();
-  return flat.length > n ? `${flat.slice(0, n)}…` : flat;
-};
+const clip = (s: string, n = ITEM_CHARS) => clipFlat(s, n);
 /** An action's words without a leading date ("2026-11-13 …"), which its due date says better. */
 const actionWords = (content: string) => clip(content.replace(/^\s*\d{4}-\d{2}-\d{2}\s*/, ''));
 /**
@@ -86,7 +88,7 @@ export function buildSummary(store: Store, now = Date.now(), settled: ReadonlySe
 
   // A question goes by the short name the closing step gave it, else by its whole question sentence (nothing cut).
   add(
-    '남은 질문',
+    QUESTIONS_HEAD,
     openQuestionItems(store).filter((q) => !settled.has(q.label)).map((q) => `${q.label}(${q.name ?? questionSentence(q.text)})`),
   );
   const tasks = (['진행', '사용자 차례', '할 일'] as const).flatMap((status) => store.listWorks({ status, executor: '업무 세션', limit: 20 }));
@@ -159,23 +161,28 @@ interface Shown {
  * "기억 정리 확인에서 표시됨" when this question's "기억 정리 확인" report already carries it: inReport, the user's call,
  * 2026-12-01), and the secretary's notice when one of its actions came due. Conditions code can check are marked first.
  */
-export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}, sink?: ItemSink, inReport = false): string {
+export function todoNotice(store: Store, sessionId: string, deps: ConditionDeps = {}, sink?: ItemSink, inReport = false, withTurn = false): string {
   const marked = markMetConditions(store, deps);
   const reset = store.lastContextReset(sessionId);
-  const summary = buildSummary(store, deps.now);
+  const built = buildSummary(store, deps.now);
+  // With the turn block the open questions are its list's (and the answer tool puts them in the summary it ends an answer
+  // with): left out here, and out of the "same as before" look too, so a changed question alone does not send it all again.
+  const summary = withTurn ? { ...built, parts: built.parts.filter((p) => p.head !== QUESTIONS_HEAD) } : built;
   const text = renderSummary(summary);
   const key = SHOWN_PREFIX + sessionId;
   const shown = store.getJson<Shown>(key);
   const same = !!shown && shown.text === text && shown.reset === reset;
   if (!same) store.setJson(key, { text, reset } satisfies Shown);
   const ids = summary.actionIds.length ? [`(비서용, 붙이지 않음: 요약의 할 일 기억 번호 차례대로 ${summary.actionIds.map((i) => `#${i}`).join(' ')})`] : [];
+  // Without the turn block there is no answer tool to put the summary on the answer: the file's head says how.
+  const noTool = withTurn ? '' : ` ${NO_TOOL_POINTER}`;
   const block = inReport
     ? `<${TAG.todoSummary}>할 일 요약: 기억 정리 확인에서 표시됨. ${hookNoticeText(NOTICE.todoSummary, 'report')}</${TAG.todoSummary}>`
     : same
-    ? `<${TAG.todoSummary}>할 일 요약: 앞과 같음. ${hookNoticeText(NOTICE.todoSummary, 'same')}</${TAG.todoSummary}>`
-    : [`<${TAG.todoSummary}>`, hookNoticeText(NOTICE.todoSummary, 'summary'), '', text, '', ...ids, `</${TAG.todoSummary}>`].join('\n');
+    ? `<${TAG.todoSummary}>할 일 요약: 앞과 같음.${noTool}</${TAG.todoSummary}>`
+    : [`<${TAG.todoSummary}>`, `${hookNoticeText(NOTICE.todoSummary, 'summary')}${noTool}`, '', text, '', ...ids, `</${TAG.todoSummary}>`].join('\n');
   store.logUsage('todo_summary', estimateTokens(block), { session: sessionId, same, inReport, parts: summary.parts.length, marked: marked.map((a) => a.id) });
-  return [block, dueNotice(store, sessionId, reset, deps.now, sink)].filter(Boolean).join('\n');
+  return [block, dueNotice(store, sessionId, reset, deps.now, sink, withTurn)].filter(Boolean).join('\n');
 }
 
 /** The summary as this session's last to-do notice showed it (whole, even when it said "앞과 같음"); '' before any. */
@@ -205,7 +212,7 @@ function metWhy(r: NonNullable<LiveAction['action']>, now: number): string {
  * again on every prompt in one line, "미처리 N개(#…)", until it is (the user's call, 2026-11-24: a mark passed over in its
  * turn never came back before the next /clear). '' when there is none.
  */
-export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId), now = Date.now(), sink?: ItemSink): string {
+export function dueNotice(store: Store, sessionId: string, reset = store.lastContextReset(sessionId), now = Date.now(), sink?: ItemSink, withTurn = false): string {
   const key = TOLD_PREFIX + sessionId;
   const saved = store.getJson<Told>(key);
   const told = new Set(saved && saved.reset === reset ? saved.told : []);
@@ -232,6 +239,10 @@ export function dueNotice(store: Store, sessionId: string, reset = store.lastCon
           ? `기억 정리가 본 듯: ${conditionText(r.cond_kind, r.cond_value)}${r.marked_log_id ? ` #${r.marked_log_id}` : ''}${r.owner === 'user' ? ', 사용자 할 일' : ''}`
           : '';
     if (why) tell(a, `${a.id}:${r.state}:${r.marked_at ?? ''}`, why);
+    // Waiting on a conditional question closed because its condition can no longer be met (store/open-questions.ts
+    // questionUnmet): its answer will never come, so the secretary closes the to-do or gives it another condition.
+    else if (r.state === 'waiting' && r.cond_kind === 'question_answered' && r.cond_value && questionUnmet(store, r.cond_value))
+      tell(a, `${a.id}:unmet:${r.cond_value}`, `기다리던 질문이 조건부 질문이라 조건이 안 맞아 닫힘(답이 오지 않는다) — 할 일을 닫거나 조건을 바꾼다`);
     // A review date come, for a to-do nothing else is bringing up now (store/memory-actions.ts reviewTarget).
     else if (reviewCame(a, now)) tell(a, `${a.id}:review:${r.review_at}`, `다시 볼 날 ${r.review_at} 됨${r.cond_kind === 'text' ? `, 조건: ${r.cond_value}` : ''} — 점검: 채워진 듯 / 그대로 / 쓸모없음`);
     if (r.done_at) tell(a, `${a.id}:done:${r.done_at}`, `끝난 듯${r.done_log_id ? ` #${r.done_log_id}` : ''}, ${r.owner === 'user' ? '사용자' : '비서'} 할 일`);
@@ -241,7 +252,8 @@ export function dueNotice(store: Store, sessionId: string, reset = store.lastCon
   const later = laterKeys(store, sessionId, reset);
   const left = [...pending].filter((id) => !later.has(`todo:${id}`));
   for (const id of left) sink?.({ kind: 'todo-due', key: `todo:${id}`, ref: id, text: `#${id} ${clip(store.getMemory(id)?.content ?? '', 60)} (앞서 알린 할 일, 아직 처리 안 됨)` });
-  const pendingLine = left.length ? `미처리 ${left.length}개(${left.map((i) => `#${i}`).join(' ')}): ${hookNoticeText(NOTICE.todoSummary, 'pending')}` : '';
+  // With the turn block each one left is an item of its list (above), with what to do with it: no line here.
+  const pendingLine = left.length && !withTurn ? `미처리 ${left.length}개(${left.map((i) => `#${i}`).join(' ')}): ${hookNoticeText(NOTICE.todoSummary, 'pending')}` : '';
   if (!lines.length && !pendingLine) return '';
   if (lines.length) store.setJson(key, { reset, told: [...told, ...marks].slice(-200) } satisfies Told);
   return [`<${TAG.todoDue}>`, ...(lines.length ? [hookNoticeText(NOTICE.todoSummary, 'due'), ...lines] : []), ...(pendingLine ? [pendingLine] : []), `</${TAG.todoDue}>`].join('\n');

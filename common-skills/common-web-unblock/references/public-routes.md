@@ -27,11 +27,6 @@
   - 목록: `shreddit-post`의 속성 `post-title`·`score`·`comment-count`·`created-timestamp`·`permalink`. 화면에 보이는 것만 불러오므로 더 보려면 아래로 내린다.
   - 본문: `[slot="text-body"]` · 댓글: `shreddit-comment`(`author`·`score`·`depth`, 글은 `[slot="comment"]`). 처음에는 최상위 댓글 일부만 보인다.
   - `old.reddit.com`은 로그인 화면(`/login/?reason=lor2`)으로 넘어가 쓸 수 없다.
-- 아래 `.rss`·`.json` 줄은 예전 확인이다(위 날짜부터 이 PC에서 안 됨).
-- 피드: 주소 뒤에 `.rss`. 예: `https://www.reddit.com/r/<서브>/hot.rss`, `new.rss`, `top.rss?t=week`, 글은 `.../comments/<id>/<slug>.rss`, 유저는 `/user/<이름>.rss`. 확인(`r/programming/hot.rss` 25KB).
-- `.json`은 비인증이면 자주 403이다. 일반 페이지도 지문 없는 요청은 403 "Blocked"(확인).
-- RSS(Atom)에는 제목·작성자·시각·본문 HTML이 있고, 추천 수·댓글 수는 없다. 그게 필요하면 공식 OAuth API(앱 등록 필요)라서 사용자에게 묻는다.
-- `top.rss`·`search.rss`는 429가 잦다고 한다(insane-search 문서, 우리 쪽 확인 안 됨).
 
 ## 유튜브
 

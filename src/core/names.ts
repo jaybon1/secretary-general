@@ -38,9 +38,9 @@ export const CLI = {
   todoSummary: 'todo-summary',
   workerAsking: 'worker-asking',
   workerTranscript: 'worker-transcript',
+  runJobResult: 'run-job-result',
   workerStatus: 'worker-status',
   workerAgent: 'worker-agent',
-  jobStall: 'job-stall',
   backupRecord: 'backup-record',
   secretaryNotice: 'secretary-notice',
   regularJob: 'regular-job',
@@ -134,7 +134,6 @@ export const FEATURE = {
  * words in .agents/hook-notices/ by them. A new scheduled job may use a name of its own.
  */
 export const NOTICE_SOURCE = {
-  jobStall: 'job-stall',
   workerWatch: 'worker-watch',
   waitJob: 'wait-job',
   memoryConsolidation: 'memory-consolidation',

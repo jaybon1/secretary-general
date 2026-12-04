@@ -1,7 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import { lastReply, lastSteps, parseLine, parseLines, persistedOutputPath } from '../src/core/transcript.ts';
 
 // Lines shaped like a real transcript (made-up words): one answer written as several lines with the same message.id.

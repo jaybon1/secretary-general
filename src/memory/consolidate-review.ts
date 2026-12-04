@@ -41,6 +41,7 @@ import { taskNumbers, todoLabels, todoNumbers } from './todo-cells.ts';
 import { VECTOR_KEY } from '../semantic-search/config.ts';
 import { formatMemory } from './recall.ts';
 import { laterInOtherTopics } from './topic-summary.ts';
+import { clip } from '../core/text.ts';
 
 /** What one reviewer run answered, with its cost when known. */
 export interface ReviewRun {
@@ -216,7 +217,6 @@ export const REVIEW_ROW_CHARS = 4000;
 /** The rows of one round together, cut to this many characters. */
 export const REVIEW_ROWS_TOTAL = 60_000;
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const ITEM = /^\s*[-*]?\s*\**\s*([DLTMXOS]\d+|빠진\s*결정)\s*\**\s*[:：]\s*(.+)$/u;
 
 /** The reviewer's lines: each item's verdict (맞음 or 문제: …) and every decision found missing. */

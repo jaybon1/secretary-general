@@ -17,6 +17,7 @@
  */
 import { REASON_WORDS, reasonProblem, SPOKEN_KEY, type LabelAnswer } from './missed-answers.ts';
 import { ANSWER_REASON_KINDS, type AnswerReasonKind, type Store } from '../store/store.ts';
+import { clipFlat } from '../core/text.ts';
 
 export const CELL_REASONS = [...ANSWER_REASON_KINDS, 'same_as'] as const;
 export type CellReason = (typeof CELL_REASONS)[number];
@@ -40,11 +41,6 @@ export interface Cell {
 }
 
 const CELL_KEY = /^[DL]\d+$/;
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
-
 /** One batch's cells: the batch's range (after, through], the consolidation's own list, then the program's. */
 export class DecisionCells {
   readonly after: number;
@@ -80,12 +76,12 @@ export class DecisionCells {
       for (const a of answers().filter((x) => mine.has(x.logId))) {
         if (a.spoken) {
           const key = `L${++n}`;
-          this.cells.set(key, { key, kind: 'spoken', text: clip(a.questions[SPOKEN_KEY] ?? '', 200), answer: a });
+          this.cells.set(key, { key, kind: 'spoken', text: clipFlat(a.questions[SPOKEN_KEY] ?? '', 200), answer: a });
           continue;
         }
         for (const l of a.labels) {
           const key = `L${++n}`;
-          this.cells.set(key, { key, kind: 'label', label: l, text: a.questions[l] ? clip(a.questions[l], 160) : '(질문 글을 이 세션에서 못 찾음: search_log(log_id)로 본다)', answer: a });
+          this.cells.set(key, { key, kind: 'label', label: l, text: a.questions[l] ? clipFlat(a.questions[l], 160) : '(질문 글을 이 세션에서 못 찾음: search_log(log_id)로 본다)', answer: a });
         }
       }
     }
@@ -177,7 +173,7 @@ export class DecisionCells {
   lines(): string[] {
     return this.all().map((c) => {
       const where = c.answer ? `[log #${c.answer.logId}] ` : '';
-      const head = c.kind === 'own' ? c.key : c.kind === 'spoken' ? `${c.key} ${where}(말로 한 답 "${clip(c.answer!.text, 60)}")` : `${c.key} ${where}${c.label}`;
+      const head = c.kind === 'own' ? c.key : c.kind === 'spoken' ? `${c.key} ${where}(말로 한 답 "${clipFlat(c.answer!.text, 60)}")` : `${c.key} ${where}${c.label}`;
       const fill = c.fill ? ` → ${c.fill.candidate ?? (c.fill.reason === 'same_as' ? `${c.fill.sameAs}과 같음` : `${REASON_WORDS[c.fill.reason as AnswerReasonKind]}${c.fill.memoryId ? ` #${c.fill.memoryId}` : ''}`)}` : '';
       return `- ${head}: ${c.text}${fill}`;
     });

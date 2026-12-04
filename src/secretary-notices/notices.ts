@@ -18,13 +18,13 @@
  * secretary runs once the user answered the lettered question it asked about it.
  *
  * Who writes rows: `secretary-notice add …` (node src/cli.ts) (scripts, scheduled tasks, a watcher whose session is gone),
- * `job-stall record` (a stalled job; twice in a row is a wake), the memory consolidation's report, and the prompt hook's
+ * the memory consolidation's report, and the prompt hook's
  * reading of the records that are files (sources.ts: tool update table, db-backup.jsonl, hook-errors.jsonl).
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
-import { featureOn, readFeatures } from '../core/features.ts';
+import { featureEnabled } from '../core/features.ts';
 import { CLI, FEATURE } from '../core/names.ts';
 import { NO_MODEL_ENV } from '../core/no-model-calls.ts';
 import { formatLocal } from '../core/kst-time.ts';
@@ -62,11 +62,6 @@ export interface DeliverDeps {
   /** Whether the wake feature is on (default: features.json). */
   wakeOn?: boolean;
 }
-
-const featureIsOn = (id: string, root: string) => {
-  const f = (readFeatures(root) ?? []).find((x) => x.id === id);
-  return !f || featureOn(f);
-};
 
 /** Whether rows of `source` also go to the phone. */
 export function pushesSource(source: string, section: Section | null): boolean {
@@ -143,7 +138,7 @@ export async function deliverNotice(store: Store, id: number, d: DeliverDeps = {
   if (!open) return { outcome: 'nothing', notice: n };
   if (!store.claimNotice(n.id, CLAIM_STALE_MS, now)) return { outcome: 'busy', notice: n };
   if (env[NO_MODEL_ENV] && !d.send) return { outcome: 'nothing', notice: store.updateNotice(n.id, { claimed_at: null })!, detail: 'test run' };
-  if (!(d.wakeOn ?? featureIsOn(FEATURE.noticeWake, root))) {
+  if (!(d.wakeOn ?? featureEnabled(FEATURE.noticeWake, root))) {
     n = await escalate(store, n, '깨우기 기능(notice-wake)이 꺼져 있어 다음 질문에 붙임', d);
     return { outcome: 'escalated', notice: n };
   }

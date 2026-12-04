@@ -10,7 +10,7 @@ import type { ClaudeSessionFile } from '../src/core/claude-sessions.ts';
 import { claudeProcessRunning, readSessionFiles } from '../src/core/claude-sessions.ts';
 import { addSecretaryNotice, claimForWatcher, deliverNotice, noticeIdleTick, WAKE_ATTEMPTS, type DeliverDeps, type WakeTarget } from '../src/secretary-notices/notices.ts';
 import { secretaryNoticesContext, wokenIds } from '../src/secretary-notices/render.ts';
-import { addStallNotice, processRunningOnAnyAccount, secretaryNoticeCommand } from '../src/secretary-notices/command.ts';
+import { processRunningOnAnyAccount, secretaryNoticeCommand } from '../src/secretary-notices/command.ts';
 import { pickWakeTarget, saidSent, secretarySessions, senderEnv, senderPrompt, wakeLine } from '../src/notice-wake/wake.ts';
 import { channelsFor, noticeSources, setChannels } from '../src/phone-push/channel-settings.ts';
 import { sendPush, type PushChannel } from '../src/phone-push/channels.ts';
@@ -186,7 +186,7 @@ test('the prompt hook: a woken session gets its row in full; notify rows once; n
   const ack = s.addNotice({ kind: 'notify', source: 'nightly-check', title: '도구 새 버전', body: '| a | 1 |', needsAck: true }).notice;
   const first = secretaryNoticesContext(s, 's-a', '질문');
   assert.match(first, /정기 업무 결과\n3건/);
-  assert.match(first, new RegExp(`secretary-notice ack ${ack.id}`));
+  assert.ok(first.includes(`notice_ack\`(id ${ack.id})`), first);
   const second = secretaryNoticesContext(s, 's-a', '질문 2');
   assert.doesNotMatch(second, /정기 업무 결과/);
   assert.match(second, new RegExp(`^- #${ack.id} 도구 새 버전`, 'm'));
@@ -196,25 +196,6 @@ test('the prompt hook: a woken session gets its row in full; notify rows once; n
   assert.equal(s.getNotice(plain.id)!.status, 'seen');
 });
 
-// 없으면 놓치는 실수: 작업이 연달아 두 번 멈췄을 때 모니터링과 알림 표가 같은 일로 비서를 두 번 깨우거나, 모니터링이 없는데 아무도 깨우지 않거나,
-// 한 번 멈춤이 폰으로 가지 않는다.
-test('a stalled job: once is a notify row for the phone, twice in a row a wake a live watcher takes, else delivered at once', () => {
-  const s = tempStore();
-  const rec = (streak: number, at: string) => ({ at, source: 'external-device-job', job: 'ffmpeg', key: 'k', stage: '3단계(실행)', evidence: '10분 변화 없음', streak });
-  const launched: number[] = [];
-  const once = addStallNotice(s, rec(1, '2026-11-26T01:00:00Z'), { watchersAlive: () => true, launch: (id) => launched.push(id) })!;
-  assert.equal(once.kind, 'notify');
-  // The phone channel is read from this PC's settings, none in a test: nothing launched for a notify row.
-  const twice = addStallNotice(s, rec(2, '2026-11-26T01:05:00Z'), { watchersAlive: () => true, launch: (id) => launched.push(id) })!;
-  assert.deepEqual([twice.kind, twice.claimable], ['wake', true]);
-  assert.equal(launched.length, 0, 'left for the watcher');
-  assert.deepEqual(claimForWatcher(s, 'job-stall', 'sess-w'), [twice.id]);
-  assert.equal(s.getNotice(twice.id)!.status, 'sent');
-  assert.deepEqual(claimForWatcher(s, 'job-stall', 'sess-w'), [], 'taken once');
-  const alone = addStallNotice(s, rec(3, '2026-11-26T01:10:00Z'), { watchersAlive: () => false, launch: (id) => launched.push(id) })!;
-  assert.deepEqual(launched, [alone.id], 'no watcher: delivered at once');
-  assert.equal(addStallNotice(s, rec(3, '2026-11-26T01:10:00Z'), { watchersAlive: () => false, launch: () => {} }), null, 'the same line once');
-});
 
 // 없으면 놓치는 실수: 감시를 띄운 비서 세션이 살아 있는데도 다른 세션을 깨우거나(같은 결과를 두 번 받음), 업무 세션이 띄운 기다리기 결과로 비서를 깨운다.
 test('secretary-notice add --if-launcher-gone: only when that Claude process runs no session, only from inside the secretary', async () => {
@@ -237,13 +218,12 @@ test('secretary-notice add --if-launcher-gone: only when that Claude process run
 
 // 없으면 놓치는 실수: 감시·기다리기가 끝나는 길 하나가 띄운 세션이 꺼졌는지 보지 않고 그냥 끝나 그 결과가 사라지거나, 연달아 멈춤을
 // 모니터링과 알림 표가 둘 다 깨운다.
-test('the watchers: every waking end goes through the launcher check, the twice-in-a-row stall is claimed', () => {
+test('the watchers: every waking end goes through the launcher check', () => {
   const read = (...p: string[]) => fs.readFileSync(path.join(import.meta.dirname, '..', ...p), 'utf8');
   const watch = read('scripts', 'worker', 'watch-worker.ps1');
   const loop = watch.slice(watch.indexOf('while ($true) {'));
   assert.equal((loop.match(/Exit-Watch '|Exit-Watch \$\(/g) ?? []).length, 5, 'error, gone, approval, rest, stall');
-  assert.equal((loop.match(/^\s*exit 0$/gm) ?? []).length, 1, 'only the twice-in-a-row stall exits on its own (its row is the job-stall wake)');
-  assert.match(loop, /'secretary-notice', 'claim', '--source', 'job-stall'/);
+  assert.equal((loop.match(/^\s*exit 0$/gm) ?? []).length, 0, 'every end goes through Exit-Watch');
   assert.match(loop, /-not \(Test-LauncherAlive\)/, 'the time limit waits on when the launcher is gone');
   const wait = read('scripts', 'run-job', 'wait-job.ps1');
   assert.equal((wait.match(/Exit-Wait '/g) ?? []).length + (wait.match(/Exit-Wait "/g) ?? []).length, 2);
@@ -263,7 +243,7 @@ test('channels: ntfy from the old top-level keys, another channel by its file an
   assert.deepEqual(channelsFor({ ...both, send: { end: ['telegram'], server: ['nope'] } }, 'end', dir), ['telegram']);
   assert.deepEqual(channelsFor({ ...both, send: { end: ['telegram'], server: ['nope'] } }, 'server', dir), []);
   assert.deepEqual(channelsFor({ ...both, send: { end: ['telegram'] } }, 'notice', dir), ['ntfy', 'telegram'], 'a kind not listed goes everywhere');
-  assert.deepEqual(noticeSources(null), ['job-stall']);
+  assert.deepEqual(noticeSources(null), []);
   assert.deepEqual(noticeSources({ noticeSources: ['db-backup'] }), ['db-backup']);
   const got: string[] = [];
   const load = async (id: string): Promise<PushChannel> => ({

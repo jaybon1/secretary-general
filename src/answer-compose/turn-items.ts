@@ -21,6 +21,8 @@ import type { Store } from '../store/store.ts';
 import { parseLabelReplies, parseQuestions, readOpenQuestionState, type QuestionDef } from '../store/open-questions.ts';
 import { spokenAnswer } from '../memory/missed-answers.ts';
 import { squash } from './evidence.ts';
+import { OTHER_OPTION } from '../mistake-guards/answer-rules.ts';
+import { clipFlat } from '../core/text.ts';
 
 /** What may be done with an item (each kind allows some: ITEM_DOS). */
 export const HANDLED_DOS = ['correct', 'dismiss', 'close', 'review', 'unmark', 'later', 'keep', 'told', 'ask', 'ack', 'relaunch', 'finish', 'shown', 'update'] as const;
@@ -76,11 +78,6 @@ export interface TurnItem extends TurnItemDraft {
   /** Its number in the turn's list, from 1; it stays when a later prompt of the turn adds items. */
   n: number;
 }
-
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 
 /** What the secretary writes for an item, as the list says it. */
 export function itemWays(i: Pick<TurnItem, 'kind'>): string {
@@ -167,7 +164,7 @@ const sentenceOf = (block: string) => {
  */
 export function optionsFor(store: Store, label: string, def: QuestionDef): string[] {
   // The question's fields as the Stop hook kept them from the pass (session_questions.options): read first.
-  if (def.shape?.options.length) return [...def.shape.options, '기타 (직접 입력)'];
+  if (def.shape?.options.length) return [...def.shape.options, OTHER_OPTION];
   const sentence = squash(sentenceOf(def.text));
   if (sentence.length >= 6) {
     const rows = store.db.prepare("SELECT json FROM structured_messages WHERE kind = 'secretary_answer' AND session_id IS ? ORDER BY id DESC LIMIT 60").all(def.session || null) as Array<{ json: string }>;
@@ -178,7 +175,7 @@ export function optionsFor(store: Store, label: string, def: QuestionDef): strin
           const s = squash(q.text);
           return s.length >= 6 && (sentence.includes(s) || s.includes(sentence));
         });
-        if (hit) return [...hit.options.map((o) => o.text), '기타 (직접 입력)'];
+        if (hit) return [...hit.options.map((o) => o.text), OTHER_OPTION];
       } catch {
         // a row not readable as fields
       }
@@ -214,7 +211,7 @@ export function userAnswerItems(store: Store, words: string, ctx: AnswerContext)
   const out: TurnItemDraft[] = [];
   const shortOf = (l: string) => {
     const d = state?.defs[l];
-    return d?.name ?? clip(d ? sentenceOf(d.text).replace(/[?？]$/, '') : '', 20);
+    return d?.name ?? clipFlat(d ? sentenceOf(d.text).replace(/[?？]$/, '') : '', 20);
   };
   const picked = new Set<string>();
   for (const m of said.matchAll(PICK)) {
@@ -224,15 +221,15 @@ export function userAnswerItems(store: Store, words: string, ctx: AnswerContext)
     picked.add(`${label}${n}`);
     const options = state?.defs[label] ? optionsFor(store, label, state.defs[label]) : [];
     const option = options[n - 1];
-    const what = option ? `"${clip(option, 60)}"` : '(선택지 글을 찾지 못함)';
+    const what = option ? `"${clipFlat(option, 60)}"` : '(선택지 글을 찾지 못함)';
     out.push({ kind: 'user-answer', key: `answer:${label}${n}`, label, words: said, text: `${label}${n} → ${what} (질문 ${label}: ${shortOf(label)})` });
   }
   const pickedLabels = new Set([...picked].map((p) => p.replace(/\d+$/, '')));
   for (const label of new Set(parseLabelReplies(said))) {
     if (!open.has(label) || pickedLabels.has(label)) continue;
-    out.push({ kind: 'user-answer', key: `answer:${label}:words`, label, words: said, text: `${label} → 기타(직접 입력): "${clip(said, 80)}" (질문 ${label}: ${shortOf(label)})` });
+    out.push({ kind: 'user-answer', key: `answer:${label}:words`, label, words: said, text: `${label} → 기타(직접 입력): "${clipFlat(said, 80)}" (질문 ${label}: ${shortOf(label)})` });
   }
   if (!out.length && ctx.first && ctx.lastAnswer && spokenAnswer(ctx.lastAnswer, said))
-    out.push({ kind: 'user-answer', key: 'answer:spoken', words: said, text: `앞 답의 추천·물음을 받은 듯: "${clip(said, 60)}"` });
+    out.push({ kind: 'user-answer', key: 'answer:spoken', words: said, text: `앞 답의 추천·물음을 받은 듯: "${clipFlat(said, 60)}"` });
   return out;
 }

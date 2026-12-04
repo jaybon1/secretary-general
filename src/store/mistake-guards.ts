@@ -165,7 +165,8 @@ export interface WarnPrecision {
 /**
  * How often each Stop warning was right since a time (the user's call: count, with no model, which warnings are worth
  * keeping). Only warnings (Stop checks at warn level); a block-level catch goes into the mistakes record at once, so it has
- * no outcome to wait for.
+ * no outcome to wait for. The answer tool's refusals (kept at warn with the tool's name, mistake-guards/stop-guard.ts) are
+ * counts, never set right by an answer: left out (they stay in guardHitSummary).
  * Most caught first.
  */
 export function warnPrecision(db: DatabaseSync, since: string): WarnPrecision[] {
@@ -180,7 +181,7 @@ export function warnPrecision(db: DatabaseSync, since: string): WarnPrecision[] 
     }
     const byCheck = new Map<string, WarnOutcome | undefined>();
     for (const h of hits) {
-      if (h.hook || h.level !== 'warn') continue;
+      if (h.hook || h.tool || h.level !== 'warn') continue;
       // 'fixed' wins over 'unfixed' within one turn; both come from the same next answer, so they agree in practice.
       const before = byCheck.get(h.check);
       byCheck.set(h.check, before === 'fixed' || h.outcome === 'fixed' ? 'fixed' : (h.outcome ?? before));

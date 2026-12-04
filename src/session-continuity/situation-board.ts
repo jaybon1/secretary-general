@@ -26,6 +26,7 @@ import { answerFieldsOf } from '../store/structured-messages.ts';
 import { actionNote, workNote, type LogEntry, type Store } from '../store/store.ts';
 import { runningTaskLines } from '../workspace/watch-check.ts';
 import { workLine } from '../workspace/work-update.ts';
+import { clipFlat, flat } from '../core/text.ts';
 
 /** Set at session start for a session whose first prompt gets the board (situation-board-notice.ts boardContext). */
 export const PENDING_PREFIX = 'board_pending:';
@@ -64,11 +65,6 @@ const TODOS_MAX = 20;
 /** The works the secretary has in hand: started, waiting on the user, or planned next. */
 const OPEN_WORK_STATUSES = ['진행', '사용자 차례', '할 일'] as const;
 
-const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
-const clip = (s: string, n: number) => {
-  const t = flat(s);
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 
 /** Logged messages as the board shows them: a header line with the log id, then the text. */
 export function formatRows(rows: LogEntry[]): string {
@@ -96,9 +92,9 @@ function answerLines(store: Store, reply: LogEntry): string[] {
   const f = answerFieldsOf(store.db, reply.id);
   if (!f) return answerTextLines(reply.content);
   return [
-    `  결론: ${clip(f.conclusion.replace(/\*\*/g, ''), CONCLUSION_CHARS)}`,
+    `  결론: ${clipFlat(f.conclusion.replace(/\*\*/g, ''), CONCLUSION_CHARS)}`,
     ...(f.questions.length ? [`  질문: ${f.questions.map((q) => `${q.label}(${q.short})`).join(', ')}`] : []),
-    ...(f.steps.length ? ['  다음 행동 및 순서:', ...f.steps.map((s, i) => `    ${i + 1}. ${clip(s, STEP_CHARS)}`)] : ['  다음 행동 및 순서: 없음']),
+    ...(f.steps.length ? ['  다음 행동 및 순서:', ...f.steps.map((s, i) => `    ${i + 1}. ${clipFlat(s, STEP_CHARS)}`)] : ['  다음 행동 및 순서: 없음']),
   ];
 }
 
@@ -110,7 +106,7 @@ function answerTextLines(text: string): string[] {
   const first = text.split('\n').find((l) => l.trim()) ?? '';
   const closing = closingPartAt(text);
   const tail = closing >= 0 ? text.slice(closing).trim() : flat(text).slice(-300);
-  const lines = [`  첫 줄: ${clip(first.replace(/\*\*/g, ''), CONCLUSION_CHARS)}`];
+  const lines = [`  첫 줄: ${clipFlat(first.replace(/\*\*/g, ''), CONCLUSION_CHARS)}`];
   if (tail && flat(tail) !== flat(first)) {
     const cut = tail.length > CLOSING_CHARS ? `${tail.slice(0, CLOSING_CHARS)}…` : tail;
     lines.push(closing >= 0 ? '  끝부분:' : '  끝부분(다음 행동 목록 없음):', ...cut.split('\n').filter((l) => l.trim()).map((l) => `    ${l.trim()}`));
@@ -146,7 +142,7 @@ function lastTalkLines(store: Store, o: BoardOptions): string[] {
     .filter((u) => !reply || u.id < reply.id)
     .flatMap((u) => {
       const words = u.content.startsWith(COMPACT_SUMMARY_PREFIX) ? '' : personText(u.content).trim();
-      return words ? [`  - (#${u.id}) "${clip(words, USER_CHARS)}"`] : [];
+      return words ? [`  - (#${u.id}) "${clipFlat(words, USER_CHARS)}"`] : [];
     })
     .slice(-USER_LINES);
   if (said.length) lines.push('- 그 답 앞 사용자의 마지막 말(마지막 줄이 그 일을 부른 요청이기 쉽다):', ...said);
@@ -158,13 +154,33 @@ function lastTalkLines(store: Store, o: BoardOptions): string[] {
   if (after.length) {
     const t = tailRows(after);
     lines.push(
-      `[마지막 답 뒤 대화 원문] (#${t.rows[0].id}~#${t.rows.at(-1)!.id}, ${t.rows.length}개${t.left ? `, 앞 ${t.left}개 생략: search_log(log_id)로 본다` : ''}. 위 답보다 나중 일이니 어긋나면 이것을 따른다)`,
+      `${RAW_HEAD} (#${t.rows[0].id}~#${t.rows.at(-1)!.id}, ${t.rows.length}개${t.left ? `, 앞 ${t.left}개 생략: search_log(log_id)로 본다` : ''}. 위 답보다 나중 일이니 어긋나면 이것을 따른다)`,
       formatRows(t.rows),
-      '[원문 끝]',
+      RAW_END,
     );
   }
   lines.push(`이어지는 이야기면 search_log(session_id="${sid.slice(0, 8)}")로 그 세션의 최근 대화를, recall(ids)로 기억을 조회해 확인한다.`);
   return lines;
+}
+
+const RAW_HEAD = '[마지막 답 뒤 대화 원문]';
+const RAW_END = '[원문 끝]';
+
+/**
+ * The board with its raw rows after the last answer taken out, for a prompt hook output that would pass the app's limit
+ * (hooks/prompt-notices.ts: past it the app moves the whole output to a file and shows its first 2 KB only). One line
+ * says which rows they were and how to read them; the board as it was when it has none.
+ */
+export function boardWithoutRawTail(board: string): string {
+  const start = board.indexOf(`\n${RAW_HEAD} `);
+  const end = board.lastIndexOf(`\n${RAW_END}`);
+  if (start < 0 || end < start) return board;
+  const head = board.slice(start + 1, board.indexOf('\n', start + 1));
+  const m = /\(#(\d+)~#(\d+), (\d+)개(, 앞 \d+개 생략)?/.exec(head);
+  const line = m
+    ? `${RAW_HEAD} #${m[1]}~#${m[2]} ${m[3]}개${m[4] ?? ''}: 질문 훅 출력 한도 때문에 원문을 뺐다. search_log(log_id=${m[1]})부터 조회해 읽는다(위 답보다 나중 일이니 어긋나면 이것을 따른다)`
+    : `${RAW_HEAD} 질문 훅 출력 한도 때문에 원문을 뺐다. search_log로 조회해 읽는다(위 답보다 나중 일이니 어긋나면 이것을 따른다)`;
+  return `${board.slice(0, start + 1)}${line}${board.slice(end + 1 + RAW_END.length)}`;
 }
 
 /** "## 열린 업무": the works the secretary holds (a work session's work is in the watch lines below the board). */
@@ -172,7 +188,7 @@ function workLines(store: Store): string[] {
   const works = store.listWorks({ status: OPEN_WORK_STATUSES, limit: 200 }).filter((w) => w.executor !== '업무 세션');
   const shown = works.slice(0, WORKS_MAX).map((w) => {
     const note = workNote(w);
-    return `- ${workLine(w)}${w.executor ? ` · ${w.executor}` : ''}${note ? ` — ${clip(note, 80)}` : ''} · ${formatLocal(w.updated_at, true).slice(5)} 갱신`;
+    return `- ${workLine(w)}${w.executor ? ` · ${w.executor}` : ''}${note ? ` — ${clipFlat(note, 80)}` : ''} · ${formatLocal(w.updated_at, true).slice(5)} 갱신`;
   });
   const more = works.length > WORKS_MAX ? [`- … 외 ${works.length - WORKS_MAX}개(list_works로 본다)`] : [];
   return ['## 열린 업무 (진행·사용자 차례·할 일, 최근 갱신 순. 업무 세션의 업무는 아래 도는 업무 줄에 있다)', ...(shown.length ? [...shown, ...more] : ['없음'])];
@@ -183,7 +199,7 @@ function todoLines(store: Store): string[] {
   const all = store.liveActions();
   const mine = all.filter((a) => a.action?.owner === 'secretary');
   const users = all.filter((a) => a.action?.owner === 'user').length;
-  const shown = mine.slice(-TODOS_MAX).map((a) => `- #${a.id} [${actionNote({ ...a.action!, review_at: null })}] ${clip(a.content, 120)}`);
+  const shown = mine.slice(-TODOS_MAX).map((a) => `- #${a.id} [${actionNote({ ...a.action!, review_at: null })}] ${clipFlat(a.content, 120)}`);
   const more = mine.length > TODOS_MAX ? [`- … 앞 ${mine.length - TODOS_MAX}개 더(recall로 본다)`] : [];
   return [`## 비서 할 일 (사용자 할 일 ${users}개는 할 일 요약에 있다)`, ...(shown.length ? [...more, ...shown] : ['없음'])];
 }

@@ -11,14 +11,12 @@ param([string]$Provider)
 
 . "$PSScriptRoot\..\lib\common.ps1"
 . "$PSScriptRoot\server-lib.ps1"
-$null = Use-Utf8Console
 Clear-HostClaudeEnv
-$serverName = '비서'
+$serverName = Get-ServerName $Provider
 if ($Provider) {
   . "$PSScriptRoot\..\lib\providers.ps1"
   # 설정 폴더(CLAUDE_CONFIG_DIR)와 SECRETARY_PROVIDER가 세션까지 물려져, 훅·정지 장치가 이 계정 기록을 본다.
   $null = Use-Provider $Provider
-  $serverName = "비서-$($Provider -replace '^subscription-', '')"
 }
 # 원격 세션은 /chrome의 "기본으로 켜기"를 무시하고, 시작 환경의 이 변수로만 Claude in Chrome을 연결한다.
 # 서버가 만드는 세션이 이 변수를 물려받아 이 PC의 크롬을 쓴다.
@@ -90,7 +88,7 @@ function Write-Log([string]$message) { [Secretary.ServerLog]::Write("[비서 서
 # 폰 알림(기능 phone-push의 ntfy 설정이 있을 때만): 로그인이 풀렸거나(5분 간격 확인이 두 번 연달아 실패) 서버가 연결되지 못한 채
 # 15분 넘게 다시 켜지기를 되풀이하면 한 번 보낸다. 같은 상태가 이어지는 동안은 다시 보내지 않고, 로그인이 돌아오거나 서버가 연결되면 그 상태를 지운다.
 # 보낸 상태는 이 서버 기록 폴더의 phone-alert.json에 남아, 창을 다시 띄워도 같은 상태를 또 보내지 않는다(scripts/phone-push/server-alert.ts).
-# 평소 "already served" 기다림은 길어야 4분쯤이라(서버 기록) 15분이면 그것과 섞이지 않는다.
+# 평소 "already served" 기다림은 길어야 4분쯤이라(서버 기록) 15분이면 그것과 섞이지 않는다. 알림 글의 분도 이 값을 넘겨 쓴다(--minutes).
 $alertState = Join-Path $logDir 'phone-alert.json'
 $alertScript = Join-Path $SecretaryRoot 'scripts\phone-push\server-alert.ts'
 $restartLoopMinutes = 15
@@ -187,10 +185,11 @@ while ($true) {
   # 기록은 최근 14일 치만 둔다.
   Get-ChildItem $logDir -Filter *.log | Sort-Object Name -Descending | Select-Object -Skip 14 | Remove-Item -ErrorAction SilentlyContinue
   # 원인 조사용 자세한 기록: 기록 폴더에 debug-on 파일이 있으면 서버를 --debug-file과 함께 띄운다(파일을 지우면 다음 서버 시작부터 꺼진다).
-  # 기록은 날짜 기록(*.log)과 섞이지 않게 debug-*.txt로 두고 최근 3개만 남긴다.
+  # 기록은 날짜 기록(*.log)과 섞이지 않게 debug-*.txt로 두고, 켜 두었든 껐든 늘 최근 3개만 남긴다(켜 두면 이번 것까지 3개).
   $serverArgs = "remote-control --name $serverName --permission-mode auto"
-  if (Test-Path (Join-Path $logDir 'debug-on')) {
-    Get-ChildItem $logDir -Filter 'debug-*.txt' | Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -ErrorAction SilentlyContinue
+  $debugOn = Test-Path (Join-Path $logDir 'debug-on')
+  Get-ChildItem $logDir -Filter 'debug-*.txt' | Sort-Object Name -Descending | Select-Object -Skip $(if ($debugOn) { 2 } else { 3 }) | Remove-Item -ErrorAction SilentlyContinue
+  if ($debugOn) {
     $debugFile = Join-Path $logDir "debug-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
     $serverArgs += " --debug-file `"$debugFile`""
     Write-Log "자세한 기록을 켭니다: $debugFile"
@@ -230,7 +229,7 @@ while ($true) {
   } elseif (-not $failingSince) {
     $failingSince = Get-Date
   } elseif (((Get-Date) - $failingSince).TotalMinutes -ge $restartLoopMinutes) {
-    Send-ServerAlert @('--server', $serverName, '--problem', 'restart-loop', '--exit-code', "$($server.ExitCode)")
+    Send-ServerAlert @('--server', $serverName, '--problem', 'restart-loop', '--minutes', "$restartLoopMinutes", '--exit-code', "$($server.ExitCode)")
   }
   if ($restarting) { continue }
   Write-Log "서버 종료(코드 $($server.ExitCode)). 30초 뒤 다시 시작합니다."

@@ -15,7 +15,7 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
   const other = tempDir();
   const lib = path.join(root, 'scripts', 'lib');
   fs.mkdirSync(lib, { recursive: true });
-  for (const f of ['common.ps1', 'this-secretary.ps1', 'providers.ps1', 'memory-mcp.ps1', 'cli-types.json']) fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'lib', f), path.join(lib, f));
+  for (const f of ['common.ps1', 'utf8-console.ps1', 'this-secretary.ps1', 'providers.ps1', 'memory-mcp.ps1', 'cli-types.json']) fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'lib', f), path.join(lib, f));
   fs.mkdirSync(path.join(root, 'scripts', 'worker'));
   fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'worker', 'worker-permissions.json'), path.join(root, 'scripts', 'worker', 'worker-permissions.json'));
   fs.writeFileSync(
@@ -39,6 +39,9 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
   fs.writeFileSync(path.join(other, '.agents', 'skills.json'), JSON.stringify({ entries: [{ path: keys }, { path: '.' }] }));
   const env: NodeJS.ProcessEnv = { ...process.env, SECRETARY_KEYS_DIR: keys };
   delete env.CLAUDE_CONFIG_DIR;
+  // Codex 읽기 제한 인자에 공통 스킬 폴더(<작업 공간 뿌리>\_skills)가 들어가므로 뿌리를 시험 폴더로 고정한다.
+  env.SECRETARY_WORKSPACE_ROOT = other;
+  const rd = path.join(other, 'output', 'research', 'x');
   const folder = (name: string, dir: string) => `try { Assert-SecretaryFolderProvider (Use-Provider ${name}) '${dir}'; '${name} ok' } catch { '${name} blocked' }`;
   const lines = [
     // 없으면 놓치는 실수: common.ps1을 불러 쓰는 스크립트가 CP949 콘솔에서 뜨면 한글 출력과 오류 글('멈춤')이 UTF-8로 읽는 쪽에 깨진다.
@@ -78,6 +81,15 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
     `"agy|$((Expand-OtherCliArgs (Get-CliType 'antigravity-cli') 'm2' '.agy-job-1.md' '${other}') -join ' ')"`,
     `"codex|$((Expand-OtherCliArgs (Get-CliType 'codex-cli') 'm3' '' '${other}') -join ' ')|$((Use-Provider cx).PersonalDataAllowed)|$env:CODEX_HOME"`,
     `try { $null = Use-Provider bogus; 'bogus ran' } catch { 'bogus blocked' }`,
+    // 없으면 놓치는 실수: 개인정보를 보내지 않는 Codex 공급자의 run-job이 결과 폴더 없이 돌거나, 읽기 제한(디스크 전체 거부, 결과 폴더만 쓰기,
+    // 작업 폴더 AGENTS.md·공통 스킬만 읽기, Windows MXC 샌드박스) 대신 옛 --sandbox로 돌아 비서 폴더를 읽는다. 읽기를 막을 방법이 없는 Copilot은 그대로 돈다.
+    `foreach ($c in @(@('cx', '', $false), @('cx', 'output\\research\\x', $false))) { try { "rd|$($c[0])|$($c[1])|$(Resolve-RunJobReadDir (Use-Provider $c[0]) '${other}' $c[1] $c[2])" } catch { "rd|$($c[0])|$($c[1])|멈춤" } }`,
+    `"cxlimit|$((Expand-OtherCliArgs (Get-CliType 'codex-cli') 'm3' '' '${other}' -LimitReads -ReadDir '${rd}') -join ' ')"`,
+    `"cxfolder|$((Expand-OtherCliArgs (Get-CliType 'codex-cli') 'm3' '' '${other}' -LimitReads) -join ' ')"`,
+    `try { $null = Expand-OtherCliArgs (Get-CliType 'codex-cli') 'm3' '' "${other}\\it's" -LimitReads; 'quote ran' } catch { 'quote blocked' }`,
+    `"copilotlimit|$((Expand-OtherCliArgs (Get-CliType 'copilot-cli') 'm1' '' '${other}' -LimitReads) -join ' ')"`,
+    // 없으면 놓치는 실수: providers.json에 없는 공급자 이름(오타)이 기본 공급자로 바뀌어 조용히 돈다.
+    `try { $null = Use-Provider nosuch; 'nosuch ran' } catch { 'nosuch blocked' }`,
   ];
   const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', lines.join('; ')], { encoding: 'utf8', env }).trim().split(/\r?\n/);
   assert.deepEqual(out, [
@@ -113,6 +125,13 @@ test('personalDataAllowed: only true lets a provider have the memory read tools 
     `agy|--dangerously-skip-permissions --model m2 --add-dir ${keys} -p=Read the file .agy-job-1.md in the current folder and carry out its instructions exactly. Do not modify or delete that file.`,
     `codex|exec --skip-git-repo-check --sandbox workspace-write --model m3 -|False|${path.join(other, 'codex-home')}`,
     'bogus blocked',
+    'rd|cx||멈춤',
+    `rd|cx|output\\research\\x|${rd}`,
+    `cxlimit|exec --skip-git-repo-check -c windows.sandbox='mxc' -c default_permissions='secretary_job' -c permissions.secretary_job.filesystem={':root'='deny', ':minimal'='read', '${rd}'='write', '${path.join(other, 'AGENTS.md')}'='read', '${path.join(other, '_skills')}'='read'} --model m3 -`,
+    `cxfolder|exec --skip-git-repo-check -c windows.sandbox='mxc' -c default_permissions='secretary_job' -c permissions.secretary_job.filesystem={':root'='deny', ':minimal'='read', '${other}'='write', '${path.join(other, '_skills')}'='read'} --model m3 -`,
+    'quote blocked',
+    'copilotlimit|-s --allow-all-tools --model m1',
+    'nosuch blocked',
   ]);
   assert.ok(fs.statSync(path.join(other, 'output', 'research', 'x')).isDirectory(), 'the result folder is made when missing');
 });

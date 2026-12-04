@@ -7,7 +7,7 @@
  * text, any "#N" in any result all counted as opened before.
  */
 import type { Source } from './schema.ts';
-import { fullResult, type SeenEntry, type SeenKind, type SeenList } from './seen-list.ts';
+import { fullResult, HOOK_NOTICE, type SeenEntry, type SeenKind, type SeenList } from './seen-list.ts';
 
 /** Lower case, only letters and digits (Korean kept): paths, commands and quotes match however they were escaped or spaced. */
 export const squash = (s: string): string => s.toLowerCase().replace(/[^0-9a-z가-힣]+/g, '');
@@ -75,10 +75,15 @@ export class EvidenceIndex {
     return this.list.entries.some((e) => SEARCH_LOG.test(e.tool) && (bare.test(e.input) || hash.test(e.result)));
   }
 
-  /** Whether a conversation row was read: looked up, or quoted as a row in a hook's text ("[#1234 …" / "[log #1234 …"). */
+  /**
+   * Whether a conversation row was read: looked up, or quoted as a row in a hook's text ("[#1234 …" / "[log #1234 …"), or
+   * named in brackets by a hook's notice as the situation board names the rows it shows ("(#1234)", "(#1234, 2026-12-04
+   * 05:47)": the user's call 2026-12-04). The bracketed form only in a hook's notice: a tool's result may name any number so.
+   */
   logSeen(log: number): boolean {
     const head = new RegExp(`\\[(?:log )?#${log}(?!\\d)`);
-    return this.lookedUp(log) || this.list.entries.some((e) => head.test(e.result));
+    const named = new RegExp(`\\(#${log}(?:,[^)\\n]*)?\\)`);
+    return this.lookedUp(log) || this.list.entries.some((e) => head.test(e.result) || (e.tool === HOOK_NOTICE && named.test(e.result)));
   }
 
   /** Why a source does not stand ('' when it does). */

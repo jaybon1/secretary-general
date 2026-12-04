@@ -9,8 +9,9 @@
  * tool passed (the user's call 2026-11-28). The answer is held against the turn's last passed fields: a question's label
  * line, an option, a recommendation's basis line, a report question's judgment line or a next step it leaves out is caught
  * as 'compose-mismatch'; a first line that is not the conclusion, a label the fields lack or more "(확인 안 됨)"/"(짐작)"
- * marks than they have as 'compose-added'; it gets the usual checks too (an answer the same as the kept Markdown,
- * whitespace aside, gets none). An answer the turn made without the tool is caught as 'compose-missing', one whose calls
+ * marks than they have as 'compose-added'; of the usual checks only those the fields cannot see run on it (its language, how
+ * its paths are written: answer-check-table.ts `covered` marks the rest, which the pass held already, and checkAnswer skips them), and an answer the
+ * same as the kept Markdown, whitespace aside, gets none. An answer the turn made without the tool is caught as 'compose-missing', one whose calls
  * never passed with the turn's own id (all refused, an earlier turn's id, none) as 'compose-unpassed'; both get the usual
  * checks too.
  */
@@ -18,25 +19,26 @@ import type { ItemSink } from '../core/turn-items.ts';
 import type { GuardHit, Store } from '../store/store.ts';
 import { checkAnswer, type Finding } from './answer-checks.ts';
 import { splitFences } from './fences.ts';
-import { answerCheck } from './answer-check-table.ts';
+import { ANSWER_CHECKS, answerCheck, COVERED_CHECKS, type CheckId } from './answer-check-table.ts';
 import { LABELS_PREFIX, noteAnswerLabels } from '../store/open-questions.ts';
 import { readGuardSettings, type GuardSettings } from './mistake-guard-settings.ts';
-import { readLastTurn, type Turn } from './last-turn.ts';
-import { readSeen, type Seen } from './seen-sources.ts';
+import { lastTurn, readLastTurn, type Turn } from './last-turn.ts';
+import { readWindow, type TranscriptWindow } from './transcript-window.ts';
 import { inventedWords } from './invented-words.ts';
 import { takeToolHookHits } from './tool-hook-hits.ts';
 import { TAG, TOOL } from '../core/names.ts';
 import { hookNoticeText } from '../core/hook-notice-text.ts';
 
+/** What the Stop hook's checks read of the conversation: whether this turn received a report (transcript-window.ts). */
+type Seen = Pick<TranscriptWindow, 'reportReceived'>;
+
 export const WARN_PREFIX = 'guard_warn:';
-/** The state of a turn this hook sent back, before it stopped sending back (2026-11-28): only dropped now. */
-export const TURN_PREFIX = 'guard_turn:';
 /** The turns whose catches are already in the mistakes record (recordGuardMistakes). */
 export const MISTAKE_MARK_PREFIX = 'guard_mistakes:';
 /** The warnings of the last turn that wait for the next answer to say whether they were real (PendingWarns). */
 export const PENDING_WARN_PREFIX = 'guard_pending:';
 /** Per-session marks the idle jobs drop for sessions quiet a week (idle/idle-jobs.ts). */
-export const GUARD_SESSION_PREFIXES = [WARN_PREFIX, TURN_PREFIX, LABELS_PREFIX, MISTAKE_MARK_PREFIX, PENDING_WARN_PREFIX];
+export const GUARD_SESSION_PREFIXES = [WARN_PREFIX, LABELS_PREFIX, MISTAKE_MARK_PREFIX, PENDING_WARN_PREFIX];
 
 /**
  * A warn-level catch kept until the answer after the one its notice reached (the user's call 2026-11-18): it goes into the
@@ -58,6 +60,14 @@ interface PendingWarns {
   /** The prompt hook told them (guardWarnNotice): the next answer that ends a turn decides. */
   told: boolean;
   warns: PendingWarn[];
+}
+
+/** The answer tool's refusals as the turn record keeps them (stopGuard), by name for list_mistakes. */
+const BACK_WORDS: Record<string, string> = { json: 'JSON 고침', check: '확인하고 다시', act: '실제 처리하고 다시', restart: '턴 처음부터' };
+export function composeRefusalName(check: string): string | undefined {
+  if (check === 'compose-refused') return '마감 도구 거절';
+  const back = /^compose-back-(\w+)$/.exec(check)?.[1];
+  return back ? `마감 도구 거절 뒤 돌아간 곳(${BACK_WORDS[back] ?? back})` : undefined;
 }
 
 /** What a warn is called in its notice and in the "바로잡음(…)" line: its mistakes-record group, else its name. */
@@ -86,7 +96,6 @@ export function correctedWarns(answer: string, warns: readonly PendingWarn[]): P
 export interface StopInput {
   session_id?: string;
   transcript_path?: string;
-  stop_hook_active?: boolean;
   /** Set when the hook fires inside a subagent (the answer tool's checks are not for it). */
   agent_id?: string;
 }
@@ -165,28 +174,45 @@ export interface StopVerdict {
 }
 
 /** Decides on the turn that just stopped: what caught it, recorded and kept for the next prompt. The turn always ends. */
-export function stopGuard(store: Store, input: StopInput, deps: { settings?: GuardSettings; turn?: Turn | null; seen?: Seen | null; compose?: (turn: Turn) => ComposeView | undefined } = {}): StopVerdict {
+export function stopGuard(
+  store: Store,
+  input: StopInput,
+  deps: {
+    settings?: GuardSettings;
+    turn?: Turn | null;
+    /** The transcript's end as the Stop hook read it once for all its readers (null: not readable); else read here. */
+    tail?: () => string[] | null;
+    seen?: Seen | null;
+    compose?: (turn: Turn) => ComposeView | undefined;
+  } = {},
+): StopVerdict {
   const settings = deps.settings ?? readGuardSettings();
   const sessionId = input.session_id;
   if (!settings.on || !sessionId) return { findings: [] };
-  // A turn this hook sent back before it stopped doing so (2026-11-28) left its state: dropped.
-  store.deleteMeta(TURN_PREFIX + sessionId);
-  const turn = deps.turn !== undefined ? deps.turn : input.transcript_path ? readLastTurn(input.transcript_path) : null;
+  const lines = deps.turn === undefined && deps.tail ? deps.tail() : undefined;
+  const turn = deps.turn !== undefined ? deps.turn : lines !== undefined ? (lines ? lastTurn(lines) : null) : input.transcript_path ? readLastTurn(input.transcript_path) : null;
   if (!turn) return { findings: [] };
   const answer = turn.answer;
-  // What this conversation opened since its last compaction (tool calls, the hooks' injections), for the report check.
-  const seen = deps.seen !== undefined ? deps.seen : deps.turn === undefined && input.transcript_path ? readSeen(input.transcript_path) : null;
-  // A memory injected earlier in this session (since its last /clear or compaction) is still in the conversation: as seen as one opened this turn.
-  const injected = seen ? [...store.injectedIds(sessionId)] : [];
-  if (seen && injected.length) seen.results.push({ tool: 'injected-session', text: injected.map((id) => `#${id}`).join(' ') });
+  // The conversation since its last compaction, read by the same walk as the answer tool's source list
+  // (transcript-window.ts), for the report check: read only when a check that needs it runs (an answer written from
+  // passed fields skips that check).
+  const readSeenNow = (): Seen | null => (deps.seen !== undefined ? deps.seen : deps.turn === undefined && input.transcript_path ? readWindow(input.transcript_path) : null);
   const on = (f: Finding) => (settings.levels[f.check] ?? 'off') !== 'off';
-  const usual = () => (turn.synthetic ? [] : checkAnswer(answer, settings, { seen, inventedWords: inventedWords(store) }).filter(on));
+  // The checks set off on this PC and those in `skip` are not run at all; neither is what only they read.
+  const usual = (skip: ReadonlySet<CheckId> = new Set()) => {
+    if (turn.synthetic) return [];
+    const off = new Set([...skip, ...(Object.keys(ANSWER_CHECKS) as CheckId[]).filter((id) => (settings.levels[id] ?? 'off') === 'off')]);
+    const ctx = { seen: off.has('report-judgment') ? null : readSeenNow(), ...(off.has('invented-word') ? {} : { inventedWords: inventedWords(store) }) };
+    return checkAnswer(answer, settings, ctx, off).filter(on);
+  };
+  // An answer written from passed fields: the checks the pass held already are not run on it (the user's call 2026-12-04).
+  const afterPass = () => usual(COVERED_CHECKS);
   // The answer tool: never inside a subagent or on the app's own line.
   const view = !turn.synthetic && !input.agent_id && deps.compose ? deps.compose(turn) : undefined;
   let composed: StopVerdict['composed'];
   let findings: Finding[];
   if (view?.called && view.draft) {
-    // The kept Markdown as it is: nothing else is read. Written from the fields: held against them, and the usual checks.
+    // The kept Markdown as it is: nothing else is read. Written from the fields: held against them, and the usual checks the fields cannot see.
     const same = !!view.draft.markdown && !firstDifference(answer, view.draft.markdown);
     composed = { draftId: view.draft.id, same };
     const mismatch = view.missing?.length
@@ -205,7 +231,7 @@ export function stopGuard(store: Store, input: StopInput, deps: { settings?: Gua
           },
         ]
       : [];
-    findings = same ? [] : [...mismatch, ...added, ...usual()].filter(on);
+    findings = same ? [] : [...mismatch, ...added, ...afterPass()].filter(on);
   } else if (view?.called && view.turnId && !view.draft && answer.trim()) {
     // Called but never passed this turn (every call refused, an earlier turn's id, no id): the answer went out unchecked.
     findings = [
@@ -219,7 +245,7 @@ export function stopGuard(store: Store, input: StopInput, deps: { settings?: Gua
     findings = [
       {
         check: 'compose-missing' as const,
-        reason: `이 답은 compose_answer를 거치지 않았다. 다음 답부터 할 일을 마친 뒤 그 턴의 <${TAG.turn}> id로 compose_answer의 칸을 채워 검사받고, 통과한 JSON을 보고 답을 쓴다.`,
+        reason: `이 답은 compose_answer를 거치지 않았다. 다음 답부터 할 일을 마친 뒤 그 턴의 <${TAG.turn}>이 알려 준 답 파일에 칸을 채워 compose_answer로 검사받고, 통과한 JSON을 보고 답을 쓴다.`,
       },
       ...usual(),
     ].filter(on);
@@ -351,8 +377,12 @@ export function addGuardWarnings(store: Store, sessionId: string, reasons: strin
   store.setJson(key, [...(store.getJson<string[]>(key) ?? []), ...reasons]);
 }
 
-/** Prompt hook: what the last answer still had wrong (told once). */
-export function guardWarnNotice(store: Store, sessionId: string, sink?: ItemSink): string {
+/**
+ * Prompt hook: what the last answer still had wrong (told once). With the turn block (`withTurn`) the reasons go alone:
+ * each is an item of its list, which says what to do with it (correct with its label, or dismiss), and the answer tool's
+ * corrections write the line, so the head that says it again is left out (the user's call 2026-12-04).
+ */
+export function guardWarnNotice(store: Store, sessionId: string, sink?: ItemSink, withTurn = false): string {
   const key = WARN_PREFIX + sessionId;
   const reasons = store.getJson<string[]>(key);
   if (!reasons?.length) return '';
@@ -366,6 +396,7 @@ export function guardWarnNotice(store: Store, sessionId: string, sink?: ItemSink
   const pendingKey = PENDING_WARN_PREFIX + sessionId;
   const pending = store.getJson<PendingWarns>(pendingKey);
   if (pending && !pending.told) store.setJson(pendingKey, { ...pending, told: true } satisfies PendingWarns);
+  if (withTurn) return [`<${TAG.answerCheck}>`, ...reasons.map((r) => `- ${r}`), `</${TAG.answerCheck}>`].join('\n');
   return [
     `<${TAG.answerCheck}>`,
     '지난 답변 검사에서 걸린 것. 걸린 자리를 다시 확인해 실제로 틀렸을 때만 이번 답 맨 위에서 바로잡고(걸린 것마다 `> 바로잡음(<[ ] 안의 분류>): 무엇이 틀렸고 바른 것이 무엇인지` 한 줄. 이 줄로 바로잡은 것만 실수 기록에 남는다), 다시 확인해 맞았으면 따로 말하지 않는다. 이번 답도 아래를 고친 형식으로 쓴다:',

@@ -4,15 +4,13 @@
  * linkTurnMemories): the memory server does not know which session called it, and linking every memory saved after the
  * prompt also took in what another session or the memory consolidation (its topic summaries) saved meanwhile.
  */
-import { blocks, parseLines, tailLines } from '../core/transcript.ts';
+import { blocks, parseLines } from '../core/transcript.ts';
 
 /** The remember tool's answer when it saved, as the transcript keeps it. */
 export const rememberedText = (id: number): string => `기억 #${id} 저장`;
 const REMEMBERED = /^기억 #(\d+) 저장/;
 /** The remember tool of any MCP server name (mcp__secretary__remember). */
 const REMEMBER_TOOL = /^mcp__.+__remember$/;
-/** As much of the transcript's end as the answer checks read for a turn (mistake-guards/last-turn.ts). */
-const TAIL_BYTES = 8 * 1024 * 1024;
 
 interface ResultBlock {
   type?: string;
@@ -22,7 +20,10 @@ interface ResultBlock {
   content?: unknown;
 }
 
-/** The ids the remember calls in these transcript lines (JSON strings) saved, in order. Subagents' lines are not this session's. */
+/**
+ * The ids the remember calls in these transcript lines (JSON strings) saved, in order. Subagents' lines are not this session's.
+ * The Stop hook passes the transcript's end it read once for the answer checks (hooks/run-hook.ts).
+ */
 export function rememberedIds(lines: string[]): number[] {
   const calls = new Set<string>();
   const ids: number[] = [];
@@ -39,13 +40,4 @@ export function rememberedIds(lines: string[]): number[] {
     }
   }
   return ids;
-}
-
-/** rememberedIds of a transcript file's end; [] when it can't be read. */
-export function readRememberedIds(transcriptPath: string): number[] {
-  try {
-    return rememberedIds(tailLines(transcriptPath, TAIL_BYTES, { wholeOnly: true }));
-  } catch {
-    return [];
-  }
 }

@@ -11,6 +11,7 @@ import { classify, shellCommands, type ClassifyDeps } from '../src/outward-gate/
 import { normalizeTarget, placeMode, resolve, targetMatches } from '../src/outward-gate/rules.ts';
 import { decide, FOCUS_PREFIX, WORK_ENV } from '../src/outward-gate/gate.ts';
 import { runGate } from '../src/outward-gate/hook.ts';
+import { OUTWARD_MATCHER } from '../src/hooks/pre-tool.ts';
 import { gateOn } from '../src/outward-gate/settings.ts';
 import { takeToolHookHits } from '../src/mistake-guards/tool-hook-hits.ts';
 import { formatGuardHits } from '../src/mcp/mistake-tools.ts';
@@ -253,11 +254,14 @@ test('outward gate wiring: the folder guard leaves pushes to the gate only with 
   assert.equal((folderGuard as Guard)('Bash', { command: 'git push origin main' }, 'C:/ws/a', { outwardGate: true }), null);
   assert.match((folderGuard as Guard)('Bash', { command: 'rm -rf build' }, 'C:/ws/a', { outwardGate: true }) ?? '', /큰 삭제/);
   const settings = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf8')) as { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> } };
-  const gate = settings.hooks.PreToolUse.find((g) => g.hooks.some((h) => h.command.includes('src/outward-gate/hook.ts')));
+  // The secretary's one PreToolUse entry (src/hooks/pre-tool.ts) runs the gate on the calls of its own matcher.
+  const gate = settings.hooks.PreToolUse.find((g) => g.hooks.some((h) => h.command.includes('src/hooks/pre-tool.ts')));
   assert.ok(gate, 'the secretary session runs the hook');
-  assert.ok(new RegExp(`^(${gate.matcher})$`).test('Bash') && new RegExp(`^(${gate.matcher})$`).test('mcp__gmail__send_email'));
-  assert.ok(!new RegExp(`^(${gate.matcher})$`).test('mcp__secretary__remember'));
+  for (const m of [gate.matcher, OUTWARD_MATCHER]) {
+    assert.ok(new RegExp(`^(${m})$`).test('Bash') && new RegExp(`^(${m})$`).test('mcp__gmail__send_email'));
+    assert.ok(!new RegExp(`^(${m})$`).test('mcp__secretary__remember'));
+  }
   const common = fs.readFileSync(path.join(PROJECT_ROOT, 'scripts', 'lib', 'common.ps1'), 'utf8');
   assert.match(common, /src\\outward-gate\\hook\.ts/);
-  assert.match(common, /'Bash\|PowerShell\|mcp__\(\?!secretary__\|claude-code-remote__\)\.\*'/, 'the same matcher as the secretary settings');
+  assert.ok(common.includes(`'${OUTWARD_MATCHER}'`), 'the same matcher as the secretary entry');
 });

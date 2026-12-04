@@ -20,6 +20,7 @@ import { shownTags, trailingTagBracket } from '../store/tag-names.ts';
 import { VECTOR_KEY } from '../semantic-search/config.ts';
 import { DB_PATH } from '../core/config.ts';
 import { formatLocal } from '../core/kst-time.ts';
+import { clip } from '../core/text.ts';
 
 /** Live topic summaries this close in meaning (vector dot) are shown as maybe covering the same thing. */
 export const SUMMARY_PAIR_MIN_SIM = 0.8;
@@ -35,7 +36,6 @@ export interface CleanupPlan {
   code: string;
 }
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** What the cleanup would change now; `retire` are the --summary choices ("1234" or "1234:1240"). Throws on a choice that is not a live summary. */
 export function planCleanup(store: Store, retire: string[] = []): CleanupPlan {

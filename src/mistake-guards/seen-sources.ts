@@ -1,19 +1,18 @@
 /**
- * What the secretary actually opened in this conversation, read from the transcript (JSONL): the tool calls since the last
- * compaction and the reports the last turn received. The report-judgment check (answer-checks.ts) and the answer tool
- * (answer-compose/) ask it whether the turn received a report.
+ * Which tool calls, results and notifications of the conversation are reports someone else handed over. The one walk
+ * over the transcript (transcript-window.ts) asks these for every entry; the report-judgment check (answer-checks.ts)
+ * and the answer tool (answer-compose/) read its one answer, whether the turn received a report.
  *
  * Whether something is a report is read off its structure, not its words (the user's call 2026-11-28, after a turn a
  * background wait's "still running" notice started was taken for a report): a subagent's end, a run-job or work session's
  * end line ("끝:", "꺼짐:"), a foreground subagent's result, a work session's last answer (worker-logs), a task's state, another
- * session's message. A background subagent's launch confirmation, a wait that is still running or found no record, and
- * a work session watcher's notice are not (isReport).
+ * session's message, a get_work carrying the work session's report. A background subagent's launch confirmation, a wait
+ * that is still running or found no record, a work session watcher's notice and a get_work of the work's details alone
+ * are not (isReport).
  */
 import fs from 'node:fs';
-import { linesSinceCompaction, startsTurn, toolName, type Line } from './last-turn.ts';
-import { blocks, parseLines } from '../core/transcript.ts';
-import { promptSource } from '../core/prompt-sender.ts';
 import { mcpToolName, TOOL } from '../core/names.ts';
+import { REPORT_FILE } from '../workspace/workspace-paths.ts';
 
 /**
  * The answer tool's own calls: never something opened. Its call is written to the transcript before it runs and a refused
@@ -22,10 +21,11 @@ import { mcpToolName, TOOL } from '../core/names.ts';
 export const COMPOSE_TOOL_NAME = mcpToolName(TOOL.composeAnswer);
 
 /**
- * One tool call or result (or a hook's text) seen in the window, lower-cased with / for \. A report's `tool` is the
- * report tool's name, 'notification' for a task notification that hands over a report (a subagent's end, the end of a
- * background command that runs or waits for a run-job or a work session), or 'background-command' for the end of any
- * other background command (npm test, a script the secretary runs itself): see notificationReport.
+ * A tool result or notification that may be a report, its text lower-cased (a notification's also with / for \). `tool`
+ * is the report tool's name, 'notification' for a task notification that hands over a report (a subagent's end, the end
+ * of a background command that runs or waits for a run-job or a work session), 'background-command' for the end of any
+ * other background command (npm test, a script the secretary runs itself: see notificationReport), or 'peer' for
+ * another session's message.
  */
 export interface SeenText {
   tool: string;
@@ -36,17 +36,24 @@ export interface SeenText {
   firstLine?: string;
 }
 
-export interface Seen {
-  /** The secretary's tool inputs (every tool but a report's own call: its input is the secretary's writing, not opening). */
-  inputs: SeenText[];
-  /** Results of those tools, and the hook context (memory injection) of the same turns. */
-  results: SeenText[];
-  /** The text of reports the last turn received (a subagent's result, a run-job's output, a background notification). */
-  reports: SeenText[];
-}
-
-/** Tool calls whose result is a report someone else wrote. */
+/** Tool calls whose result may be a report someone else wrote (get_work's only when it carries the work's report: isReport). */
 export const REPORT_TOOL = /^(Agent|Task|TaskOutput|mcp__secretary__get_work)$/;
+/** get_work: a work's details (status, history) are the secretary's own lookup; the work session's report it carries is a report. */
+const GET_WORK = /(?:^|__)get_work$/;
+/**
+ * The line get_work starts the work session's report with (mcp/delegate-tools.ts: "--- REPORT.md ---"), as isReport reads
+ * a result, lower-cased (the user's call 2026-12-04: every get_work counted as a report and asked for a relay).
+ */
+const GET_WORK_REPORT = new RegExp(`^--- ${REPORT_FILE.toLowerCase().replace(/\./g, '\\.')} ---\\r?$`, 'm');
+/**
+ * A subagent that only stands in for a lookup tool (web-fetch: reading a page when there is no WebFetch of one's own):
+ * its result is a page read, not a report, so questions in that turn are the secretary's own and need no "비서 판단" line.
+ */
+const LOOKUP_AGENT = /^web-fetch$/;
+export const lookupAgent = (input: unknown) => LOOKUP_AGENT.test(String((input as { subagent_type?: unknown } | null)?.subagent_type ?? ''));
+/** Whether a tool call's result is a report (by its tool, and for a shell, its command). */
+export const reportCall = (name: string, input: unknown, command: string) =>
+  (REPORT_TOOL.test(name) && !lookupAgent(input)) || ((name === 'Bash' || name === 'PowerShell') && REPORT_COMMAND.test(command));
 /**
  * A shell command that runs or waits for a run-job or a work session, or shows what a work session wrote (worker-logs:
  * its last answer, the main way a [질문] is read; watch-worker: its notices): its output is a report.
@@ -54,7 +61,7 @@ export const REPORT_TOOL = /^(Agent|Task|TaskOutput|mcp__secretary__get_work)$/;
 export const REPORT_COMMAND = /run-job|wait-job|start-worker|worker-logs|watch-worker|worker-status/i;
 
 /** A message from another session as the harness frames it (core/prompt-sender.ts). */
-const PEER_MESSAGE = /^(?:Another Claude session sent a message:|<(?:agent|cross-session)-message\b)/;
+export const PEER_MESSAGE = /^(?:Another Claude session sent a message:|<(?:agent|cross-session)-message\b)/;
 
 const norm = (s: string) => s.replace(/\\\\/g, '/').replace(/\\/g, '/').toLowerCase();
 
@@ -98,14 +105,49 @@ export function notificationReport(raw: string, toolById: Map<string, { report: 
   return { tool: report ? 'notification' : 'background-command', text, ...(call?.command ? { command: call.command } : {}), ...(firstLine ? { firstLine } : {}) };
 }
 
+/** A report script as a command names it to run: its path (or bare name) ending in the script's name, run-job.ps1 … */
+const REPORT_SCRIPT = new RegExp(`^(?:.*[\\\\/])?(?:${REPORT_COMMAND.source})(?:-[\\w-]+)?\\.(?:ps1|mjs|js|ts)$`, 'i');
+/** The secretary's cli subcommand that is one (node src/cli.ts worker-status). */
+const REPORT_SUBCOMMAND = new RegExp(`^(?:${REPORT_COMMAND.source})(?:-[\\w-]+)?$`, 'i');
+/** The next word of a command: a quoted path whole, else up to a space. */
+const word = (s: string): string => /^(?:"[^"]*"|'[^']*'|\S+)/.exec(s.trim())?.[0] ?? '';
+/** A word without its quotes. */
+const bare = (w: string): string => w.replace(/^(["'])(.*)\1$/s, '$2');
+
+/** Whether one simple command (no ; && || | in it) runs a report script. */
+function runsScript(cmd: string): boolean {
+  // Leading variable settings (MSYS_NO_PATHCONV=1 TZ=KST-9 …) are not the command; PowerShell's call operator and
+  // dot-sourcing (& "…\run-job.ps1" -Id 3, . .\x.ps1) call what follows.
+  const c = cmd.trim().replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').replace(/^[&.]\s+/, '');
+  const shell = /^(?:powershell|pwsh)(?:\.exe)?\b(.*)$/is.exec(c);
+  if (shell) {
+    const file = /\s-f(?:ile)?\s+(.*)$/is.exec(shell[1]);
+    if (file) return REPORT_SCRIPT.test(bare(word(file[1])));
+    const inner = /\s-c(?:ommand)?\s+(.*)$/is.exec(shell[1]);
+    // Its quotes off (a ; inside it split the whole command already, leaving one end alone).
+    return !!inner && runsReportCommand(inner[1].trim().replace(/^["']|["']$/g, ''));
+  }
+  const node = /^node(?:\.exe)?((?:\s+--?[\w-]+(?:=\S+)?)*)\s+(.*)$/is.exec(c);
+  if (node) {
+    const script = word(node[2]);
+    if (REPORT_SCRIPT.test(bare(script))) return true;
+    return /(?:^|[\\/])cli\.(?:ts|mjs|js)["']?$/i.test(script) && REPORT_SUBCOMMAND.test(word(node[2].trim().slice(script.length)));
+  }
+  if (/^Start-Process\b/i.test(c)) return new RegExp(`(?:${REPORT_COMMAND.source})(?:-[\\w-]+)?\\.ps1`, 'i').test(c);
+  // A script called by its path: scripts\run-job\wait-job.ps1 -Id 7, bin/wait-job.ps1, .\x.ps1
+  return REPORT_SCRIPT.test(bare(word(c)));
+}
+
 /**
- * Whether a shell command runs or waits for a run-job or a work session itself (the script's name as a word, not part of a
- * folder name such as `_run-job-home`), rather than reading a file (grep, sed, Get-Content …) whose path holds such a name.
+ * Whether a shell command runs or waits for a run-job or a work session itself: one of its simple commands (split at
+ * ; && || | and new lines) runs the script, by PowerShell (-File, -Command, &, its path called), node (the script, or the
+ * secretary's cli with such a subcommand) or Start-Process. Only those shapes (the user's call 2026-12-04): leaving out the
+ * reading commands by their first word let any other command that names such a file through
+ * (`$p='src\workspace\run-job-result.ts'; [IO.File]::ReadAllText($p)`).
  * REPORT_COMMAND above stays the loose test for the reports list; isReport asks this one.
  */
 export function runsReportCommand(command: string): boolean {
-  if (/^\s*(?:grep|rg|sed|awk|cat|head|tail|less|wc|ls|find|git|type|dir|Get-Content|gc|Select-String|sls|Get-ChildItem|gci)\b/i.test(command)) return false;
-  return new RegExp(`(?:^|[\\s"'\`&;|(/\\\\])(?:${REPORT_COMMAND.source})(?:-[\\w-]+)?(?:\\.(?:ps1|mjs|ts))?(?=$|[\\s"'\`;|)])`, 'i').test(command);
+  return command.split(/\r?\n|;|&&|\|\||\|/).some(runsScript);
 }
 
 /** A wait's own lines (scripts/run-job/wait-job.ps1): the job ended or vanished, against still running or no record. */
@@ -139,101 +181,6 @@ export function isReport(r: SeenText): boolean {
     return REPORT_NOTICE.test(r.text);
   }
   if (/^(Agent|Task)$/.test(r.tool)) return !ASYNC_LAUNCH.test(first);
+  if (GET_WORK.test(r.tool)) return GET_WORK_REPORT.test(r.text);
   return true;
-}
-
-function resultText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.map((b) => (typeof b?.text === 'string' ? b.text : '')).join('\n');
-}
-
-/** A compaction's line: the conversation before it is a summary from here on (core/transcript.ts). */
-const isCompaction = (o: Line & { subtype?: string }) => o.type === 'system' && o.subtype === 'compact_boundary';
-
-/**
- * The window's seen texts. `parsed` are the transcript lines in order; the window is everything after the last
- * compaction line (the whole of them without one: a /clear starts a new transcript), so a basis may be what was checked
- * anywhere in this conversation (AGENTS.md 추천 근거; until 2026-11-18 it was the last turn and the two before it, which
- * caught a source opened four turns earlier as never opened). The reports are the last turn's only.
- */
-export function seenSinceCompaction(parsed: Line[]): Seen {
-  let from = 0;
-  for (let i = parsed.length - 1; i >= 0; i--) {
-    if (isCompaction(parsed[i])) {
-      from = i + 1;
-      break;
-    }
-  }
-  let lastStart = from;
-  for (let i = parsed.length - 1; i >= from; i--) {
-    if (startsTurn(parsed[i])) {
-      lastStart = i;
-      break;
-    }
-  }
-  const seen: Seen = { inputs: [], results: [], reports: [] };
-  const toolById = new Map<string, { name: string; report: boolean; command?: string }>();
-  const composeCalls = new Set<string>();
-  for (let i = from; i < parsed.length; i++) {
-    const o = parsed[i] as Line & { attachment?: { type?: string; content?: unknown; prompt?: unknown } };
-    const inLast = i >= lastStart;
-    if (o.isSidechain) continue;
-    if (o.type === 'attachment' && o.attachment?.type === 'hook_additional_context') {
-      const c = o.attachment.content;
-      seen.results.push({ tool: 'injected', text: norm(Array.isArray(c) ? c.join('\n') : String(c ?? '')) });
-      continue;
-    }
-    if (o.type === 'attachment' && o.attachment?.type === 'queued_command' && inLast && /<task-notification>/.test(String(o.attachment.prompt ?? ''))) {
-      const raw = String(o.attachment.prompt);
-      seen.reports.push(notificationReport(raw, toolById));
-      continue;
-    }
-    if (o.type === 'user') {
-      const bs = blocks(o.message?.content);
-      if (i === lastStart && inLast) {
-        const t = bs.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n');
-        // A background job or a subagent finishing starts a turn with its notification: that text is a report.
-        if (/<task-notification>/.test(t)) seen.reports.push(notificationReport(t, toolById));
-        // Another session's message (not one carrying the user's own words: core/prompt-sender.ts) is a peer's report.
-        else if (PEER_MESSAGE.test(t.trimStart()) && promptSource(t) === 'machine') seen.reports.push({ tool: 'peer', text: norm(t) });
-      }
-      for (const b of bs as Array<{ type?: string; tool_use_id?: string; content?: unknown }>) {
-        if (b?.type !== 'tool_result' || composeCalls.has(b.tool_use_id ?? '')) continue;
-        const t = toolById.get(b.tool_use_id ?? '');
-        const text = norm(resultText(b.content));
-        if (t?.report) {
-          if (inLast) seen.reports.push({ tool: t.name, text, ...(t.command ? { command: t.command } : {}) });
-        } else seen.results.push({ tool: t?.name ?? '?', text });
-      }
-      continue;
-    }
-    if (o.type !== 'assistant') continue;
-    for (const b of blocks(o.message?.content)) {
-      if (b?.type !== 'tool_use') continue;
-      if (b.name === COMPOSE_TOOL_NAME) {
-        if (b.id) composeCalls.add(b.id);
-        continue;
-      }
-      const name = toolName(b);
-      const input = JSON.stringify(b.input ?? {});
-      const command = typeof b.input?.command === 'string' ? b.input.command : '';
-      const report = REPORT_TOOL.test(b.name ?? '') || ((b.name === 'Bash' || b.name === 'PowerShell') && REPORT_COMMAND.test(command));
-      if (b.id) toolById.set(b.id, { name, report, ...(command ? { command } : {}) });
-      if (report && b.name !== 'Bash' && b.name !== 'PowerShell') continue;
-      // A loaded skill is its SKILL.md opened.
-      const extra = name.startsWith('Skill:') ? ` ${name.slice(6)}/skill.md` : '';
-      seen.inputs.push({ tool: name, text: norm(input) + extra });
-    }
-  }
-  return seen;
-}
-
-/** The window read from a transcript file; null when it cannot be read. */
-export function readSeen(transcriptPath: string): Seen | null {
-  try {
-    return seenSinceCompaction(parseLines(linesSinceCompaction(transcriptPath)) as Line[]);
-  } catch {
-    return null;
-  }
 }

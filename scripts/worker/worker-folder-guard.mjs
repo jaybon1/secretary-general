@@ -49,6 +49,8 @@ const WRITE_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_TOOLS = /^(Bash|PowerShell)$/;
 export const TEST_FILE = /(^|[\\/])(tests?|__tests__|spec)[\\/]|[._-](test|spec)\.[a-z0-9]+$/i;
 // 셋째 칸 true: 바깥 일(올리기·게시)이라, 바깥 일 훅(src/outward-gate/hook.ts)이 함께 붙은 세션(--outward-gate)에서는 그 훅이 업무 규칙대로 정한다.
+// 그 바깥 일 줄들은 바깥 일 기능(features.json outward-gate)이 꺼진 설치를 위한 대비다: 그때는 바깥 일 훅이 붙지 않으므로 여기서 늘 막는다.
+// 바깥 일 훅의 목록(src/outward-gate/classify.ts)과 따로 두는 것은 일부러다(그 기능이 꺼져도 업무 세션의 push·게시는 막혀야 한다).
 export const BLOCKED_COMMANDS = [
   [/\bgit\s+push\b/i, 'git push', true],
   [/\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bdocker\s+push\b/i, '패키지·이미지 게시', true],

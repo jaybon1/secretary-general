@@ -31,7 +31,7 @@ HTTP 200이라도 아래면 실패로 본다. 자세한 기준은 `references/de
 | JS_SHELL | 보이는 글자가 200자 미만인데 `<div id="root|app|__next"></div>`나 script가 많음, "enable JavaScript" |
 | FRAME_SHELL | 본문 없이 `<iframe>`/`<frameset>`만 있음(데스크톱 네이버 블로그가 대표) |
 | BLOCKED | 위에 안 걸린 403·406 등 4xx |
-| EMPTY | 보이는 글자 100자 미만. **크기와 상관없다**(Reddit 데스크톱 `/r/…/`: 8,417B인데 글자 0, script 1개). 알려진 사이트면 `next` 맨 앞에 공개 경로(Reddit `.rss` 등)가 붙는다 |
+| EMPTY | 보이는 글자 100자 미만. **크기와 상관없다**(Reddit 데스크톱 `/r/…/`: 8,417B인데 글자 0, script 1개). 알려진 사이트면 `next` 맨 앞에 공개 경로(Reddit은 Arctic Shift 등)가 붙는다 |
 | TOO_SMALL | 3KB 미만이고 `</html>`·`</body>`로 끝나지 않음 |
 | OK | 위에 다 안 걸림. example.com(577B, 글자 156자)처럼 작아도 본문 글자가 있는 완결 페이지는 OK |
 | RATE_LIMITED / AUTH / NOT_FOUND | 429 / 401·407 / 404·410. 이 셋은 다른 방법으로 다시 두드려도 소용없다 |
@@ -102,7 +102,7 @@ $wu = "<스킬폴더>\scripts\run.ps1"            # <스킬폴더> = 이 SKILL.m
 
 ## 6. 보고서에 적을 것
 
-- 어느 경로로 읽었는지(예: "Reddit `.rss`", "Ego Lite, 홈 검색창 경유", "메타정보만").
+- 어느 경로로 읽었는지(예: "Reddit Arctic Shift", "Ego Lite, 홈 검색창 경유", "메타정보만").
 - 읽지 못했으면 어디서 막혔는지(판정 이름, 주소, 시각). 짐작으로 채우지 않고 "확인 안 됨".
 - 아카이브·제3자(fxtwitter 등)를 썼으면 그 사실과 날짜.
 

@@ -12,7 +12,7 @@ import { PROJECT_ROOT } from '../src/core/config.ts';
 import { composeAnswer, composeWithMemory, type ComposeDeps } from '../src/answer-compose/compose.ts';
 import type { ComposeInput } from '../src/answer-compose/schema.ts';
 import { parseComposeInput } from '../src/answer-compose/schema.ts';
-import { askedBackOfTurn, attachFromNotices, closeTurn, composeOn, flushAnswerReasons, flushLeftTurns, handledAnswerRows, openTurn, questionShapes, readTurn, startTurn, turnIdIn, turnNotice } from '../src/answer-compose/turns.ts';
+import { askedBackOfTurn, closeTurn, composeOn, flushAnswerReasons, flushLeftTurns, handledAnswerRows, openTurn, questionShapes, readTurn, startTurn, turnIdIn, turnNotice } from '../src/answer-compose/turns.ts';
 import { sourceShort } from '../src/answer-compose/render.ts';
 import { composeView, COMPOSE_TOOL, missingFromAnswer } from '../src/answer-compose/stop-compare.ts';
 import { dateWords } from '../src/answer-compose/user-words.ts';
@@ -20,7 +20,8 @@ import { displayFor, HIDDEN_LINE } from '../src/answer-compose/display-hook.ts';
 import { guardWarnNotice, stopGuard, type ComposeView } from '../src/mistake-guards/stop-guard.ts';
 import { DEFAULT_LEVELS, type GuardSettings } from '../src/mistake-guards/mistake-guard-settings.ts';
 import type { Turn } from '../src/mistake-guards/last-turn.ts';
-import { contextNudge, NUDGE_START } from '../src/hooks/context-size-nudge.ts';
+import { contextNudgeLines, NUDGE_START } from '../src/hooks/context-size-nudge.ts';
+import { consolidateState, saveConsolidateReport } from '../src/memory/consolidate-notice.ts';
 import { questionAnswered, readOpenQuestionState, updateOpenQuestions, writeOpenQuestionState } from '../src/store/open-questions.ts';
 import { optionsFor } from '../src/answer-compose/turn-items.ts';
 import { quoteOf } from '../src/memory/source-quote.ts';
@@ -146,7 +147,8 @@ test('compose: refuses with where to go back to; evidence is held against the tr
   refused({ sections: [{ blocks: [{ p: '다음 행동 및 순서: 없음' }] }] }, /다음 행동/);
   refused({ conclusion: 'Everything is fine and the tests passed.' }, /영어/);
   const q = (basis: object) => ({ questions: [{ short: '방법', text: '어떻게 할까요', origin: 'secretary' as const, options: [{ text: '이것', recommended: true as const, basis }, { text: '저것' }] }] }) as Partial<ComposeInput>;
-  refused({ questions: [{ short: '보고', text: '갈까요', origin: 'report', options: [{ text: '예' }, { text: '아니오' }] }] }, /judgment/);
+  // A guess is no ground for a recommendation.
+  refused(q({ kind: 'guess', no_source: '써 봐야 앎' }), /\[확인\] [^\n]*짐작 근거\(guess\)뿐인 선택지에는 추천을 붙이지 않는다/);
   refused({ questions: [{ short: '방법', text: '어떻게 할까요', origin: 'secretary', options: [{ text: '이것', recommended: true }, { text: '저것' }] }] }, /\[확인\] [^\n]*basis/);
   refused({ questions: [{ short: '보고', text: '이대로 갈까요', origin: 'report', options: [{ text: '예' }, { text: '아니오' }] }] }, /judgment/);
   refused({ done: [{ kind: 'commit', text: '커밋했어요', ref: 'fff9999' }] }, /커밋 fff9999이 이 턴 도구 출력에 없다/);
@@ -206,13 +208,19 @@ test('compose: the same problem three calls in a row says to stop and ask; after
 // ---- the turn -----------------------------------------------------------------------------------------------------------
 
 // 없으면 놓치는 실수: 턴 중간에 들어온 말이 새 턴을 만들어 앞 칸을 못 찾거나, 끝난 턴의 id가 다음 턴에 남는다. 턴 중간 사용자 말이 처리 대상에서 빠진다.
-test('turn: a prompt during the turn keeps its id and adds its words, a Stop closes it; the notices\' lines are read for the tool to add', () => {
+test('turn: a prompt during the turn keeps its id and adds its words, a Stop closes it; the notices\' lines are read for the tool to add', async () => {
   const store = testStore();
   const block = turnNotice(store, 's', '알림 바꿔 줘');
   const id = turnIdIn(block);
   assert.match(id, /^t-/);
   assert.match(block, /사용자 질문 · 사용자 말 처리\(user_words\) 필수/);
   assert.doesNotMatch(block, /calendar/);
+  // Only what this turn alone can say: its answer file, the call, the edit on a refusal, how a source is named (the rest
+  // of the flow is the tool's description and AGENTS.md's).
+  const { answerFilePath } = await import('../src/answer-compose/answer-file.ts');
+  assert.ok(block.includes(answerFilePath(id)), block);
+  for (const k of ['Write', 'compose_answer(file=', 'Edit', '[출처 t3]', '{ "seen": "t3" }']) assert.ok(block.includes(k), k);
+  assert.doesNotMatch(block, /마크다운 답을 직접|재검토/);
   assert.equal(startTurn(store, 's', 'b2 그리고 하나 더').id, id, 'the same turn');
   assert.ok(readTurn(store, id)?.answered.includes('B'), 'the labels it answered are added');
   assert.deepEqual(readTurn(store, id)?.said, ['알림 바꿔 줘', 'b2 그리고 하나 더']);
@@ -223,8 +231,10 @@ test('turn: a prompt during the turn keeps its id and adds its words, a Stop clo
   assert.equal(notified.kind, 'notification');
   assert.equal(notified.said, undefined, 'a notification is not the user\'s words');
   assert.match(turnNotice(store, 's4', '모레 회의 넣어 줘'), /날짜 표현 "모레": user_words\.calendar 필수/);
-  const nudge = contextNudge(store, 's', NUDGE_START + 10_000);
-  const attach = attachFromNotices(nudge, '<secretary-consolidate>기억 정리 보고가 기다린다. … 윗줄)에 "기억 정리가 끝났어요. 필요하신 경우 \'기억 정리 확인\'을 보내 주세요." 한 줄을 앞뒤 줄과</secretary-consolidate>');
+  // The lines come as values from the functions that make them (no notice text read back), so rewording a notice loses none.
+  const nudge = contextNudgeLines(store, 's', NUDGE_START + 10_000)!;
+  saveConsolidateReport(store, { at: new Date().toISOString(), ok: true, by: 'idle', text: '끝', fromLogId: 0, throughLogId: 1 });
+  const attach = { contextSize: { none: nudge.none, steps: nudge.steps }, consolidate: consolidateState(store, 's', '안녕').line };
   assert.equal(attach.contextSize?.none.length, 3);
   assert.equal(attach.contextSize?.steps.length, 2);
   assert.match(attach.consolidate ?? '', /기억 정리 확인/);
@@ -273,6 +283,27 @@ test('compose: every pass of a turn keeps its question labels; the last pass sta
   assert.deepEqual(t?.passed?.labels, []);
 });
 
+// 없으면 놓치는 실수: 같은 턴에 다시 통과할 때 고정 머리말·재검토 목록·같은 프로그램 값을 통째로 다시 실어 대화가 커지거나, 거꾸로 바뀐 질문 알파벳·
+// 남은 질문 단계·새 알림을 빠뜨린다.
+test('compose: a later pass of the turn hands back only what changed since the pass before it', () => {
+  const store = testStore();
+  const turn = startTurn(store, 'g1', '정리해 줘');
+  const first = compose(store, { turn: turn.id });
+  assert.ok(first.ok, first.text);
+  assert.match(first.text, /초안은 주지 않는다[^]*재검토[^]*남은 질문 없음/);
+  const same = compose(store, { turn: turn.id });
+  assert.ok(same.ok, same.text);
+  assert.match(same.text, new RegExp(`^\\[compose_answer\\] 통과 #${same.draftId}\\(앞 통과 #${first.draftId}에서 바뀐 값만`));
+  assert.ok(!/재검토\(|초안은 주지 않는다|돌아갈 곳/.test(same.text), same.text);
+  assert.match(same.text, /프로그램이 정한 값: 앞 통과와 같음/);
+  // A question added: its label and the remaining step are handed back, the value they replace said gone; a new warning is told.
+  const asked = compose(store, { turn: turn.id, questions: [{ short: '색', text: '색을 바꿀까요', origin: 'secretary', options: [{ text: '예' }, { text: '아니오' }] }], next: { steps: [{ text: '남은 질문에 답해 주세요: A' }] } });
+  assert.ok(asked.ok, asked.text);
+  assert.match(asked.text, /새 알림:\n- \[JSON\] next에 넣은 "남은 질문에 답해 주세요" 단계는 뺐다/);
+  assert.match(asked.text, /바뀐 프로그램 값\(답에 그대로 쓴다\):\n- 질문 알파벳: A\(색\)\n- 다음 행동 및 순서 1번: 남은 질문에 답해 주세요: A\(색\)\n- 없어짐: 남은 질문 없음/);
+  assert.ok(asked.text.length < first.text.length + 80, `${asked.text.length} vs ${first.text.length}`);
+});
+
 // ---- the Stop hook ------------------------------------------------------------------------------------------------------
 
 // 없으면 놓치는 실수: 통과한 JSON의 질문 알파벳·선택지·추천 근거 줄·비서 판단 줄·다음 행동 단계를 빠뜨린 답을 Stop 훅이 놓치거나, 말만 바꾼 답을 걸어 헛알림이 난다.
@@ -312,7 +343,7 @@ test('stop compare: the pieces of the passed fields an answer leaves out, wordin
 
 // [늘 남김] 없으면 놓치는 실수: Stop 훅이 턴을 막거나(통과한 JSON과 어긋난 답, 도구를 안 거친 답), 어긋난 답·도구를 안 거친 답을 알림·실수 기록에서
 // 놓친다. 서브에이전트·도구 서버 오류 턴·훅이 턴을 주지 않은 세션에는 compose-missing을 걸지 않는다.
-test('stop: never sends a turn back; an answer leaving out passed pieces is caught, one made without the tool is caught', () => {
+test('stop: never sends a turn back; an answer leaving out passed pieces is caught, one made without the tool is caught', async () => {
   const store = testStore();
   const draft = '**결론**\n\n설명이에요.\n\n다음 행동 및 순서: 없음';
   const view = (v: Partial<ComposeView>) => () => ({ called: true, refused: 0, turnId: 't-1', draft: { id: 7, markdown: draft }, ...v });
@@ -329,6 +360,14 @@ test('stop: never sends a turn back; an answer leaving out passed pieces is caug
   assert.deepEqual(own.composed, { draftId: 7, same: false });
   assert.deepEqual(own.findings, []);
   assert.deepEqual(checks(run('s2b', 'I polished it into English, which the checks still catch.', {})), ['english:block']);
+  // From passed fields the checks the pass held already are not run again (a pick without a basis line is compose-mismatch's
+  // to tell, from the fields); only those the fields cannot see (language, how paths are written).
+  const noBasis = '**결론이에요**\n\nA. 이대로 갈까요?\n1. 예 (추천)\n2. 기타 (직접 입력)\n\n다음 행동 및 순서: 없음';
+  assert.deepEqual(checks(run('s2d', noBasis, {})), []);
+  assert.deepEqual(checks(run('s2e', noBasis, { draft: undefined })), ['compose-unpassed:warn', 'recommend-basis:block']);
+  const { ANSWER_CHECKS } = await import('../src/mistake-guards/answer-check-table.ts');
+  const covered = Object.entries(ANSWER_CHECKS as Record<string, { covered?: string }>).filter(([, c]) => c.covered).map(([id]) => id).sort();
+  assert.deepEqual(covered, ['basis-old-form', 'basis-unopened', 'dependent-question', 'invented-word', 'recommend-basis', 'report-judgment']);
   // Leaving out passed pieces: caught, told on the next prompt, recorded; the turn still ends.
   const thin = run('s2c', '**결론**', { missing: ['질문 C(저장 위치) 줄', '"다음 행동 및 순서" 줄'] });
   assert.deepEqual(checks(thin), ['compose-mismatch:block']);
@@ -350,6 +389,12 @@ test('stop: never sends a turn back; an answer leaving out passed pieces is caug
   assert.equal(hits.filter((g) => g.check === 'compose-back-check').length, 2);
   assert.equal(hits.filter((g) => g.check === 'compose-back-json').length, 1);
   assert.equal(store.listMistakes().filter((m) => /compose-refused|compose-back/.test(m.group_name)).length, 0);
+  // list_mistakes: counted by name under the hooks' catches, never as a warning waiting to be set right.
+  const { guardSections } = await import('../src/mcp/mistake-tools.ts');
+  const shown = guardSections(store).join('\n');
+  assert.match(shown, /마감 도구 거절\(compose-refused, 횟수만\): 2번/);
+  assert.match(shown, /마감 도구 거절 뒤 돌아간 곳\(확인하고 다시\)\(compose-back-check/);
+  assert.ok(!store.warnPrecision('2000-01-01T00:00:00Z').some((r) => /^compose-(refused|back-)/.test(r.check)));
 });
 
 // [늘 남김] 없으면 놓치는 실수: 통과한 칸으로 쓴 답이 대화 기록에 저장되지 않거나, 칸이 대화 줄과 이어지지 않거나, 같은 글이 DB에 두 벌 남거나, 끝난 턴이 열린 채 남는다(대화 저장).
@@ -454,9 +499,134 @@ test('seen list: numbered from the window, the answer tool\'s own calls left out
   assert.equal(list.reportReceived, true);
   assert.ok(!list.entries.some((e) => e.input.includes('secret.ts')), 'the answer tool\'s input is no source');
   assert.match(listText(list), /\[t1\] Read [^\n]*exists\.txt 10-20[^\n]*\[t3\] Agent "조사" \[보고\]/);
+  // A refusal not about sources carries no list (each result was told its number as it came back); one about sources does.
   const r = compose(store, { turn: turn.id, done: [{ kind: 'commit', text: '커밋', ref: 'dead9999' }] });
   assert.match(r.text, /커밋 dead9999이 이 턴 도구 출력에 없다/);
-  assert.match(r.text, /출처 번호 목록[^]*\[t4\] PowerShell git log/);
+  assert.ok(!r.text.includes('출처 번호 목록'), r.text);
+  const s = compose(store, { turn: turn.id, sections: [{ blocks: [{ p: { text: '설정에 있어요', sure: 'checked', sources: [{ seen: 't1', lines: '30-40' }] } }] }] });
+  assert.match(s.text, /출처 번호 목록[^]*\[t4\] PowerShell git log/);
+});
+
+// 없으면 놓치는 실수: 웹 페이지를 대신 읽는 서브에이전트(web-fetch)의 결과를 보고로 세어, 비서가 낸 질문에 "비서 판단" 줄을 요구한다.
+test('seen list: a web-fetch subagent is a page read, not a report', async () => {
+  const { seenList } = await import('../src/answer-compose/seen-list.ts');
+  const lines = (type: string) => [
+    line({ type: 'user', message: { role: 'user', content: '문서 읽어 줘' } }),
+    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: 'Agent', input: { subagent_type: type, description: '문서 읽기', prompt: 'https://example.com 읽어' } }] } }),
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w1', content: '페이지 요약: 설정 이름은 X다' }] } }),
+  ];
+  assert.equal(seenList(lines('web-fetch')).reportReceived, false);
+  assert.equal(seenList(lines('general-purpose')).reportReceived, true);
+});
+
+// 없으면 놓치는 실수: 업무 상태만 본 get_work를 보고로 세어 relay·report_cross_checked를 요구하거나(마감 도구와 Stop 훅 모두), 보고서를 실은 get_work를 놓친다.
+// 또는 run-job 이름이 든 파일을 읽기만 한 명령($p='…run-job-result.ts'; ReadAllText)을 보고로 세고, 실제로 스크립트를 돌린 명령은 놓친다.
+test('seen list: get_work is a report only with the work session\'s report; a shell call is one only when it runs the script', async () => {
+  const { seenList } = await import('../src/answer-compose/seen-list.ts');
+  const { runsReportCommand } = await import('../src/mistake-guards/seen-sources.ts');
+  const call = (name: string, input: object, result: string) => [
+    line({ type: 'user', message: { role: 'user', content: '업무 어때?' } }),
+    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'g1', name, input }] } }),
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'g1', content: [{ type: 'text', text: result }] }] } }),
+  ];
+  const details = call('mcp__secretary__get_work', { id: 3 }, '#3 [진행] 소개 페이지\n이력(최근 1개):\n  2026-12-04 10:00 시작');
+  const report = call('mcp__secretary__get_work', { id: 3 }, '#3 [진행] 소개 페이지\n--- REPORT.md ---\n# 보고\n끝났어요');
+  // The answer tool's list and the Stop hook read it by one walk (mistake-guards/transcript-window.ts).
+  assert.equal(seenList(details).reportReceived, false);
+  assert.equal(seenList(details).entries[0].kind, 'opened');
+  assert.equal(seenList(report).reportReceived, true);
+  // Running the script, in each shape the rules use, is a report; reading a file whose name has it is not.
+  for (const c of [
+    String.raw`scripts\run-job\wait-job.ps1 -Id 7`,
+    'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/worker/start-worker.ps1 -Folder w',
+    String.raw`& "C:\s\bin\wait-job.ps1" -Id 7`,
+    String.raw`powershell -File "C:\a b\scripts\worker\worker-logs.ps1" -Id 2`,
+    String.raw`pwsh -Command "& 'C:\s\bin\run-job.ps1' -Id 3"`,
+    'MSYS_NO_PATHCONV=1 bin/wait-job.ps1 -Id 4',
+    String.raw`cd C:\s; .\scripts\run-job\run-job.ps1 -PromptFile a.txt -Detach`,
+    'node src/cli.ts worker-status',
+  ])
+    assert.equal(runsReportCommand(c), true, c);
+  for (const c of [
+    String.raw`$p='src\workspace\run-job-result.ts'; [IO.File]::ReadAllText($p)`,
+    'grep -n Detach scripts/run-job/run-job.ps1',
+    String.raw`Get-Content scripts\run-job\run-job.ps1 | Select-Object -First 20`,
+    'git log -- scripts/run-job/run-job.ps1',
+    String.raw`ls C:\ai\workspaces\_run-job-home\output`,
+    `node -e "console.log('run-job.ps1')"`,
+    'powershell -File scripts/other.ps1 run-job.ps1',
+    'node src/cli.ts stats',
+  ])
+    assert.equal(runsReportCommand(c), false, c);
+  const read = call('PowerShell', { command: String.raw`$p='src\workspace\run-job-result.ts'; [IO.File]::ReadAllText($p)` }, 'export function x() {}');
+  assert.equal(seenList(read).reportReceived, false);
+});
+
+// 없으면 놓치는 실수: 도구 결과에 붙이는 출처 번호가 마감 도구가 대조하는 번호와 어긋나거나(동시 호출, 훅 안내·알림, 번호 훅 자신의 줄,
+// 압축 뒤), 서브에이전트·마감 도구 호출에도 번호를 붙이거나, 출처 문제 거절이 앞 턴 목록을 늘 다시 싣는다.
+test('number hook: each result is told the number the list checks it by; the hook\'s own line is no entry; the earlier turns\' list only when a wrong source needs it', async () => {
+  const { seenList, readSeenList, numberNote, listText } = await import('../src/answer-compose/seen-list.ts');
+  const { runNumberHook } = await import('../src/answer-compose/seen-number-hook.ts');
+  const dir = tempDir('compose-number-');
+  const transcript = path.join(dir, 't.jsonl');
+  const use = (ids: string[], name = 'PowerShell') => line({ type: 'assistant', message: { role: 'assistant', content: ids.map((id) => ({ type: 'tool_use', id, name, input: { command: `echo ${id}` } })) } });
+  const result = (id: string) => line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `out ${id}` }] } });
+  const hook = (event: string, content: string[], toolUseID = 'x') => line({ type: 'attachment', attachment: { type: 'hook_additional_context', content, hookEvent: event, toolUseID } });
+  const write = (lines: string[]) => fs.writeFileSync(transcript, lines.join('\n') + '\n');
+  const told = async (id: string) => runNumberHook({ transcript_path: transcript, tool_use_id: id, tool_name: 'PowerShell' }, { tries: 1 });
+  // An earlier turn, then this turn: the prompt hook's text, two calls side by side, a repeat note merged with a number line.
+  const lines = [
+    line({ type: 'user', message: { role: 'user', content: '앞 질문' } }),
+    use(['p1']),
+    result('p1'),
+    hook('PostToolUse', ['[출처 t1]'], 'p1'),
+    line({ type: 'user', message: { role: 'user', content: '이번 질문' } }),
+    hook('UserPromptSubmit', ['<secretary-memory>기억</secretary-memory>']),
+    use(['k1', 'k2']),
+    result('k1'),
+    hook('PostToolUse', ['[출처 t3] · 앞서 온 안내·알림: [t2] 훅 안내 secretary-memory'], 'k1'),
+    result('k2'),
+    hook('PostToolUse', ['[반복 작업 알림] 같은 조작을 10번', '[출처 t4]'], 'k2'),
+    use(['k3']),
+    result('k3'),
+    use(['c1'], COMPOSE_TOOL),
+  ];
+  write(lines);
+  const list = readSeenList(transcript)!;
+  assert.deepEqual(list.entries.map((e) => `${e.id}:${e.tool}`), ['t1:PowerShell', 't2:훅 안내', 't3:PowerShell', 't4:PowerShell', 't5:훅 안내', 't6:PowerShell']);
+  assert.equal(list.entries[4].result, '[반복 작업 알림] 같은 조작을 10번', 'the merged note keeps the other hook\'s words only');
+  assert.equal(await told('k1'), '[출처 t3] · 앞서 온 안내·알림: [t2] 훅 안내 secretary-memory');
+  assert.equal(await told('k2'), '[출처 t4]');
+  assert.match(await told('k3'), /^\[출처 t6\] · 앞서 온 안내·알림: \[t5\] 훅 안내 \[반복 작업 알림\]/);
+  for (const e of list.entries.filter((x) => x.toolUseId)) assert.ok(numberNote(list, e.toolUseId!).startsWith(`[출처 ${e.id}]`), e.id);
+  // No line for the answer tool's own call, a subagent's, or a call the transcript lacks.
+  assert.equal(await runNumberHook({ transcript_path: transcript, tool_use_id: 'c1', tool_name: COMPOSE_TOOL }, { tries: 1 }), '');
+  assert.equal(await runNumberHook({ transcript_path: transcript, tool_use_id: 'k3', tool_name: 'PowerShell', agent_id: 'a1' }, { tries: 1 }), '');
+  assert.equal(await told('nope'), '');
+  // A call line written a moment after the hook starts is found on a later read.
+  setTimeout(() => fs.appendFileSync(transcript, `${use(['k4'])}\n`), 30);
+  assert.match(await runNumberHook({ transcript_path: transcript, tool_use_id: 'k4', tool_name: 'PowerShell' }, { tries: 5, waitMs: 40 }), /^\[출처 t7\]/);
+  // After a compaction the numbers begin again: the first call says so, the next does not.
+  write([...lines, line({ type: 'system', subtype: 'compact_boundary' }), line({ type: 'user', message: { role: 'user', content: '요약' } }), use(['m1']), result('m1'), use(['m2'])]);
+  assert.match(await told('m1'), /^\[출처 t1\] · \(압축 뒤라 번호를 t1부터 다시 매겼다/);
+  assert.equal(await told('m2'), '[출처 t2]');
+  // The refusal's list: this turn's entries; the earlier turns' only when asked.
+  const two = seenList(lines);
+  assert.match(listText(two), /이 턴: \[t3\][^\n]*\n이 턴 안내·알림: \[t2\][^\n]*\n앞 턴: 1개/);
+  assert.match(listText(two, 40), /앞 턴\(최근 1개\): \[t1\] PowerShell echo p1/);
+  const store = testStore();
+  write(lines);
+  const turn = startTurn(store, 'nh', '이번 질문', transcript);
+  const cite = (seen: string, lines?: string) => compose(store, { turn: turn.id, sections: [{ blocks: [{ p: { text: '출력이 그래요', sure: 'checked', sources: [{ seen, ...(lines ? { lines } : {}) }] } }] }] });
+  const thisTurn = cite('t3', '5-9');
+  assert.ok(!thisTurn.ok && /출처 번호 목록/.test(thisTurn.text) && !/앞 턴\(최근/.test(thisTurn.text), thisTurn.text);
+  const earlier = cite('t1', '5-9');
+  assert.ok(!earlier.ok && /앞 턴\(최근 1개\): \[t1\]/.test(earlier.text), earlier.text);
+  const missing = cite('t99');
+  assert.ok(!missing.ok && /앞 턴\(최근 1개\)/.test(missing.text), missing.text);
+  // Registered for every tool's result and failure (the hook itself skips the answer tool).
+  const settings = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, '.claude', 'settings.json'), 'utf8')) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>> };
+  for (const ev of ['PostToolUse', 'PostToolUseFailure']) assert.ok(settings.hooks[ev].some((h) => !h.matcher && h.hooks.some((x) => x.command.includes('seen-number-hook.ts'))), ev);
 });
 
 // 없으면 놓치는 실수: 확인 안 됨·짐작으로 열 수 있는 자료를 넘기거나, 보고만 출처로 둔 항목을 "확인함"으로 전하거나, 표 칸·세부 항목·결론으로
@@ -503,21 +673,33 @@ test('compose holes: unable, guess, relay, claims in every field, support, judgm
   assert.ok(at(p({ text: '설정이 그래요', sure: 'unchecked', unable: { what: { file: locked }, why: { kind: 'tool_failed', detail: '권한 거부', seen: 't2' } } })).ok);
   refused(p({ text: '바뀔 거예요', sure: 'guess' }), /no_source\(확인할 자료가 원래 없는 까닭\)/);
   // Every field the answer shows is a claim: a table's cell, an option's detail.
-  refused({ sections: [{ blocks: [{ table: { head: ['항목', '상태'], rows: [['서버', '설치됨']] } }] }] }, /table\[0\]\[1\]: 지금 상태를 말하는 글/);
+  refused({ sections: [{ blocks: [{ table: { head: ['항목', '상태'], rows: [['서버', '설치됨']] } }] }] }, /s1\.1 표 1행 2칸: 지금 상태를 말하는 글/);
   refused({ questions: [{ short: '방법', text: '어떻게 할까요', origin: 'secretary', options: [{ text: '이것', details: ['이미 켜져 있어요'] }, { text: '저것' }] }] }, /details\[0\]: 지금 상태를 말하는 글/);
   // The conclusion names what it rests on.
   refused({ support: undefined }, /\[JSON\] conclusion이 기대는 항목을 support에 번호로[^\n]*r1\.c1/);
   refused({ support: ['s9.1'] }, /support의 "s9\.1": 없는 항목/);
+  // A list's block number alone names its items with sure; a list with none is refused as such.
+  const listed = { sections: [{ blocks: [{ list: ['그냥 설명', { text: '둘', sure: 'guess', no_source: '써 봐야 앎' }] }, { list: ['설명만'] }] }] } as Partial<ComposeInput>;
+  assert.ok(at({ ...listed, support: ['s1.1'] }).ok);
+  assert.ok(at({ ...listed, support: ['s1.1.2'] }).ok);
+  refused({ ...listed, support: ['s1.2'] }, /support의 "s1\.2": sure를 단 항목이 없는 목록이다/);
+  refused({ ...listed, support: ['s1.1.1'] }, /support의 "s1\.1\.1": sure를 단 문단·목록 항목이 아니다/);
   // A report question's judgment has sources that stand.
   refused({ questions: [{ short: '보고', text: '이대로 갈까요', origin: 'report', judgment: { text: '같음', sources: [{ seen: 't9' }] }, options: [{ text: '예' }, { text: '아니오' }] }] }, /judgment: 출처가 맞지 않는다/);
   // A hash a tool never showed, a push never run.
   refused({ conclusion: '커밋 fe12ab34로 넣었어요.' }, /fe12ab34가 이 대화의 도구 출력에 없다/);
   assert.ok(at({ conclusion: '커밋 abc1234로 넣었어요.' }).ok);
   refused({ sections: [{ blocks: [{ p: '그리고 push했어요.' }] }] }, /git push를 돌린 기록이 없다/);
+  // A guess may show a downside on an option not recommended.
+  assert.ok(at({ questions: [{ short: '방법', text: '어떻게 할까요', origin: 'secretary', options: [{ text: '이것' }, { text: '저것', basis: { kind: 'guess', no_source: '써 봐야 앎' } }] }] }).ok);
   // Labels: a new question's is the next free one or an open one asked again; settled takes open ones only.
   refused({ questions: [{ label: 'Z', short: '방법', text: '어떻게 할까요', origin: 'secretary', options: [{ text: '이것' }, { text: '저것' }] }] }, /label Z은 다음 빈 알파벳/);
   assert.ok(at({ questions: [{ label: 'A', short: '알림 시각', text: '알림 시각을 바꿀까요', origin: 'secretary', options: [{ text: '예' }, { text: '아니오' }] }] }).ok);
-  refused({ settled: [{ label: 'Q', why: '필요 없음' }] }, /settled의 Q은 열린 질문이 아니다/);
+  // The old settled field is no field of the schema: read as open_questions' close, where a label not open is refused.
+  const old = parseComposeInput({ ...BASE, settled: [{ label: 'q', why: '필요 없음' }] });
+  assert.ok(old.success && !('settled' in old.data), JSON.stringify(old));
+  assert.deepEqual(old.data.open_questions, [{ label: 'Q', do: 'close', why: '필요 없음' }]);
+  refused(old.data, /open_questions\[0\]\(Q\): Q은 열린 질문이 아니다/);
   // Started and left running, no wait: told only.
   assert.match(at({ next: 'none' }).text, /알림[^]*이 턴에 띄운 일[^\n]*기다리기 단계\(wait\)가 없다/);
   // An earlier turn's id is refused.
@@ -534,6 +716,50 @@ test('schema: a wrong shape names the field and a right shape', () => {
   assert.ok(!r.success && r.error.issues.some((i) => i.path[0] === 'next' && /바른 모양: "none" 또는 \{ "steps"/.test(i.message)), JSON.stringify(!r.success && r.error.issues));
   const s = parseComposeInput({ conclusion: '결론', next: 'none', sections: [{ blocks: [{ p: { text: 'x', sure: 'maybe' } }] }] });
   assert.ok(!s.success && s.error.issues.some((i) => /바른 모양/.test(i.message)));
+});
+
+// 없으면 놓치는 실수: 거절문·근거 원문·칸 모양 오류가 sections 자리를 0부터 세는 sections[0].blocks[1].list[3]로 말해, 1부터 세는 support 번호(s1.2.4)와 어긋난다.
+test('section places: refusals and shape errors name a section\'s place from 1, as support does', async () => {
+  const { sectionPlace, blockRef } = await import('../src/answer-compose/schema.ts');
+  const { fieldPath } = await import('../src/answer-compose/answer-file.ts');
+  assert.equal(blockRef(0, 1, 3), 's1.2.4');
+  assert.equal(sectionPlace(['sections', 0, 'blocks', 1, 'list', 3]), 's1.2.4');
+  assert.equal(sectionPlace(['sections', 1, 'blocks', 0, 'table', 'rows', 0, 1]), 's2.1 표 1행 2칸');
+  assert.equal(sectionPlace(['sections', 0, 'blocks', 2, 'sub', 0, 1]), 's1.3.1 아래 2');
+  assert.equal(sectionPlace(['questions', 0]), undefined);
+  const bad = parseComposeInput({ conclusion: '결론', next: 'none', sections: [{ blocks: [{ p: 'a' }, { list: ['x', { text: 'y', sure: 'maybe' }] }] }] });
+  assert.ok(!bad.success && bad.error.issues.some((i) => fieldPath(i.path).startsWith('s1.2')), JSON.stringify(!bad.success && bad.error.issues.map((i) => i.path)));
+  assert.equal(fieldPath(['questions', 0, 'options', 1]), 'questions[0].options[1]');
+});
+
+// 없으면 놓치는 실수: 상황판이 "(#1234)"·"(#1234, 날짜)" 모양으로 보여 준 대화 번호를 출처로 달면 "search_log로 본 적이 없다"로 거절되거나, 거꾸로 도구 결과에 그렇게 적힌 아무 번호나 본 것으로 통과한다.
+test('evidence: a row the situation board named in brackets is seen; the same form in a tool result is not', async () => {
+  const { seenList } = await import('../src/answer-compose/seen-list.ts');
+  const { EvidenceIndex } = await import('../src/answer-compose/evidence.ts');
+  const board = '<secretary-board>\n- 사용자의 마지막 말:\n  - (#900101) "알림 바꿔 줘"\n- 비서의 마지막 답 (#900102, 2026-12-04 05:47):\n</secretary-board>';
+  const lines = [
+    line({ type: 'attachment', attachment: { type: 'hook_additional_context', hookEvent: 'UserPromptSubmit', content: [board] } }),
+    line({ type: 'user', message: { role: 'user', content: '이어서 해 줘' } }),
+    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x1', name: 'PowerShell', input: { command: 'type notes.txt' } }] } }),
+    line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x1', content: '메모 (#900103) 참고' }] } }),
+  ];
+  const ev = new EvidenceIndex({ list: seenList(lines), injectedIds: new Set(), userTexts: [] });
+  assert.equal(ev.problem({ log: 900101 }), '');
+  assert.equal(ev.problem({ log: 900102 }), '');
+  assert.match(ev.problem({ log: 900103 }), /search_log로 본 적이 없다/);
+  assert.match(ev.problem({ log: 900104 }), /search_log로 본 적이 없다/);
+});
+
+// 없으면 놓치는 실수: 여러 칸이 함께 쓰는 정의(출처·글·못 연 이유 등)가 도구 스키마에 칸마다 통째로 풀려, 세션 시작과 압축 뒤마다 스키마가 두 배로 실린다.
+test('schema: the shared pieces are written once under definitions and referred to', async () => {
+  const { z } = await import('zod');
+  const { toJsonSchemaCompat } = await import('@modelcontextprotocol/sdk/server/zod-json-schema-compat.js');
+  const { COMPOSE_SHAPE } = await import('../src/answer-compose/schema.ts');
+  const json = toJsonSchemaCompat(z.object(COMPOSE_SHAPE), { strictUnions: true, pipeStrategy: 'input' }) as { definitions?: Record<string, unknown> };
+  assert.deepEqual(Object.keys(json.definitions ?? {}).sort(), ['Basis', 'Source', 'Text', 'Unable', 'What', 'Why']);
+  const text = JSON.stringify(json);
+  assert.ok(text.length < 35_000, `inputSchema ${text.length} chars`);
+  assert.match(text, /"\$ref":"#\/definitions\/Source"/);
 });
 
 // 없으면 놓치는 실수: 스키마가 사용자 답 항목(handled)에도 nothing_to_keep을 받아 비서가 그 까닭을 적었다가 검사에서 거절당하거나,
@@ -987,8 +1213,10 @@ test('open questions: each one open at the turn\'s start is kept, closed or defe
   assert.ok(kept.ok, kept.text);
   assert.notEqual(store.getMemory(made)!.valid_to, null);
   assert.match(kept.text, /남은 질문에 답해 주세요: A\(알림 시각\), D\(글꼴\), E\(순서\)$/m);
-  // The old settled field is read as close.
-  const legacy = await call([keepA, deferD], { settled: [{ label: 'C', why: '말로 답함' }] });
+  // An answer file with the old settled field (no field of the schema now) is read with it as a close, not refused.
+  const parsed = parseComposeInput({ ...base, open_questions: [keepA, deferD], settled: [{ label: 'C', why: '말로 답함' }] });
+  assert.ok(parsed.success, JSON.stringify(parsed));
+  const legacy = await composeWithMemory(store, parsed.data, { ...deps, search: null });
   assert.ok(legacy.ok, legacy.text);
   assert.match(legacy.text, /남은 질문에 답해 주세요: A\(알림 시각\), E\(순서\)$/m);
 });
@@ -1068,12 +1296,12 @@ test('bare labels: an earlier question named without its meaning warns; other ca
   const keepA = [{ label: 'A', do: 'keep' as const, why: '답을 기다림' }];
   const r = compose(store, { turn: turn.id, open_questions: keepA, sections: [{ blocks: [{ p: 'A는 그대로 둘게요.' }] }] });
   assert.ok(r.ok, r.text);
-  assert.match(r.text, /알림:[^]*\[JSON\] 글 칸에 질문 알파벳을 뜻 없이 썼다: sections\[0\]\.blocks\[0\] "A는 그대로[^"]*"[^\n]*"A\(알림 시각\)"/);
+  assert.match(r.text, /알림:[^]*\[JSON\] 글 칸에 질문 알파벳을 뜻 없이 썼다: s1\.1 "A는 그대로[^"]*"[^\n]*"A\(알림 시각\)"/);
   const fine = compose(store, { turn: turn.id, open_questions: keepA, sections: [{ blocks: [{ p: 'A(알림 시각)는 그대로 둘게요.' }] }] });
   assert.ok(fine.ok && !/뜻 없이/.test(fine.text), fine.ok ? fine.text : '');
 });
 
-// 없으면 놓치는 실수: 통과 글에 추천 근거·확인함 주장의 출처 원문이 붙지 않거나(비서가 원문을 다시 보지 않음), 무효 기억을 근거로 쓴 것이 드러나지 않거나,
+// 없으면 놓치는 실수: 통과 글에 추천 근거·확인함 주장의 출처 원문이 붙지 않거나(비서가 원문을 다시 보지 않음), 대화에 이미 있는 도구 결과를 여러 줄 다시 싣거나, 무효 기억을 근거로 쓴 것이 드러나지 않거나,
 // 같은 출처가 여러 번 붙거나, 거절 글에도 붙어 회전마다 길어지거나, 80줄 한도를 넘는다.
 test('source quotes: a pass ends with each source\'s own words beside its claims, once each, within the limit; a refusal has none', async () => {
   const { sourceQuotes, QUOTE_LINES_TOTAL } = await import('../src/answer-compose/source-quotes.ts');
@@ -1127,20 +1355,31 @@ test('source quotes: a pass ends with each source\'s own words beside its claims
   assert.ok(part.length > 0 && r.text.trimEnd().endsWith(part.trimEnd()), 'at the end of the pass');
   // The recommendation's basis first; the lines its range names; an ended memory says what replaced it; the user's line; the row's start.
   const lines = part.split('\n');
-  assert.match(lines[1], /^- \[t1\] 12~14줄 [^\n]*a\.ts 10-39 ← A 선택지 1 근거 "설정 12~14줄이 아침 9시예요" · A 선택지 2 근거/);
-  assert.deepEqual(lines.slice(2, 5), ['    12\t내용 12', '    13\t내용 13', '    14\t내용 14']);
+  // A numbered source is only its pairs with the claims, by their place (the conversation holds the whole result).
+  assert.equal(lines[1], '- [t1] 12~14줄 ← A 선택지 1 근거 · A 선택지 2 근거');
+  assert.ok(!part.includes('내용 12') && !part.includes('a.ts'), 'no line or label of a numbered source');
   assert.match(part, new RegExp(`기억 #${old} ← [^\\n]*\\n    무효\\(대체 #${now}\\): 알림은 아침 9시에 온다\\.`));
   assert.match(part, /사용자 말 "저녁 8시가 좋아요" ← [^\n]*\n    알림 시각은 저녁 8시가 좋아요\. 그리고 나머지는/);
-  assert.match(part, /\[t2\] PowerShell git log --oneline -1 ← A 선택지 2 근거[^\n]*\n    abc1234 알림 시각 고침/);
-  assert.match(part, new RegExp(`대화 #${row} ← sections\\[0\\]\\.blocks\\[0\\] "대화에서[^\\n]*\\n    \\[user\\] 알림 시각은 저녁 8시가`));
+  assert.match(part, /^- \[t2\] ← A 선택지 2 근거$/m);
+  assert.ok(!part.includes('abc1234'), 'a command source shows none of its output');
+  // A memory, a row and the user's words keep their excerpt, and their claims by place and words (from 1: s1.1).
+  assert.match(part, new RegExp(`대화 #${row} ← s1\\.1 "대화에서[^\\n]*\\n    \\[user\\] 알림 시각은 저녁 8시가`));
   assert.equal(part.split('[t1] 12~14줄').length - 1, 1, 'a source shown once');
   // A refusal carries none (fixed each round, it would grow every time).
   const refused = compose(store, { ...input, review: undefined });
   assert.ok(!refused.ok && !refused.text.includes('근거 원문'), refused.text);
+  // A pass made again in the same turn quotes only the claims an earlier pass did not: a new or changed one.
+  const again = compose(store, input);
+  assert.ok(again.ok, again.text);
+  assert.ok(!again.text.includes('근거 원문'), 'nothing new to quote: no part at all');
+  const changed = compose(store, { ...input, sections: [{ blocks: [{ p: { text: '대화에서 저녁 8시라고 하셨어요', sure: 'checked', sources: [{ log: row }, { memory: now }] } }] }] });
+  assert.ok(changed.ok, changed.text);
+  assert.match(changed.text, /근거 원문\(새로 생기거나 바뀐 주장만, 앞 통과에서 본 2개는 뺌\):\n- 대화 #\d+ ← s1\.1 "대화에서 저녁 8시라고/);
+  assert.ok(!changed.text.includes('[t1] 12~14줄'), 'the unchanged basis is not quoted again');
   // Within the limit: many long sources end with how many were left.
   const list = seenList(fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean));
   const evidence = new EvidenceIndex({ list, injectedIds: new Set(), userTexts: [] });
-  const many = { ...BASE, sections: [{ blocks: Array.from({ length: 12 }, (_, i) => ({ p: { text: `주장 ${i}`, sure: 'checked' as const, sources: [{ seen: 't1', lines: `${10 + i}-${21 + i}` }] } })) }] } as ComposeInput;
+  const many = { ...BASE, sections: [{ blocks: Array.from({ length: 120 }, (_, i) => ({ p: { text: `주장 ${i}`, sure: 'checked' as const, sources: [{ seen: 't1', lines: `${10 + i}-${21 + i}` }] } })) }] } as ComposeInput;
   const q = sourceQuotes(many, [], { evidence, memory: () => undefined, log: () => undefined });
   assert.ok(q.length - 1 <= QUOTE_LINES_TOTAL, String(q.length));
   assert.match(q.at(-1)!, /^- 더 있음 \d+개/);
@@ -1253,4 +1492,268 @@ test('children done: a work whose last open row closed this turn is a turn item,
   const r3 = compose(store, { turn: t3.id });
   assert.ok(r3.ok, r3.text);
   assert.deepEqual(readTurn(store, t3.id)?.items ?? [], []);
+});
+// ---- one table of rules for the answer tool and the Stop hook (answer-rules.ts) ------------------------------------------
+
+// 없으면 놓치는 실수: 마감 도구가 쓰는 줄(추천 표시·근거 줄·비서 판단 줄·조건부 질문 줄)과 Stop 훅이 읽는 줄이 어긋나, 통과한 답을 그대로 써도
+// Stop 훅이 근거 없는 추천·못 연 이유 없음·비서 판단 없음·딸린 질문·JSON과 어긋남으로 건다.
+test('rules: what the pass renders, the Stop hook reads back as right, whatever the basis kind', async () => {
+  const { renderAnswer } = await import('../src/answer-compose/render.ts');
+  const { unbackedPicks, readBases, questionsWithoutJudgment, dependentQuestions, inventedWordsIn } = await import('../src/mistake-guards/answer-checks.ts');
+  const input = {
+    ...BASE,
+    questions: [
+      { short: '저장 위치', text: '어디에 둘까요', origin: 'report', judgment: { text: '담당자 추천과 같음', sources: [{ memory: 1 }] }, options: [{ text: '노트 폴더', recommended: true, basis: { kind: 'unable', what: { thing: '다른 PC 폴더' }, why: { kind: 'try_to_know', detail: '열어 봐야 안다' } } }, { text: '기억에만', basis: { kind: 'guess', no_source: '취향' } }] },
+      { short: '이름', text: '이름은 무엇으로 할까요', origin: 'secretary', depends_on: { label: 'A', option: 1 }, options: [{ text: '날짜', recommended: true, basis: { kind: 'checked', text: '폴더가 날짜로 되어 있다', sources: [{ memory: 1 }] } }, { text: '주제' }] },
+    ],
+  } as ComposeInput;
+  const md = renderAnswer(input, { labels: ['A', 'B'], remaining: [], roots: { aiRoot: AI, otherPcRoot: null, phoneRoot: null } });
+  assert.match(md, /^B\(A가 1일 때만\)\. 이름은 무엇으로 할까요\?$/m);
+  assert.deepEqual(unbackedPicks(md), []);
+  assert.deepEqual(readBases(md), []);
+  assert.deepEqual(questionsWithoutJudgment(md), ['B']);
+  assert.deepEqual(dependentQuestions(md), []);
+  assert.deepEqual(missingFromAnswer(md, input, ['A', 'B'], []), []);
+  // The condition left off the line: compose-mismatch tells it.
+  assert.deepEqual(missingFromAnswer(md.replace('B(A가 1일 때만).', 'B.'), input, ['A', 'B'], []), ['B의 조건 표시("B(A가 1일 때만)")']);
+  // A made-up word in an unable basis's words: the pass warns as the Stop hook's deciding lines would catch.
+  const store = testStore();
+  const { addInventedWords } = await import('../src/mistake-guards/invented-words.ts');
+  addInventedWords(store, ['자리표']);
+  const withWord = { ...input, questions: [{ ...input.questions![0], options: [{ ...input.questions![0].options[0], basis: { kind: 'unable', what: { thing: '자리표 파일' }, why: { kind: 'try_to_know', detail: '열어 봐야 안다' } } }, input.questions![0].options[1]] }] } as ComposeInput;
+  const r = composeAnswer(store, withWord, deps);
+  assert.ok(r.ok, r.text);
+  assert.match(r.text, /풀이 없는 지어낸 말이 있다: 자리표/);
+  assert.deepEqual(inventedWordsIn(renderAnswer(withWord, { labels: ['A'], remaining: [], roots: { aiRoot: AI, otherPcRoot: null, phoneRoot: null } }), ['자리표']).map((w) => w.word), ['자리표']);
+});
+
+// ---- conditional questions (depends_on) -------------------------------------------------------------------------------
+
+// 없으면 놓치는 실수: 다른 질문의 답에 기대는 질문을 같은 답에서 물을 때 조건을 칸으로 받지 않아, 글("A1이면")로만 기대거나 없는 질문·선택지를
+// 조건으로 적어도 통과하고, 질문 줄에 조건이 빠져 사용자가 조건 없는 질문으로 읽는다.
+test('conditional questions: depends_on names a question of the answer and its option; words leaning without it are refused', () => {
+  const store = testStore();
+  const a = { short: '저장 위치', text: '어디에 둘까요', origin: 'secretary' as const, options: [{ text: '노트 폴더' }, { text: '기억에만' }] };
+  const b = { short: '이름', text: '이름은 무엇으로 할까요', origin: 'secretary' as const, options: [{ text: '날짜' }, { text: '주제' }] };
+  const ok = compose(store, { questions: [a, { ...b, depends_on: { label: 'A', option: 1 } }] });
+  assert.ok(ok.ok, ok.text);
+  assert.match(ok.text, /조건부 질문 줄 머리\(그대로 쓴다\): B\(A가 1일 때만\)\. …\?/);
+  assert.match((ok as { markdown: string }).markdown, /^B\(A가 1일 때만\)\. 이름은/m);
+  // The question itself, an option the question lacks (or its "기타"), a label neither asked here nor open.
+  assert.match(compose(store, { questions: [a, { ...b, depends_on: { label: 'B', option: 1 } }] }).text, /depends_on이 이 질문 자신\(B\)/);
+  assert.match(compose(store, { questions: [a, { ...b, depends_on: { label: 'A', option: 3 } }] }).text, /선택지 3번이 질문 A에 없다/);
+  // Leaning in words alone: refused, to write the condition.
+  const leaning = compose(store, { questions: [a, { ...b, options: [{ text: 'A1이면 날짜' }, { text: '주제' }] }] });
+  assert.equal(leaning.ok, false);
+  assert.match(leaning.text, /같은 답의 질문 A의 답에 기댄다[^\n]*depends_on에 \{ "label": "A", "option": 선택지 번호/);
+  assert.ok(compose(store, { questions: [a, { ...b, options: [{ text: 'A1이면 날짜' }, { text: '주제' }], depends_on: { label: 'A', option: 1 } }] }).ok);
+  // The old bare-label depends_on: sent back with the right shape.
+  const old = parseComposeInput({ ...BASE, questions: [a, { ...b, depends_on: 'A' }] });
+  assert.equal(old.success, false);
+  assert.match(JSON.stringify(old.error?.issues), /depends_on[^]*바른 모양: \{ \\"label\\": \\"A\\", \\"option\\": 1 \}/);
+});
+
+// 없으면 놓치는 실수: 앞 질문이 다른 선택지로 답해졌는데 조건부 질문이 열린 채 남아 다음 답이 그 질문을 계속 묻거나, 기타(직접 입력)·말로
+// 답해 조건을 가릴 수 없는데 프로그램이 닫아 버리거나, 앞 질문 없이 조건부 질문만 답한 것을 알리지 않는다.
+test('conditional questions: an answer that misses the condition closes it (and those leaning on it); words or 기타 leave it to the secretary', () => {
+  const at = new Date().toISOString();
+  const shape = (label: string, dependsOn?: { label: string; option: number }) => ({ label, short: label, text: `${label} 질문`, options: ['하나', '둘'], recommended: null, origin: 'secretary', ...(dependsOn ? { dependsOn } : {}) });
+  const def = (l: string, dependsOn?: { label: string; option: number }) => ({ text: `${l}. ${l} 질문? 1. 하나 2. 둘`, session: 'cq', at, logId: 900010, shape: shape(l, dependsOn) });
+  const fresh = () => {
+    const store = testStore();
+    writeOpenQuestionState(store, { lastLogId: 0, open: ['A', 'B', 'C', 'D'], defs: { A: def('A'), B: def('B', { label: 'A', option: 1 }), C: def('C', { label: 'B', option: 2 }), D: def('D') } });
+    return store;
+  };
+  // A answered 2: B (A가 1일 때만) closes, and C leaning on B with it; D stays. The turn's block says so and lists neither.
+  let store = fresh();
+  const block = turnNotice(store, 'cq', 'a2');
+  assert.deepEqual(readOpenQuestionState(store)!.open, ['A', 'D']);
+  assert.match(block, /\[조건부 질문\] B\(A가 1일 때만\): A를 2번으로 답해 조건이 안 맞아 프로그램이 닫았다/);
+  assert.match(block, /\[조건부 질문\] C\(B가 2일 때만\): 기대는 질문 B가 조건 안 맞음으로 닫혀/);
+  assert.ok(!/^- B\(|^- C\(/m.test(block));
+  // A answered 1: the condition is met, B stays open, nothing told.
+  store = fresh();
+  assert.ok(!/조건부 질문/.test(turnNotice(store, 'cq', 'a1')));
+  assert.deepEqual(readOpenQuestionState(store)!.open, ['A', 'B', 'C', 'D']);
+  // A answered with "기타 (직접 입력)" (3) or in words: the program cannot tell, B stays for the secretary.
+  store = fresh();
+  assert.match(turnNotice(store, 'cq', 'a3 직접 정할게'), /B\(A가 1일 때만\): A를 기타\(직접 입력\)로 답해 조건을 프로그램이 가릴 수 없다/);
+  assert.deepEqual(readOpenQuestionState(store)!.open, ['A', 'B', 'C', 'D']);
+  store = fresh();
+  assert.match(turnNotice(store, 'cq', 'a - 상황 봐서요'), /B\(A가 1일 때만\): A를 말로 답해/);
+  // B answered while A is still open: taken, its condition to check.
+  store = fresh();
+  const early = turnNotice(store, 'cq', 'b1');
+  assert.match(early, /B\(A가 1일 때만\): A가 아직 답이 없는데 B에 답했다/);
+  assert.match(early, /\[사용자 답\] B1/);
+});
+
+// 없으면 놓치는 실수: 새 세션이 질문 알파벳을 다시 붙일 때 조건부 질문의 조건이 옛 알파벳을 가리켜, 앞 질문의 답으로 닫지 못한다.
+test('conditional questions: a new session relabels the condition with the questions', async () => {
+  const { carryOverQuestions } = await import('../src/store/open-questions.ts');
+  const store = testStore();
+  const at = new Date().toISOString();
+  const shape = { label: 'H', short: 'H', text: 'H 질문', options: ['하나', '둘'], recommended: null, origin: 'secretary', dependsOn: { label: 'G', option: 1 } };
+  writeOpenQuestionState(store, { lastLogId: 0, open: ['G', 'H'], defs: { G: { text: 'G. G 질문? 1. 하나 2. 둘', session: 'old', at, logId: 900011 }, H: { text: 'H(G가 1일 때만). H 질문? 1. 하나 2. 둘', session: 'old', at, logId: 900011, shape } } });
+  carryOverQuestions(store, 'new');
+  assert.deepEqual(readOpenQuestionState(store)!.defs.B.shape?.dependsOn, { label: 'A', option: 1 });
+  // One whose question is no longer open loses its condition: its old letter may name another carried question now.
+  const other = testStore();
+  writeOpenQuestionState(other, { lastLogId: 0, open: ['H', 'K'], defs: { H: { text: 'H(G가 1일 때만). H 질문? 1. 하나 2. 둘', session: 'old', at, logId: 900011, shape }, K: { text: 'K. K 질문? 1. 하나', session: 'old', at, logId: 900012 } } });
+  carryOverQuestions(other, 'new');
+  assert.equal(readOpenQuestionState(other)!.defs.A.shape?.dependsOn, undefined);
+});
+
+// 없으면 놓치는 실수: 조건에 선택지를 하나만 받아, "A가 1이나 2일 때만" 묻는 질문을 둘로 나눠 묻거나, 여럿을 받더라도 줄 머리·Stop 대조·닫기
+// 판정 가운데 하나가 첫 선택지만 보고 2번 답에 질문을 닫는다.
+test('conditional questions: a condition of several options is asked, rendered, compared and settled by every one of them', async () => {
+  const { renderAnswer } = await import('../src/answer-compose/render.ts');
+  const store = testStore();
+  const a = { short: '저장 위치', text: '어디에 둘까요', origin: 'secretary' as const, options: [{ text: '노트 폴더' }, { text: '기억에만' }, { text: '둘 다' }] };
+  const b = { short: '이름', text: '이름은 무엇으로 할까요', origin: 'secretary' as const, options: [{ text: '날짜' }, { text: '주제' }] };
+  const ok = compose(store, { questions: [a, { ...b, depends_on: { label: 'A', option: [1, 3] } }] });
+  assert.ok(ok.ok, ok.text);
+  assert.match(ok.text, /조건부 질문 줄 머리\(그대로 쓴다\): B\(A가 1이나 3일 때만\)\. …\?/);
+  assert.match(compose(store, { questions: [a, { ...b, depends_on: { label: 'A', option: [2, 4] } }] }).text, /선택지 4번이 질문 A에 없다/);
+  // A list of one is the number itself.
+  assert.match(compose(store, { questions: [a, { ...b, depends_on: { label: 'A', option: [2] } }] }).text, /B\(A가 2일 때만\)\. …\?/);
+  const input = { ...BASE, questions: [a, { ...b, depends_on: { label: 'A', option: [1, 2] } }] } as ComposeInput;
+  const md = renderAnswer(input, { labels: ['A', 'B'], remaining: [], roots: { aiRoot: AI, otherPcRoot: null, phoneRoot: null } });
+  assert.match(md, /^B\(A가 1이나 2일 때만\)\. 이름은 무엇으로 할까요\?$/m);
+  assert.deepEqual(missingFromAnswer(md, input, ['A', 'B'], []), []);
+  assert.deepEqual(missingFromAnswer(md.replace('B(A가 1이나 2일 때만).', 'B(A가 1일 때만).'), input, ['A', 'B'], []), ['B의 조건 표시("B(A가 1이나 2일 때만)")']);
+  // Settled: 2 meets it (stays open), 3 does not (closed as condition-unmet).
+  const at = new Date().toISOString();
+  const fresh = () => {
+    const s = testStore();
+    const shape = (label: string, dependsOn?: { label: string; option: number | number[] }) => ({ label, short: label, text: `${label} 질문`, options: ['하나', '둘', '셋'], recommended: null, origin: 'secretary', ...(dependsOn ? { dependsOn } : {}) });
+    writeOpenQuestionState(s, { lastLogId: 0, open: ['A', 'B'], defs: { A: { text: 'A. A 질문?', session: 'mo', at, logId: 900013, shape: shape('A') }, B: { text: 'B(A가 1이나 2일 때만). B 질문?', session: 'mo', at, logId: 900013, shape: shape('B', { label: 'A', option: [1, 2] }) } } });
+    return s;
+  };
+  let s = fresh();
+  assert.ok(!/조건부 질문/.test(turnNotice(s, 'mo', 'a2')));
+  assert.deepEqual(readOpenQuestionState(s)!.open, ['A', 'B']);
+  s = fresh();
+  assert.match(turnNotice(s, 'mo', 'a3'), /\[조건부 질문\] B\(A가 1이나 2일 때만\): A를 3번으로 답해 조건이 안 맞아 프로그램이 닫았다/);
+  assert.equal(readOpenQuestionState(s)!.closed?.B?.reason, 'condition-unmet');
+});
+
+// [늘 남김] 없으면 놓치는 실수: 조건이 안 맞아 닫은 조건부 질문을 'not-in-list'(비서가 뺀 것)로 남기거나, 그 질문의 답을 기다리던 할 일이
+// 오지 않을 답을 끝없이 기다린다(비서에게 알리지 않는다).
+test('conditional questions: one closed because its condition is unmet keeps condition-unmet, and a to-do waiting on it is told', async () => {
+  const { dueNotice } = await import('../src/todo-summary/todo-summary.ts');
+  const { questionUnmet } = await import('../src/store/open-questions.ts');
+  const store = testStore();
+  const at = new Date().toISOString();
+  const shape = (label: string, dependsOn?: { label: string; option: number }) => ({ label, short: label, text: `${label} 질문`, options: ['하나', '둘'], recommended: null, origin: 'secretary', ...(dependsOn ? { dependsOn } : {}) });
+  writeOpenQuestionState(store, { lastLogId: 0, open: ['A', 'B'], defs: { A: { text: 'A. A 질문?', session: 'cu', at, logId: 900014, shape: shape('A') }, B: { text: 'B(A가 1일 때만). B 질문?', session: 'cu', at, logId: 900014, shape: shape('B', { label: 'A', option: 1 }) } } });
+  const todo = store.remember({ kind: 'action', content: 'B 답을 받으면 이름을 정한다.', tags: ['비서', '할 일'] }).id;
+  store.setAction(todo, { owner: 'secretary', condition: { kind: 'question_answered', value: '900014:B' }, by: 'secretary' });
+  assert.equal(dueNotice(store, 'cu'), '', 'nothing to tell while B is open');
+  turnNotice(store, 'cu', 'a2');
+  const row = store.db.prepare("SELECT close_reason FROM session_questions WHERE label = 'B' AND state = 'closed'").get() as { close_reason: string };
+  assert.equal(row.close_reason, 'condition-unmet');
+  assert.equal(questionAnswered(store, '900014:B'), false, 'no answer came');
+  assert.equal(questionUnmet(store, '900014:B'), true);
+  assert.equal(questionUnmet(store, '900014:A'), false);
+  assert.match(dueNotice(store, 'cu'), new RegExp(`#${todo} [^\\n]*조건이 안 맞아 닫힘`));
+});
+
+// 없으면 놓치는 실수: 앞 질문이 사용자 답 없이(비서가 닫음·보류, 7일 지남, 대화 지움) 닫혔는데 거기 기댄 조건부 질문이 열린 채 남아, 오지 않을
+// 조건을 기다리며 계속 묻거나, 닫혔다는 것을 비서에게 알리지 않는다.
+test('conditional questions: one whose question left without an answer closes with it, and the next turn tells it once', async () => {
+  const { dropQuestionsFrom } = await import('../src/store/open-questions.ts');
+  const shape = (label: string, dependsOn?: { label: string; option: number }) => ({ label, short: label, text: `${label} 질문`, options: ['하나', '둘'], recommended: null, origin: 'secretary', ...(dependsOn ? { dependsOn } : {}) });
+  const setUp = (at = new Date().toISOString(), logs: [number, number] = [900015, 900016]) => {
+    const store = testStore();
+    writeOpenQuestionState(store, {
+      lastLogId: 0,
+      open: ['A', 'B', 'C'],
+      defs: {
+        A: { text: 'A. A 질문?', session: 'cc', at, logId: logs[0], shape: shape('A') },
+        B: { text: 'B(A가 1일 때만). B 질문?', session: 'cc', at, logId: logs[1], shape: shape('B', { label: 'A', option: 1 }) },
+        C: { text: 'C(B가 2일 때만). C 질문?', session: 'cc', at, logId: logs[1], shape: shape('C', { label: 'B', option: 2 }) },
+      },
+    });
+    return store;
+  };
+  // The secretary closed A (left out of the remaining step) but kept B and C: both close as condition-unmet.
+  let store = setUp();
+  say(store, 'cc', 'assistant', '결론이에요.\n\n다음 행동 및 순서:\n1. 남은 질문에 답해 주세요: B(이름), C(색)');
+  updateOpenQuestions(store, 'cc');
+  let state = readOpenQuestionState(store)!;
+  assert.deepEqual(state.open, []);
+  assert.deepEqual([state.closed?.A?.reason, state.closed?.B?.reason, state.closed?.C?.reason], ['not-in-list', 'condition-unmet', 'condition-unmet']);
+  const block = turnNotice(store, 'cc', '다음');
+  assert.match(block, /\[조건부 질문\] B\(A가 1일 때만\): 기대는 질문 A가 답 없이 닫혀\(비서가 닫거나 보류함\)/);
+  assert.match(block, /\[조건부 질문\] C\(B가 2일 때만\): 기대는 질문 B가 조건 안 맞음으로 닫혀/);
+  closeTurn(store, 'cc');
+  assert.ok(!/조건부 질문/.test(turnNotice(store, 'cc', '또')), 'told once');
+  // A answered by the user: B and C are settleConditions' (by the pick), never closed here.
+  store = setUp();
+  say(store, 'cc', 'user', 'a1');
+  say(store, 'cc', 'assistant', '결론이에요.\n\n다음 행동 및 순서:\n1. 남은 질문에 답해 주세요: B(이름), C(색)');
+  updateOpenQuestions(store, 'cc');
+  assert.deepEqual(readOpenQuestionState(store)!.open, ['B', 'C']);
+  // A expired with B asked later (still young): B closes with it.
+  store = testStore();
+  const old = new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString();
+  writeOpenQuestionState(store, { lastLogId: 0, open: ['A', 'B'], defs: { A: { text: 'A. A 질문?', session: 'cc', at: old, logId: 900015, shape: shape('A') }, B: { text: 'B(A가 1일 때만). B 질문?', session: 'cc', at: new Date().toISOString(), logId: 900016, shape: shape('B', { label: 'A', option: 1 }) } } });
+  say(store, 'cc', 'assistant', '짧은 설명이에요.');
+  updateOpenQuestions(store, 'cc');
+  state = readOpenQuestionState(store)!;
+  assert.deepEqual([state.closed?.A?.reason, state.closed?.B?.reason], ['expired', 'condition-unmet']);
+  assert.match(turnNotice(store, 'cc', '다음'), /B\(A가 1일 때만\): 기대는 질문 A가 답 없이 닫혀\(7일 지나 저절로 닫힘\)/);
+  // The talk that asked A deleted: B (asked in a kept row) goes with it.
+  store = setUp();
+  assert.deepEqual(dropQuestionsFrom(store, [900015]), ['A']);
+  state = readOpenQuestionState(store)!;
+  assert.deepEqual(state.open, []);
+  assert.deepEqual([state.closed?.A?.reason, state.closed?.B?.reason, state.closed?.C?.reason], ['purged', 'condition-unmet', 'condition-unmet']);
+  assert.match(turnNotice(store, 'cc', '다음'), /B\(A가 1일 때만\): 기대는 질문 A가 답 없이 닫혀\(물은 대화를 지움\)/);
+});
+
+// 없으면 놓치는 실수: 비서가 앞 질문을 닫거나 보류하고 거기 기댄 조건부 질문은 keep으로 적으면, 마감 도구가 그 질문을 남은 질문 단계에 그대로
+// 실어 물을 수 없는 질문을 다시 묻게 하거나, Stop 훅이 빠진 그 질문을 not-in-list로 닫아 까닭이 어긋나고 다음 턴에 또 알린다.
+test('conditional questions: kept while the question it leans on is closed or deferred, the answer tool closes it too, as the Stop hook does', () => {
+  const shape = (label: string, dependsOn?: { label: string; option: number }) => ({ label, short: label, text: `${label} 질문`, options: ['하나', '둘'], recommended: null, origin: 'secretary', ...(dependsOn ? { dependsOn } : {}) });
+  for (const doA of ['close', 'defer'] as const) {
+    const store = testStore();
+    const at = new Date().toISOString();
+    writeOpenQuestionState(store, {
+      lastLogId: 0,
+      open: ['A', 'B', 'C', 'D'],
+      defs: {
+        A: { text: 'A. A 질문?', session: 'gw', at, logId: 900017, shape: shape('A') },
+        B: { text: 'B(A가 1일 때만). B 질문?', session: 'gw', at, logId: 900017, shape: shape('B', { label: 'A', option: 1 }) },
+        C: { text: 'C(B가 2일 때만). C 질문?', session: 'gw', at, logId: 900017, shape: shape('C', { label: 'B', option: 2 }) },
+        D: { text: 'D. 색을 바꿀까요?', session: 'gw', at, logId: 900017, shape: shape('D') },
+      },
+    });
+    const keep = (label: string) => ({ label, do: 'keep' as const, why: '답을 기다림' });
+    const a = doA === 'close' ? { label: 'A', do: 'close' as const, why: '필요 없어짐' } : { label: 'A', do: 'defer' as const, why: '지금 일과 이어지지 않음', condition: '글꼴 작업을 다시 시작할 때' };
+    const r = compose(store, { open_questions: [a, keep('B'), keep('C'), keep('D')] });
+    assert.ok(r.ok, r.text);
+    assert.match(r.text, /조건부 질문 B도 함께 닫음\(앞 질문 A를 닫아서\)/);
+    assert.match(r.text, /조건부 질문 C도 함께 닫음\(앞 질문 B를 닫아서\)/);
+    assert.match(r.text, /다음 행동 및 순서 1번: 남은 질문에 답해 주세요: D\(색을 바꿀까요\)$/m);
+    // The answer as passed goes out: the Stop hook closes B and C as condition-unmet (not not-in-list), told no more.
+    say(store, 'gw', 'assistant', r.ok ? r.markdown : '');
+    updateOpenQuestions(store, 'gw');
+    const state = readOpenQuestionState(store)!;
+    assert.deepEqual(state.open, ['D']);
+    assert.deepEqual([state.closed?.A?.reason, state.closed?.B?.reason, state.closed?.C?.reason], ['not-in-list', 'condition-unmet', 'condition-unmet']);
+    assert.ok(!/조건부 질문/.test(turnNotice(store, 'gw', '다음')), 'the pass told it: the next turn does not again');
+  }
+});
+
+// 없으면 놓치는 실수: 턴 안내가 열린 질문마다 keep·close·defer 풀이를 통째로 다시 실어, 도구 설명과 같은 글이 매 턴 컨텍스트를 채운다.
+test('turn notice: the open questions line keeps the letters and the three words; what they do is in the tool description only', async () => {
+  const store = testStore();
+  writeOpenQuestionState(store, { lastLogId: 0, open: ['A'], defs: { A: { text: 'A. 색을 바꿀까요? 1. 예 2. 아니오', session: 'tn', at: new Date().toISOString(), logId: 900012 } } });
+  const block = turnNotice(store, 'tn', '안녕');
+  assert.match(block, /열린 질문\(1개[^\n]*open_questions[^\n]*keep·close·defer\):\n- A\(#900012에서 물음\) 색을 바꿀까요\?/);
+  assert.ok(!/필요 없어짐|나중에 다시 물음/.test(block));
+  const { COMPOSE_SHAPE } = await import('../src/answer-compose/schema.ts');
+  assert.match(COMPOSE_SHAPE.open_questions.description ?? '', /keep[^]*close[^]*defer[^]*condition/);
 });

@@ -47,7 +47,7 @@
 
 판정 순서: 상태 코드 → 확정 문구 → JSON·피드 → LOGIN → JS_SHELL → 의심 문구(CHALLENGE?) → FRAME_SHELL → BLOCKED → EMPTY → TOO_SMALL → SUSPECT → OK.
 
-JS_SHELL·FRAME_SHELL·BLOCKED·EMPTY·TOO_SMALL에서는 최종 주소가 알려진 사이트(Reddit, X, 유튜브, GitHub, HN, arXiv, 위키백과, 네이버 블로그 등)면 `next` 맨 앞에 "먼저 공개 경로: …"로 `alt`의 공개 경로 1~2개를 붙인다(예: Reddit → `https://www.reddit.com/r/ClaudeAI.rss`). `judge`로 저장 파일을 볼 때는 `--url`을 줘야 붙는다.
+JS_SHELL·FRAME_SHELL·BLOCKED·EMPTY·TOO_SMALL에서는 최종 주소가 알려진 사이트(Reddit, X, 유튜브, GitHub, HN, arXiv, 위키백과, 네이버 블로그 등)면 `next` 맨 앞에 "먼저 공개 경로: …"로 `alt`의 공개 경로 1~2개를 붙인다(예: Reddit → `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=ClaudeAI&limit=10&sort=desc`). `judge`로 저장 파일을 볼 때는 `--url`을 줘야 붙는다.
 - **SUSPECT**: Akamai `_abck` 쿠키 값에 `~-1~`가 있으면 센서가 안 풀린 상태다. 본문이 원하는 내용인지 눈으로 확인한다.
 
 크기는 글자 수가 아니라 **바이트**로 잰다(한글은 글자당 3바이트).

@@ -521,7 +521,49 @@ const MIGRATIONS: Migration[] = [
   // 2026-12-01 (the user's calls): the situation board is made from the DB when shown, and the tag boundary checks are
   // done; their stored state goes (migrateBoardAndTagChecks).
   (db) => migrateBoardAndTagChecks(db),
+  // 2026-12-04 (the user's calls): a conditional question closed because its condition can no longer be met keeps that
+  // reason, 'condition-unmet', apart from one the closing list left out (migrateQuestionCloseReasons).
+  (db) => migrateQuestionCloseReasons(db),
+  // 2026-12-04 (the user's call): measurement rows nothing writes or reads any more go (migrateOldUsageRows).
+  (db) => migrateOldUsageRows(db),
 ];
+
+/**
+ * usage_log events of finished measurements: nothing in the code writes or reads them now (a semantic-search trial, and
+ * how long the old situation board's model was waited for). Their rows only took room.
+ */
+export const OLD_USAGE_EVENTS = ['semantic_trial', 'board_wait'];
+
+/** Migration 33. The usage_log rows of OLD_USAGE_EVENTS go; every other row stays as it is. */
+function migrateOldUsageRows(db: DatabaseSync): void {
+  db.prepare('DELETE FROM usage_log WHERE event IN (SELECT value FROM json_each(?))').run(JSON.stringify(OLD_USAGE_EVENTS));
+}
+
+/**
+ * Migration 32. session_questions.close_reason's CHECK list gets 'condition-unmet' (store/open-questions.ts CLOSE_REASONS):
+ * a conditional question closed because the question it leans on was answered with another option, or left the list
+ * without an answer, was kept as 'not-in-list' before, as if the secretary's closing list had left it out. The table is
+ * made again from its own statement (every column, constraint and default as it is) with only that list changed, every
+ * row and id kept, its index made again, and the next id goes on from where it was. Rows already closed stay as they are.
+ */
+function migrateQuestionCloseReasons(db: DatabaseSync): void {
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_questions'").get() as { sql: string };
+  const old = "CHECK (close_reason IN ('answered', 'not-in-list', 'expired', 'purged'))";
+  if (!table.sql.includes(old)) throw new Error('migration 32: session_questions.close_reason CHECK not found in its statement');
+  const made = table.sql
+    .replace(/^CREATE TABLE\s+"?session_questions"?/i, 'CREATE TABLE session_questions_v32')
+    .replace(old, "CHECK (close_reason IN ('answered', 'not-in-list', 'expired', 'purged', 'condition-unmet'))");
+  const extras = db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'session_questions' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all() as Array<{ sql: string }>;
+  const cols = (db.prepare('PRAGMA table_info(session_questions)').all() as Array<{ name: string }>).map((c) => `"${c.name}"`).join(', ');
+  const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'session_questions'").get() as { seq: number } | undefined;
+  db.exec(made);
+  db.exec(`INSERT INTO session_questions_v32 (${cols}) SELECT ${cols} FROM session_questions ORDER BY id`);
+  db.exec('DROP TABLE session_questions');
+  db.exec('ALTER TABLE session_questions_v32 RENAME TO session_questions');
+  for (const e of extras) db.exec(e.sql);
+  db.exec("DELETE FROM sqlite_sequence WHERE name IN ('session_questions', 'session_questions_v32')");
+  db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'session_questions', max(coalesce(max(id), 0), ?) FROM session_questions").run(seq?.seq ?? 0);
+}
 
 /**
  * The meta keys of the situation board's model rewrite (2026-12-01, the user's call: the program makes the board from the

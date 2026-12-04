@@ -24,8 +24,8 @@ import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { NO_MODEL_ENV } from '../core/no-model-calls.ts';
 import { scriptPath, USAGE_DIR } from '../core/paths.ts';
-import { pidAlive } from '../core/windows-process.ts';
-import { featureOn, readFeatures } from '../core/features.ts';
+import { exitWhenGone, pidAlive } from '../core/windows-process.ts';
+import { featureEnabled } from '../core/features.ts';
 import { FEATURE } from '../core/names.ts';
 import { failureWait, readFailure, recordFailure, refreshFile } from './usage-files.ts';
 import { readProviders } from './provider-usage.ts';
@@ -130,8 +130,7 @@ export class UsagePoller {
 
 /** Whether the feature is on in this copy's features.json (on without the file, like every feature). */
 export function pollOn(root = PROJECT_ROOT): boolean {
-  const f = (readFeatures(root) ?? []).find((x) => x.id === FEATURE_ID);
-  return !f || featureOn(f);
+  return featureEnabled(FEATURE_ID, root);
 }
 
 /**
@@ -185,11 +184,7 @@ export function runUsagePoll(parent?: number, o: { root?: string; usageDir?: str
   const lock = lockFile(o.usageDir);
   if (!claimLock(lock)) return 'running';
   process.on('exit', () => releaseLock(lock));
-  if (parent) {
-    setInterval(() => {
-      if (!pidAlive(parent)) process.exit(0);
-    }, 5000);
-  }
+  if (parent) exitWhenGone(parent, 5000);
   new UsagePoller({
     names: () => checkedReadable(root),
     run: (name) => runUsageScript(name, root),
@@ -201,6 +196,17 @@ export function runUsagePoll(parent?: number, o: { root?: string; usageDir?: str
   return 'started';
 }
 
+/**
+ * Why usage-query.ps1 failed, for the failure record and the log: its own first error line (stderr, else its output), then the
+ * exit or the timeout. execFile's message alone starts with "Command failed: <the command line>", which says nothing of the cause.
+ */
+export function usageScriptError(e: Error & { killed?: boolean; code?: unknown }, stdout = '', stderr = ''): Error {
+  const first = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
+  const how = e.killed ? '시간 초과로 끊음' : typeof e.code === 'number' ? `종료 코드 ${e.code}` : first(e.message);
+  const cause = first(stderr) || first(stdout);
+  return new Error(cause ? `${cause} (${how})` : how);
+}
+
 /** The real reading: usage-query.ps1 for one provider, without a window, at most 3 minutes. Never in tests (the no-model mark). */
 export function runUsageScript(name: string, root = PROJECT_ROOT): Promise<void> {
   if (process.env[NO_MODEL_ENV]) return Promise.reject(new Error('테스트 중에는 사용량을 실제로 조회하지 않음'));
@@ -209,8 +215,8 @@ export function runUsageScript(name: string, root = PROJECT_ROOT): Promise<void>
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath('usageQuery', root), '-Provider', name],
       { timeout: 180_000, windowsHide: true, maxBuffer: 1 << 20 },
-      (e, out) => {
-        if (e) return reject(e);
+      (e, out, err) => {
+        if (e) return reject(usageScriptError(e, out, err));
         if (/사용량을 읽지 못했어요|시간 초과|조회 안 됨|없는 공급자/.test(out)) return reject(new Error(out.trim().split('\n')[0]));
         resolve();
       },

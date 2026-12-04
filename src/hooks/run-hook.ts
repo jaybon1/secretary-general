@@ -17,7 +17,7 @@ import { addGuardWarnings, recordGuardMistakes, stopGuard, type StopVerdict } fr
 import { checkPendingQuotes, missingQuoteWarning } from '../memory/source-quote.ts';
 import { catchUpTranscripts } from '../log/catch-up.ts';
 import { ingestTranscript } from '../log/ingest-transcript.ts';
-import { readRememberedIds } from '../log/turn-memories.ts';
+import { rememberedIds } from '../log/turn-memories.ts';
 import { purgeHook } from '../log/purge.ts';
 import { notifyAfterStop } from '../phone-push/ntfy.ts';
 import { sessionSetup } from '../setup/setup-check.ts';
@@ -27,7 +27,7 @@ import { promptNotices } from './prompt-notices.ts';
 import { allowServerStart } from '../semantic-search/client.ts';
 import { sessionStartContext } from './session-start.ts';
 import { clearNothingNext, consolidateLineShown, noteNothingNext } from '../memory/consolidate-notice.ts';
-import { readLastTurn } from '../mistake-guards/last-turn.ts';
+import { lastTurn, turnTailLines, type Turn } from '../mistake-guards/last-turn.ts';
 import { calendarSettings, spawnCalendarFetch, usedCalendarTools } from '../todo-summary/calendar.ts';
 import { hookErrorNotice, noteHookError } from '../core/hook-errors.ts';
 import { composeView } from '../answer-compose/stop-compare.ts';
@@ -41,18 +41,35 @@ interface HookInput {
   hook_event_name?: string;
   /** SessionStart: startup | resume | clear | compact */
   source?: string;
-  /** Stop: the model is already going on because a Stop hook sent the turn back. */
-  stop_hook_active?: boolean;
   /** Set when the hook fires inside a subagent. */
   agent_id?: string;
 }
 
+/**
+ * The transcript's end (mistake-guards/last-turn.ts turnTailLines, up to 8 MB), read once for the Stop hook's readers: the
+ * answer checks' last turn, the memories the turn saved, the calendar's tools. null when there is no transcript or it
+ * cannot be read (each reader then has nothing, as when it read the file itself). The file does not change during the hook.
+ */
+function transcriptTail(transcriptPath: string | undefined): () => string[] | null {
+  let lines: string[] | null | undefined;
+  return () => {
+    if (lines === undefined) {
+      try {
+        lines = transcriptPath ? turnTailLines(transcriptPath) : null;
+      } catch {
+        lines = null;
+      }
+    }
+    return lines;
+  };
+}
+
 /** The answer checks (mistake-guards/stop-guard.ts); a failure in them never keeps the turn from being logged. */
-function guardedStop(store: Store, input: HookInput): StopVerdict {
+function guardedStop(store: Store, input: HookInput, tail: () => string[] | null): StopVerdict {
   try {
     // The answer tool (feature answer-compose): its last draft for the turn is what the answer is compared with.
     const sessionId = input.session_id;
-    return stopGuard(store, input, sessionId && composeOn() ? { compose: (turn) => composeView(store, sessionId, turn) } : {});
+    return stopGuard(store, input, { tail, ...(sessionId && composeOn() ? { compose: (turn: Turn) => composeView(store, sessionId, turn) } : {}) });
   } catch (err) {
     process.stderr.write(`[secretary] answer check failed: ${(err as Error).message}\n`);
     noteHookError('stop', err, 'answer-check', { session: input.session_id });
@@ -174,13 +191,14 @@ export async function runHook(name: string): Promise<void> {
       }
       case 'stop': {
         // The answer checks first: they only tell and record, never send the turn back (the user's call 2026-11-28).
-        const verdict = guardedStop(store, input);
+        const tail = transcriptTail(input.transcript_path);
+        const verdict = guardedStop(store, input, tail);
         // The answer's first line to the phone (feature 'phone-push'), first: a detached sender posts it, nothing waits here.
         notifyAfterStop(input, verdict);
         if (input.transcript_path && fs.existsSync(input.transcript_path)) ingestTranscript(store, input.transcript_path);
         if (input.session_id) {
           // Only what this session's own remember calls saved (another session's, or the consolidation's, is not this turn's).
-          if (input.transcript_path) store.linkTurnMemories(input.session_id, readRememberedIds(input.transcript_path));
+          if (input.transcript_path) store.linkTurnMemories(input.session_id, rememberedIds(tail() ?? []));
           // Decisions saved this turn now have their row: their quotes of the user's words are looked up, and one found in
           // no user message is told on the next prompt (memory/source-quote.ts).
           try {
@@ -241,7 +259,8 @@ export async function runHook(name: string): Promise<void> {
             if (calendar.keyFile) {
               // The turn's tools as the answer checks recorded them (turn_tools), else read from the transcript.
               const [turn] = verdict.turnUuid ? store.turnTools({ sessionId: input.session_id, limit: 1 }) : [];
-              const tools = turn && turn.turn_uuid === verdict.turnUuid ? turn.tools : input.transcript_path && fs.existsSync(input.transcript_path) ? (readLastTurn(input.transcript_path)?.tools ?? []) : [];
+              const lines = turn && turn.turn_uuid === verdict.turnUuid ? null : tail();
+              const tools = turn && turn.turn_uuid === verdict.turnUuid ? turn.tools : lines ? lastTurn(lines).tools : [];
               if (usedCalendarTools(tools)) spawnCalendarFetch(calendar);
             }
           } catch (err) {

@@ -26,23 +26,12 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task|mcp__(?!secretary__|claude-code-remote__).*",
         "hooks": [
           {
             "type": "command",
             "shell": "bash",
-            "command": "node \"$CLAUDE_PROJECT_DIR/src/mistake-guards/pre-tool-hook.ts\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|PowerShell|mcp__(?!secretary__|claude-code-remote__).*",
-        "hooks": [
-          {
-            "type": "command",
-            "shell": "bash",
-            "command": "node \"$CLAUDE_PROJECT_DIR/src/outward-gate/hook.ts\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/src/hooks/pre-tool.ts\"",
             "timeout": 15
           }
         ]
@@ -73,12 +62,23 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell|Read|Write|WebFetch|mcp__(?!secretary__).*",
         "hooks": [
           {
             "type": "command",
             "shell": "bash",
-            "command": "node \"$CLAUDE_PROJECT_DIR/src/mistake-guards/repeat-hook.ts\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/src/answer-compose/seen-number-hook.ts\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "node \"$CLAUDE_PROJECT_DIR/src/answer-compose/seen-number-hook.ts\"",
             "timeout": 10
           }
         ]

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { tempDir, write } from './helpers.ts';
-import { fixSkillLinks, formatSkillLinkFix, SKILL_LINK_DIRS, skillLayout, skillLinkProblems, skillNames } from '../src/workspace/skill-links.ts';
+import { fixSkillLinks, formatSkillLinkFix, skillLayout, skillLinkProblems } from '../src/workspace/skill-links.ts';
 
 const isLink = (root: string, rel: string) => fs.lstatSync(path.join(root, ...rel.split('/'))).isSymbolicLink();
 const read = (root: string, rel: string) => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
@@ -26,8 +26,6 @@ function folder(): string {
 
 test('skills are real folders in .agents/skills; .claude/skills is one link to it, made by one command', () => {
   const root = folder();
-  assert.deepEqual(skillNames(root), ['delegate', 'grill']);
-  assert.deepEqual(SKILL_LINK_DIRS, ['.claude/skills', '.agents/skills']);
   assert.deepEqual(skillLinkProblems(skillLayout(root)), ['링크 없음: .claude/skills', '.gitignore에 스킬 링크 줄 없음']);
   // --dry-run changes nothing.
   const dry = fixSkillLinks(root, { dryRun: true });

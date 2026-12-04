@@ -4,7 +4,7 @@
  * or the server keeps restarting without connecting; the user mostly uses the secretary from a phone, where the server
  * only shows as offline, with no reason.
  *
- *   node scripts/phone-push/server-alert.ts --state <file> --server <name> --problem login|restart-loop [--exit-code <n>]
+ *   node scripts/phone-push/server-alert.ts --state <file> --server <name> --problem login|restart-loop [--minutes <n>] [--exit-code <n>]
  *   node scripts/phone-push/server-alert.ts --state <file> --clear login|restart-loop|all
  *
  * Once per stuck state: the state file (one per server, beside its log) keeps the problem last sent, and the same problem
@@ -25,9 +25,6 @@ import { readJsonStrict } from '../../src/core/json-file.ts';
 
 export const SERVER_PROBLEMS = ['login', 'restart-loop'] as const;
 export type ServerProblem = (typeof SERVER_PROBLEMS)[number];
-/** How long the server may keep restarting without connecting before the window calls restart-loop (remote-server.ps1 uses the same). */
-export const RESTART_LOOP_MINUTES = 15;
-
 interface AlertState {
   problem: ServerProblem;
   at: string;
@@ -42,12 +39,12 @@ function readState(file: string): AlertState | null {
   }
 }
 
-/** What the phone gets for a problem of server `server`. */
-export function serverNotice(server: string, problem: ServerProblem, exitCode?: string): Notice {
+/** What the phone gets for a problem of server `server`. `minutes`: how long it kept restarting (remote-server.ps1 passes its own value). */
+export function serverNotice(server: string, problem: ServerProblem, exitCode?: string, minutes?: string): Notice {
   const message =
     problem === 'login'
       ? `${server} 서버가 멈췄어요: Claude 로그인이 풀렸어요. 이 PC에서 새 터미널을 열고 claude auth login을 실행해 주세요(로그인하면 5분 안에 서버가 다시 켜져요).`
-      : `${server} 서버가 ${RESTART_LOOP_MINUTES}분 넘게 연결되지 못하고 다시 켜지기를 되풀이해요${exitCode ? `(마지막 종료 코드 ${exitCode})` : ''}. 서버 기록을 봐 주세요: scripts\\remote-server\\server-control.ps1 -Action log`;
+      : `${server} 서버가 ${minutes ? `${minutes}분 넘게 ` : ''}연결되지 못하고 다시 켜지기를 되풀이해요${exitCode ? `(마지막 종료 코드 ${exitCode})` : ''}. 서버 기록을 봐 주세요: scripts\\remote-server\\server-control.ps1 -Action log`;
   return { title: server, message };
 }
 
@@ -64,7 +61,13 @@ export interface AlertDeps {
 }
 
 /** One problem: sent when it is not the one already sent, and then kept in the state file. Returns the line for the log. */
-export async function alertServer(stateFile: string, server: string, problem: ServerProblem, exitCode: string | undefined, d: AlertDeps = {}): Promise<string> {
+export async function alertServer(
+  stateFile: string,
+  server: string,
+  problem: ServerProblem,
+  info: { exitCode?: string; minutes?: string } = {},
+  d: AlertDeps = {},
+): Promise<string> {
   const env = d.env ?? process.env;
   const root = d.root ?? PROJECT_ROOT;
   if (readState(stateFile)?.problem === problem) return `이미 알림(${problem}): 같은 상태라 다시 보내지 않음`;
@@ -75,7 +78,7 @@ export async function alertServer(stateFile: string, server: string, problem: Se
   if (!anySet) return '안 보냄: phone-push 설정 없음';
   // The tap: ntfy's click setting as before ("session" here is the Claude app's code page: no session to point at).
   const click = settings ? clickUrl(settings, undefined) : CLAUDE_CODE_URL;
-  const notice = { ...serverNotice(server, problem, exitCode), ...(click ? { click } : {}) };
+  const notice = { ...serverNotice(server, problem, info.exitCode, info.minutes), ...(click ? { click } : {}) };
   const sent = await (d.send ?? (async (n: Notice) => (await sendPush('server', n, { root, env })).sent.length > 0))(notice);
   if (!sent) return `못 보냄(${problem}): 알림 통로가 받지 않음(notify.log), 다음에 다시 시도`;
   try {
@@ -106,7 +109,7 @@ export async function main(argv: string[], d: AlertDeps = {}): Promise<{ line: s
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
-  const usage = { line: 'usage: server-alert.ts --state <file> (--server <name> --problem login|restart-loop [--exit-code <n>] | --clear login|restart-loop|all)', ok: false };
+  const usage = { line: 'usage: server-alert.ts --state <file> (--server <name> --problem login|restart-loop [--minutes <n>] [--exit-code <n>] | --clear login|restart-loop|all)', ok: false };
   const state = opt('--state');
   if (!state) return usage;
   const clear = opt('--clear');
@@ -117,7 +120,7 @@ export async function main(argv: string[], d: AlertDeps = {}): Promise<{ line: s
   const problem = opt('--problem');
   const server = opt('--server');
   if (!server || !problem || !(SERVER_PROBLEMS as readonly string[]).includes(problem)) return usage;
-  return { line: await alertServer(state, server, problem as ServerProblem, opt('--exit-code'), d), ok: true };
+  return { line: await alertServer(state, server, problem as ServerProblem, { exitCode: opt('--exit-code'), minutes: opt('--minutes') }, d), ok: true };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

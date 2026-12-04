@@ -46,7 +46,6 @@ param(
   [string]$FakeTasksFile
 )
 $ErrorActionPreference = 'Stop'
-try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 . "$PSScriptRoot\..\lib\common.ps1"
 $root = $SecretaryRoot
 # 작업은 실제 스크립트가 아니라 고정 진입점(bin\<이름>, src/core/paths.ts ENTRY_POINTS)를 부른다: 스크립트를 옮겨도 다시 등록하지 않아도 된다.

@@ -9,10 +9,9 @@
  * notices get one row that waits for the user's "seen" (secretary-notices/sources.ts); the words of what to do are in
  * .agents/hook-notices/backup-stale.md.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { hookNoticeText } from './hook-notice-text.ts';
-import { appendJsonLine } from './json-file.ts';
+import { appendJsonLine, readJsonLines } from './json-file.ts';
 import { formatLocal } from './kst-time.ts';
 import { secretaryLogDir } from './paths.ts';
 
@@ -65,23 +64,7 @@ export function recordBackup(run: BackupRun, now = Date.now()): BackupLine {
   return line;
 }
 
-function readLines(file: string): BackupLine[] {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return [];
-  }
-  const out: BackupLine[] = [];
-  for (const raw of text.split('\n')) {
-    if (!raw.trim()) continue;
-    try {
-      const v = JSON.parse(raw) as BackupLine;
-      if (v && typeof v.at === 'string' && typeof v.backup === 'string') out.push(v);
-    } catch {}
-  }
-  return out;
-}
+const readLines = (file: string): BackupLine[] => readJsonLines<BackupLine>(file, (v) => !!v && typeof v.at === 'string' && typeof v.backup === 'string');
 
 /** Since when `what` has not gone well: its last ok, or (never ok) the first line it shows in; null while it is fresh. */
 function staleSince(lines: BackupLine[], ok: (l: BackupLine) => boolean, counts: (l: BackupLine) => boolean, now: number): string | null {
@@ -102,13 +85,9 @@ export function backupStale(now = Date.now(), file = backupRecordFile()): { text
   if (!lines.length) return null;
   const last = lines.at(-1)!;
   const backupSince = staleSince(lines, (l) => l.backup === 'ok', () => true, now);
-  const deviceSince = staleSince(lines, (l) => l.device === 'ok', (l) => l.device !== undefined, now);
-  if (!backupSince && !deviceSince) return null;
-  const what = [
-    backupSince ? `DB 백업이 ${formatLocal(backupSince)} 뒤로 성공하지 않았어요` : '',
-    deviceSince ? `외부 기기로의 백업 복사가 ${formatLocal(deviceSince)} 뒤로 성공하지 않았어요` : '',
-  ].filter(Boolean);
-  const lastRun = `마지막 실행 ${formatLocal(last.at)}: 백업 ${last.backup}${last.device ? ` · 기기 복사 ${last.device}` : ''}${last.reason ? ` (${last.reason})` : ''}`;
+  if (!backupSince) return null;
+  const what = [`DB 백업이 ${formatLocal(backupSince)} 뒤로 성공하지 않았어요`];
+  const lastRun = `마지막 실행 ${formatLocal(last.at)}: 백업 ${last.backup}${last.reason ? ` (${last.reason})` : ''}`;
   return { text: `${what.join(' · ')} · ${lastRun}`, lastAt: last.at };
 }
 

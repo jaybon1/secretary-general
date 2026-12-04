@@ -16,7 +16,6 @@ param([string]$Provider)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\lib\common.ps1"
 . "$PSScriptRoot\..\lib\providers.ps1"
-$null = Use-Utf8Console
 
 $config = Get-ProviderConfig
 $names = if ($Provider) { @($Provider) } else {
@@ -92,7 +91,6 @@ foreach ($name in $names) {
     Clear-HostClaudeEnv
     $null = Use-Provider $name
     Set-Location $probe
-    $OutputEncoding = [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
     $key = Get-UsageKey $name
     [pscustomobject]@{ Key = $key; Text = (& $claude -p '/usage' --model haiku --strict-mcp-config 2>&1 | Out-String) }
   }

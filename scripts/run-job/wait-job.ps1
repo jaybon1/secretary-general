@@ -15,7 +15,6 @@ param(
   [int]$IntervalSec = 15
 )
 $ErrorActionPreference = 'Stop'
-try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 . "$PSScriptRoot\..\lib\detached-job.ps1"
 if (-not $MaxMinutes) { $MaxMinutes = $CacheWakeMinutes }
 $dir = Get-BgJobDir $Id
@@ -39,7 +38,8 @@ function Get-ErrText([string]$Path) {
   $t = (Get-Text $Path) -replace '#< CLIXML\r?\n?', ''
   $t = [regex]::Replace($t, '(?s)<Objs [^>]*>.*?</Objs>', {
     param($m)
-    (([regex]::Matches($m.Value, '<S S="Error">(.*?)</S>') | ForEach-Object { $_.Groups[1].Value }) -join '') -replace '_x000D_', '' -replace '_x000A_', "`n"
+    # CLIXML 안의 글(줄바꿈 _x000D__x000A_, XML 문자 참조 &lt; 등)을 보통 글로 되돌린다.
+    (([regex]::Matches($m.Value, '<S S="Error">(.*?)</S>') | ForEach-Object { $_.Groups[1].Value }) -join '').Replace('_x000D_', '').Replace('_x000A_', "`n").Replace('&lt;', '<').Replace('&gt;', '>').Replace('&quot;', '"').Replace('&apos;', "'").Replace('&amp;', '&')
   })
   $t.Trim()
 }

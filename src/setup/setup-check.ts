@@ -6,7 +6,8 @@
  * it. A complete install injects nothing. The rule rides along with the notice, so it costs
  * nothing in AGENTS.md (same idea as <secretary-semantic-search-server>).
  *
- * Files are looked at directly (milliseconds). Scheduled tasks and processes need Windows:
+ * Files are looked at directly (some items start a program or open the database: about 0.5-1 s for all of them on the mini
+ * PC). Scheduled tasks and processes need Windows:
  * one schtasks.exe per task (~60 ms, in parallel) and one PowerShell WMI query for the processes
  * (~1.7-2.2 s on one PC, nearly all PowerShell's own start-up), started before the hook's
  * other work so they overlap. When the last check found the server window, its pid
@@ -18,10 +19,12 @@
  * A registered task whose file (the script after -File) is gone counts as missing: it would fail
  * every time it runs.
  *
- * The full result is kept next to the database. The prompt hook re-reads it, looks at the files
- * again (a mid-session `npm install` counts at once) and, while something is still missing, adds
- * a one-line reminder: the secretary is to open every answer with it. Tasks and processes keep
- * the session-start answer until `node src/cli.ts setup-check` checks again.
+ * The full result is kept next to the database. The prompt hook re-reads it and, while it holds a missing item, looks at
+ * those file items again (a mid-session `npm install` counts at once) and adds a one-line reminder while something is
+ * still missing: the secretary is to open every answer with it. With nothing missing it looks at nothing (the user's call
+ * 2026-12-04: every item on every prompt cost up to a second), so a file item that breaks mid-session shows at the next
+ * session start or `node src/cli.ts setup-check`. Tasks and processes keep the session-start answer until
+ * `node src/cli.ts setup-check` checks again.
  *
  * The items are in setup/check-items.ts, the Windows queries in setup/windows-probe.ts. Items of a feature turned off
  * in features.json are not checked, and those of an original-only feature are marked "원본 전용" (core/features.ts).
@@ -115,8 +118,6 @@ export interface SetupOptions {
   cacheFile: string;
   /** Claude config folders whose settings.json should carry the usage hook and status line (every account's). */
   configDirs: string[];
-  /** `tailscale status --json` output (tests); default runs tailscale (core/tailscale.ts, never under the test mark). */
-  tailscaleStatus?: () => string | null;
   /** Whether a provider's server runs by its session files (core/server-sessions.ts; tests). */
   serverState?: (provider: string, o: { root: string }) => ServerState;
 }
@@ -301,8 +302,8 @@ export async function sessionSetup(over: Partial<SetupOptions> = {}): Promise<{ 
 }
 
 /**
- * Prompt hook: one line while something is still missing, '' otherwise (and with no check kept yet).
- * Files are looked at again (milliseconds); tasks and processes keep the last full check.
+ * Prompt hook: one line while something is still missing, '' otherwise (and with no check kept yet). Only the file items
+ * the kept check found missing are looked at again; tasks and processes keep the last full check.
  */
 export function setupReminder(over: Partial<SetupOptions> = {}): string {
   if (disabled()) return '';
@@ -310,12 +311,14 @@ export function setupReminder(over: Partial<SetupOptions> = {}): string {
     const o = setupOptions(over);
     const cache = readCache(o.cacheFile);
     if (!cache) return '';
-    // File items are looked at again; one that no longer applies (semantic search turned off, its feature
+    const kept = new Set(pending(cache.results, cache.skip, 'missing').map((r) => r.id));
+    if (!kept.size) return '';
+    // The missing file items are looked at again; one that no longer applies (semantic search turned off, its feature
     // turned off in features.json) drops out.
     const on = new Set(activeChecks(o.root).map((c) => c.id));
     const scopeOf = scopes(o);
     const live = new Map(
-      CHECKS.filter((c) => !c.probe || !on.has(c.id)).map((c) => [c.id, on.has(c.id) && applies(c, o) ? toResult(c, run(c, { o, probe: null }), scopeOf(c)) : null] as const),
+      CHECKS.filter((c) => kept.has(c.id) && (!c.probe || !on.has(c.id))).map((c) => [c.id, on.has(c.id) && applies(c, o) ? toResult(c, run(c, { o, probe: null }), scopeOf(c)) : null] as const),
     );
     const results = cache.results.flatMap((r) => {
       const now = live.get(r.id);

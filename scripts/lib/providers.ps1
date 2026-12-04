@@ -185,7 +185,9 @@ function Get-RunJobPermissions($Info, [string]$Folder, $RepeatHooks = @(), [stri
 }
 
 # run-job의 결과 폴더(-ReadDir)를 정해 전체 경로로 돌려준다(없으면 $null). 기본 작업 폴더(-Folder 없음, _run-job-home)에서 개인정보를 보내지 않는
-# Claude Code 공급자로 돌 때는 꼭 받는다: 그런 run-job은 _run-job-home 전체가 아니라 그 일의 결과 폴더(output/research/<날짜-일이름>)와
+# 공급자로 돌 때, 읽기를 막을 수 있는 종류(Claude Code, AI 종류 정의 cli-types.json에 readLimit이 있는 다른 회사 CLI: Codex)면 꼭 받는다.
+# readLimit이 없는 다른 회사 CLI(Copilot 등)는 읽기를 막을 방법이 없어 받지 않는다(그 공급자로 처음 보낼 때 사용자와 막을 방법을 정한다).
+# 그런 run-job은 _run-job-home 전체가 아니라 그 일의 결과 폴더(output/research/<날짜-일이름>)와
 # AGENTS.md만 읽는다(2026-11-18 결정: 공간 폴더, 공통 스킬, 그 업무의 결과 폴더만). 없으면 지어 만들지 않고 멈춘다: 지시가 쓰라고 한
 # 결과 폴더와 어긋난 폴더를 읽게 되기 때문이다. 상대 경로는 작업 폴더 기준이고, 작업 폴더 안의 하위 폴더여야 하며, 없으면 만든다.
 # -Folder로 공간을 준 run-job(과 담당자)은 그 폴더 전체를 읽으므로 받지 않는다.
@@ -195,7 +197,7 @@ function Resolve-RunJobReadDir($Info, [string]$Folder, [string]$ReadDir, [bool]$
     return $null
   }
   if (-not $ReadDir) {
-    if (-not $Info.PersonalDataAllowed -and "$($Info.Type)" -like 'claude-*') {
+    if (-not $Info.PersonalDataAllowed -and ("$($Info.Type)" -like 'claude-*' -or (Get-CliType $Info.Type).readLimit)) {
       throw "개인정보를 보내지 않는 공급자($($Info.Name))의 run-job은 그 일의 결과 폴더만 읽어요. -ReadDir <결과 폴더>(예: output\research\<YYYYMMDD>-<일이름>)를 주세요."
     }
     return $null

@@ -64,7 +64,7 @@ test('cross-topic check: another topic\'s old decision sharing a tag word is sho
   ];
   const input = { kind: 'decision' as const, content: '상황판에서 할 일 섹션 셋을 빼 다섯 개로 한다', tags: ['비서', '할 일', '요약', '상황판'] };
   const found = crossTopicOld(s, input, hits);
-  assert.deepEqual(found.map((x) => x.memory.id), [near.id, old.id], 'shared tag from 0.70, none from 0.80; not an event, not its own topic');
+  assert.deepEqual(found.map((x) => x.memory.id), [near.id, old.id], 'shared tag from CROSS_MIN_SIM, none from CROSS_MIN_SIM_ALONE; not an event, not its own topic');
   assert.deepEqual(found.find((x) => x.memory.id === old.id)!.shared, ['상황판']);
   assert.deepEqual(crossTopicOld(s, { ...input, supersedes: [old.id] }, hits).map((x) => x.memory.id), [near.id]);
   assert.deepEqual(crossTopicOld(s, { ...input, kind: 'event' as const }, hits), [], 'an event replaces nothing');
@@ -90,7 +90,7 @@ test('consolidation candidates: another topic\'s old decision is added past the 
   const back = new Date(Date.now() - 30 * 86_400_000).toISOString();
   s.db.prepare('UPDATE memories SET created_at = ?, valid_from = ? WHERE id = ?').run(back, back, old);
   const own = Array.from({ length: NEARBY_MAX }, (_, i) => s.remember({ kind: 'decision', content: `할 일 요약 규칙 ${i}`, tags: ['비서', '할 일'], importance: 4 }).id);
-  const client = () => async () => ({ median: 0.3, hits: [...own.map((id, i) => ({ id, sim: 0.9 - i * 0.01 })), { id: old, sim: 0.75 }] });
+  const client = () => async () => ({ median: 0.3, hits: [...own.map((id, i) => ({ id, sim: 0.9 - i * 0.01 })), { id: old, sim: 0.79 }] });
   const search = nearbySearch(client);
   const c = { content: '상황판에서 할 일 섹션 셋을 빼 다섯 개로 한다', tags: ['비서', '할 일', '상황판'] };
   const r = await search(s, { ...c, kind: 'decision' });

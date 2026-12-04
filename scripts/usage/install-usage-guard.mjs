@@ -6,18 +6,19 @@
 // 한 PC에 비서가 여럿이면 다른 비서 폴더(지금도 비서가 있는 폴더)를 부르는 상태줄·훅은 그 비서 것으로 보고 건드리지 않는다
 // (사용량 기록은 PC에 하나라 그 비서 것을 함께 쓴다. 판단: src/setup/other-secretaries.ts). 실행: node scripts/usage/install-usage-guard.mjs
 // 두 번째 구독 계정의 설정 폴더에도 걸려면 CLAUDE_CONFIG_DIR=<그 폴더>로 한 번 더 실행한다.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, copyFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hookKind } from '../../src/setup/other-secretaries.ts';
+import { readJsonStrict } from '../../src/core/json-file.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const bin = join(root, 'bin').replaceAll('\\', '/');
 const file = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json');
 
 let settings = {};
-if (existsSync(file)) settings = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
+if (existsSync(file)) settings = readJsonStrict(file);
 // 바뀐 것이 있을 때만 쓰고 그때만 사본(.bak)을 남긴다: 돌릴 때마다 사본을 덮어쓰면 낡은 경로가 든 사본이 남는다(2026-11-10).
 const before = JSON.stringify(settings);
 

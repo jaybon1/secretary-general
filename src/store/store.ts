@@ -33,7 +33,6 @@ export {
   MemoryRaceError,
   SUMMARY_MIN_MEMORIES,
   normalizeTags,
-  writeMemoryTags,
   type AnswerReason,
   type AnswerReasonKind,
   type Memory,
@@ -277,10 +276,6 @@ export class Store {
   /** Keeps how a to-do memory was closed; false for a memory that is not a to-do. */
   setCloseKind(memoryId: number, kind: CloseKind, by: string): boolean {
     return actionDb.setCloseKind(this.db, memoryId, kind, by);
-  }
-
-  getCloseKind(memoryId: number): CloseKind | undefined {
-    return actionDb.getCloseKind(this.db, memoryId);
   }
 
   /** Closed to-do memories counted by how they were closed. */

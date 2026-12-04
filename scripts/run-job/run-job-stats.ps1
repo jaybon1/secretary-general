@@ -13,7 +13,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\lib\common.ps1"
-$null = Use-Utf8Console
 
 $file = Join-Path (Get-SecretaryStateDir) 'run-job-calls.jsonl'
 function Avg($items, [string]$prop, [int]$digits) {

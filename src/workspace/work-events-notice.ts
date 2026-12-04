@@ -8,19 +8,15 @@
 import type { ItemSink } from '../core/turn-items.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import type { Store } from '../store/store.ts';
+import { clipFlat } from '../core/text.ts';
 
 /** How many waiting rows one turn lists (the oldest first; more come in later turns). */
 export const WORK_EVENTS_MAX = 10;
 
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
-
 /** One waiting row as an item line: "업무N(소개 페이지) 상태 → 사용자 차례 (감시 프로그램, 11-30 14:03)". */
 export function workEventText(e: { work_id: number; title: string; kind: string; status: string | null; text: string; actor: string; created_at: string }): string {
   const what = e.kind === '상태' ? `상태 → ${e.status ?? ''}` : e.kind;
-  return `업무${e.work_id}(${clip(e.title, 20)}) ${what}${e.text ? `: ${clip(e.text, 60)}` : ''} (${e.actor}, ${formatLocal(e.created_at).slice(5)})`;
+  return `업무${e.work_id}(${clipFlat(e.title, 20)}) ${what}${e.text ? `: ${clipFlat(e.text, 60)}` : ''} (${e.actor}, ${formatLocal(e.created_at).slice(5)})`;
 }
 
 export function workEventsNotice(store: Store, sink?: ItemSink): string {

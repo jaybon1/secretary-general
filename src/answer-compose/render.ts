@@ -16,9 +16,11 @@
  * wide ones is decided after the user sees it).
  */
 import path from 'node:path';
-import { UNABLE_KIND_TEXT, type Basis, type Block, type ComposeInput, type Question, type Source, type Step, type Text, type Unable, type What } from './schema.ts';
+import { conditionOf, UNABLE_KIND_TEXT, type Basis, type Block, type ComposeInput, type Question, type Source, type Step, type Text, type Unable, type What } from './schema.ts';
 import { isResultPath, otherPcPath, phoneLinkLine, plainPath, relUnder } from '../mistake-guards/answer-checks.ts';
+import { BASIS_GUESS, BASIS_HEAD, conditionNote, JUDGMENT_HEAD, OTHER_OPTION, RECOMMENDED_MARK, unableBasis } from '../mistake-guards/answer-rules.ts';
 import type { ResultPaths } from '../core/result-paths.ts';
+import { clip } from '../core/text.ts';
 
 export interface RenderContext {
   /** Each question's label, in the order of input.questions. */
@@ -42,13 +44,13 @@ export interface RenderContext {
 
 const FIXED_WAIT = '결과 기다리기 (끝나면 비서가 알려 드려요. 그동안 다른 일이 있으면 말씀해 주세요)';
 const NEW_SESSION = '새 비서 세션을 열어 주세요(비서 MCP 코드가 바뀌어 새 세션부터 적용돼요)';
-export const OTHER_OPTION = '기타 (직접 입력)';
+/** The lines' forms (the "(추천)" mark, the basis and judgment lines, "기타 (직접 입력)") are the shared rules' (answer-rules.ts), which the Stop hook reads them back by. */
+export { OTHER_OPTION };
 export const NEXT_HEAD = '다음 행동 및 순서:';
 const DONE_HEAD = '**한 일**';
 /** How a report-only fact is said (the user's call 2026-11-28: a fact only the report stands behind reads as the report's). */
 export const REPORTED_HEAD = '보고에 따르면';
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const oneLine = (s: string) => s.replace(/\s*\r?\n\s*/g, ' ').trim();
 
 /** "> 이어서:" is the program's: a continuing line written with it is not marked twice. */
@@ -82,8 +84,10 @@ export function whatShort(w: What): string {
   return w.thing;
 }
 
+/** "<kind>: <detail>": why it could not be opened. */
+const unableReason = (u: Unable) => `${UNABLE_KIND_TEXT[u.why.kind]}: ${oneLine(u.why.detail)}`;
 /** "<what>, 이유: <kind>: <detail>". */
-export const unableShort = (u: Unable) => `${whatShort(u.what)}, 이유: ${UNABLE_KIND_TEXT[u.why.kind]}: ${oneLine(u.why.detail)}`;
+export const unableShort = (u: Unable) => `${whatShort(u.what)}, 이유: ${unableReason(u)}`;
 
 /** A text field as written: a guess or an unchecked claim says so at its end, with why. */
 export function textOf(t: Text): string {
@@ -111,10 +115,20 @@ function table(head: string[], rows: string[][]): string[] {
 }
 
 function basisLines(b: Basis, seenLabel?: RenderContext['seenLabel']): string[] {
-  if (b.kind === 'checked') return [`   > 근거: ${b.text} (${b.sources.map((s) => sourceShort(s, seenLabel)).join(' · ')})`];
-  if (b.kind === 'unable') return [`   > 근거: 자료 있음, 못 봄(${unableShort(b)})`];
+  if (b.kind === 'checked') return [`   ${BASIS_HEAD} ${b.text} (${b.sources.map((s) => sourceShort(s, seenLabel)).join(' · ')})`];
+  if (b.kind === 'unable') return [`   ${BASIS_HEAD} ${unableBasis(whatShort(b.what), unableReason(b))}`];
   const why = b.no_source ? ` ${oneLine(b.no_source)}` : '';
-  return [`   > 근거: 확인할 자료 없음(짐작)${why}${b.text ? ` ${b.text}` : ''}`];
+  return [`   ${BASIS_HEAD} ${BASIS_GUESS}${why}${b.text ? ` ${b.text}` : ''}`];
+}
+
+/**
+ * The note after a question's label: a carried question's origin ("옛 G, #1234") and a conditional question's condition
+ * ("A가 1일 때만"), joined by ", " (the open-question list reads the origin's "#1234" in it, the Stop hook the condition).
+ */
+export function labelHead(q: Question, label: string): string {
+  const cond = conditionOf(q);
+  const notes = [...(q.carried ? [`옛 ${q.carried.old}, #${q.carried.log}`] : []), ...(cond ? [conditionNote(cond)] : [])];
+  return notes.length ? `${label}(${notes.join(', ')})` : label;
 }
 
 export const questionText = (t: string) => (/[?？]\s*$/.test(t) ? t.trim() : `${t.trim()}?`);
@@ -123,13 +137,13 @@ export const questionText = (t: string) => (/[?？]\s*$/.test(t) ? t.trim() : `$
 export const judgmentText = (j: Question['judgment'] | string | undefined): string => (typeof j === 'string' ? j : (j?.text ?? ''));
 
 function questionLines(q: Question, label: string, seenLabel?: RenderContext['seenLabel']): string[] {
-  const head = q.carried ? `${label}(옛 ${q.carried.old}, #${q.carried.log})` : label;
+  const head = labelHead(q, label);
   const out: string[] = [];
   if (q.background) out.push(textOf(q.background).trim(), '');
   out.push(`${head}. ${questionText(q.text)}`);
-  if (q.judgment) out.push(`> 비서 판단: ${oneLine(judgmentText(q.judgment))}`);
+  if (q.judgment) out.push(`${JUDGMENT_HEAD} ${oneLine(judgmentText(q.judgment))}`);
   q.options.forEach((o, i) => {
-    out.push(`${i + 1}. ${o.text}${o.recommended ? ' (추천)' : ''}`);
+    out.push(`${i + 1}. ${o.text}${o.recommended ? ` ${RECOMMENDED_MARK}` : ''}`);
     for (const d of o.details ?? []) out.push(`   - ${textOf(d)}`);
     if (o.basis) out.push(...basisLines(o.basis, seenLabel));
   });

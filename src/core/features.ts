@@ -8,6 +8,7 @@
  * No file, or one that does not parse, leaves everything on: the hooks must never break over it. The
  * install check says so (item 'features').
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
 import { readJson, readJsonFile } from './json-file.ts';
@@ -57,10 +58,24 @@ export const itemNames = (f: Feature, kind: FeatureItem): string[] =>
 
 export const featuresPath = (root = PROJECT_ROOT) => path.join(root, FEATURES_FILE);
 
-/** The listed features; null when the file is missing or unreadable (then everything is on). */
+/** Each list read is kept until its file changes (time and size): the hooks ask on every question, from many places. */
+const listCache = new Map<string, { mtimeMs: number; size: number; list: Feature[] | null }>();
+
+/** The listed features; null when the file is missing or unreadable (then everything is on). Read again only when the file changed. */
 export function readFeatures(root = PROJECT_ROOT): Feature[] | null {
-  const list = readJsonFile<{ features?: Feature[] }>(featuresPath(root))?.features;
-  return Array.isArray(list) ? list : null;
+  const file = featuresPath(root);
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  const hit = listCache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.list;
+  const list = readJsonFile<{ features?: Feature[] }>(file)?.features;
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, list: Array.isArray(list) ? list : null };
+  listCache.set(file, entry);
+  return entry.list;
 }
 
 /** Install check ids of the original-only features; none without the file (then every item counts as common). */
@@ -76,6 +91,12 @@ export function featuresProblem(root = PROJECT_ROOT): string | null {
 }
 
 export const featureOn = (f: Feature) => f.core === true || f.enabled !== false;
+
+/** Whether the feature `id` is on in root's list: no file, or a list that does not name it, counts as on. */
+export function featureEnabled(id: string, root = PROJECT_ROOT): boolean {
+  const f = readFeatures(root)?.find((x) => x.id === id);
+  return !f || featureOn(f);
+}
 
 /** The features turned off that own install check items, with those items (left out of the check). */
 export function offFeatureChecks(root = PROJECT_ROOT): { id: string; checks: string[] }[] {

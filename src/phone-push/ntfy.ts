@@ -37,7 +37,7 @@ import { readThisSecretary, THIS_SECRETARY_FILE } from '../core/this-secretary.t
 import { formatLocal } from '../core/kst-time.ts';
 import { NO_MODEL_ENV } from '../core/no-model-calls.ts';
 import { secretaryLogDir } from '../core/paths.ts';
-import { featureOn, readFeatures } from '../core/features.ts';
+import { featureEnabled } from '../core/features.ts';
 import { FEATURE } from '../core/names.ts';
 import { readLastTurn } from '../mistake-guards/last-turn.ts';
 import { parseLine, tailLines } from '../core/transcript.ts';
@@ -74,8 +74,7 @@ export interface Notice {
 
 /** Whether the feature is on in this copy's features.json (on without the file, like every feature). */
 export function notifyOn(root = PROJECT_ROOT): boolean {
-  const f = (readFeatures(root) ?? []).find((x) => x.id === FEATURE_ID);
-  return !f || featureOn(f);
+  return featureEnabled(FEATURE_ID, root);
 }
 
 /**
@@ -207,9 +206,6 @@ export function sessionName(transcriptPath: string | undefined): string | null {
     return null;
   }
 }
-
-/** Where Claude Code keeps one file per running session (core/claude-sessions.ts). */
-export { sessionsDir };
 
 /**
  * This session's Remote Control conversation address (https://claude.ai/code/session_…), read from Claude Code's session

@@ -22,10 +22,34 @@ function Get-AgySkillDirs([string]$Folder) {
   }
 }
 
-# 정의의 args를 이번 실행 값으로 푼다: {model}, {promptFile}(지시 파일 이름), {addDirs}(--add-dir <폴더>를 폴더마다).
-function Expand-OtherCliArgs($Def, [string]$Model, [string]$PromptFileName, [string]$Folder) {
+# 정의의 readLimit 'codex-permissions'(개인정보를 보내지 않는 Codex 공급자): 이번 실행에만 Codex 권한 프로필을 -c로 건다.
+# 디스크 전체 읽기를 막고(:root deny), 명령 실행에 드는 시스템 경로(:minimal)만 읽고, 결과 폴더($ReadDir, 없으면 작업 폴더)는 읽고 쓰고,
+# 작업 폴더의 AGENTS.md(파일 하나, Codex가 세션을 열 때 이 샌드박스로 읽는다)와 공통 스킬 폴더는 읽기만 한다. Claude Code의 읽기 제한 훅과 같은 범위다.
+# Windows는 MXC 샌드박스(windows.sandbox mxc)로 막는다: 옛 방식(unelevated)은 읽기 제한을 못 걸고, MXC가 없는 PC에서는 명령이 실패한다
+# (막지 못한 채 돌지 않는다). --sandbox를 함께 주면 Codex가 권한 프로필 대신 옛 샌드박스 설정을 쓰므로 이때는 주지 않는다.
+# 값은 TOML 작은따옴표 글(경로의 \를 그대로 둔다)로 쓴다: PowerShell 5.1이 네이티브 인자 안의 큰따옴표를 지우기 때문이다.
+function Get-CodexReadLimitArgs([string]$Folder, [string]$ReadDir) {
+  $full = { param($p) [IO.Path]::GetFullPath($p).TrimEnd('\') }
+  $rules = [ordered]@{ ':root' = 'deny'; ':minimal' = 'read' }
+  $rules[(& $full $(if ($ReadDir) { $ReadDir } else { $Folder }))] = 'write'
+  if ($ReadDir) { $rules[(Join-Path (& $full $Folder) 'AGENTS.md')] = 'read' }
+  $rules[(Join-Path (Get-WorkspaceRoot) '_skills')] = 'read'
+  foreach ($k in $rules.Keys) { if ($k.Contains("'")) { throw "경로에 작은따옴표가 있어 Codex 읽기 제한을 걸 수 없어요: $k" } }
+  $table = ($rules.Keys | ForEach-Object { "'$_'='$($rules[$_])'" }) -join ', '
+  '-c'; "windows.sandbox='mxc'"; '-c'; "default_permissions='secretary_job'"; '-c'; "permissions.secretary_job.filesystem={$table}"
+}
+
+# 정의의 args를 이번 실행 값으로 푼다: {model}, {promptFile}(지시 파일 이름), {addDirs}(--add-dir <폴더>를 폴더마다),
+# {sandbox}(-LimitReads이고 정의에 readLimit이 있으면 그 읽기 제한 인자, 아니면 정의의 sandboxArgs).
+function Expand-OtherCliArgs($Def, [string]$Model, [string]$PromptFileName, [string]$Folder, [switch]$LimitReads, [string]$ReadDir) {
   foreach ($a in @($Def.args)) {
     if ($a -eq '{addDirs}') { Get-AgySkillDirs $Folder | ForEach-Object { '--add-dir'; $_ }; continue }
+    if ($a -eq '{sandbox}') {
+      if ($LimitReads -and $Def.readLimit -eq 'codex-permissions') { Get-CodexReadLimitArgs $Folder $ReadDir }
+      elseif ($LimitReads -and $Def.readLimit) { throw "AI 종류 정의의 readLimit '$($Def.readLimit)'을 모르는 값이라 읽기를 막을 수 없어요(run-job-other-cli.ps1)." }
+      else { @($Def.sandboxArgs) }
+      continue
+    }
     $a.Replace('{model}', $Model).Replace('{promptFile}', $PromptFileName)
   }
 }
@@ -46,7 +70,8 @@ function Test-OtherCliUsageFull($info, $Def, [string]$Model) {
   $null
 }
 
-function Invoke-OtherCliJob($info, [string]$Model, [string]$Prompt, [string]$Folder) {
+# $ReadDir: run-job의 결과 폴더(providers.ps1 Resolve-RunJobReadDir). 개인정보를 보내지 않는 공급자면 정의의 readLimit대로 읽기를 좁힌다.
+function Invoke-OtherCliJob($info, [string]$Model, [string]$Prompt, [string]$Folder, [string]$ReadDir) {
   $def = Get-CliType $info.Type
   if (-not $def -or $def.runner -ne 'other-cli') { throw "'$($info.Type)'은 AI 종류 정의(scripts/lib/cli-types.json)에 다른 회사 CLI로 없어요." }
   if ($def.verified -eq $false) { [Console]::Error.WriteLine("$($info.Name)($($info.Type))은 이 PC에서 아직 시험하지 않은 종류예요(cli-types.json verified false). 결과를 확인해 주세요.") }
@@ -61,7 +86,7 @@ function Invoke-OtherCliJob($info, [string]$Model, [string]$Prompt, [string]$Fol
     Write-Utf8File $jobFile $Prompt
   }
   try {
-    $cliArgs = @(Expand-OtherCliArgs $def $Model $(if ($jobFile) { Split-Path $jobFile -Leaf } else { '' }) $Folder)
+    $cliArgs = @(Expand-OtherCliArgs $def $Model $(if ($jobFile) { Split-Path $jobFile -Leaf } else { '' }) $Folder -LimitReads:(-not $info.PersonalDataAllowed) -ReadDir $ReadDir)
     # promptVia stdin(Copilot, Codex): 지시는 표준입력으로, 도구는 작업 폴더 안에서 묻지 않고 허용한다(정의의 args).
     if ($jobFile) { & $exe @cliArgs | Out-Host } else { $Prompt | & $exe @cliArgs | Out-Host }
     $code = $LASTEXITCODE

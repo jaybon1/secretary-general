@@ -17,8 +17,9 @@
  * refusal says to open and fill again: it offers no way around the opening.
  */
 import fs from 'node:fs';
-import { REVIEW_ITEMS, SUPPORT_REF, type ComposeInput, type ReviewItem, type Source, type Text, type Unable } from './schema.ts';
+import { blockRef, conditionOf, REVIEW_ITEMS, SUPPORT_REF, type ComposeInput, type Question, type ReviewItem, type Source, type Text, type Unable } from './schema.ts';
 import { checkEnglish, checkPaths, inventedWordsInLine } from '../mistake-guards/answer-checks.ts';
+import { conditionNote, conditionOptions, decidingTexts, judgmentNeeded, leaningOn, leansOn } from '../mistake-guards/answer-rules.ts';
 import { LABEL_LINE, labelAt, labelIndex, openQuestionLine } from '../store/open-questions.ts';
 import type { ResultPaths } from '../core/result-paths.ts';
 import { squash, type EvidenceIndex } from './evidence.ts';
@@ -29,12 +30,13 @@ import { ANSWER_REASON_KINDS, isClosed } from '../store/store.ts';
 import { CLI } from '../core/names.ts';
 import { DO_TEXT, ITEM_DOS, itemLine, itemWays, KIND_TEXT, WHY_NEEDED, type TurnItem } from './turn-items.ts';
 import type { ActionRecord } from './memory-actions.ts';
+import { clipFlat } from '../core/text.ts';
 
 /** Where a problem sends the secretary back to. */
 export type Back = 'json' | 'check' | 'act' | 'restart';
 export const BACK_NAME: Record<Back, string> = { json: 'JSON', check: '확인', act: '실행', restart: '턴 처음' };
 export const BACK_HOW: Record<Back, string> = {
-  json: '칸만 고침',
+  json: '항목만 고침',
   check: '파일·기록을 열어 보고 다시 채움',
   act: '도구로 실제 처리하고 다시 채움',
   restart: '질문을 다시 읽음',
@@ -130,10 +132,6 @@ function savedIds(given: Array<number | string>, d: CheckDeps, at: string, key: 
 }
 
 const plain = (t: Text) => (typeof t === 'string' ? t : t.text);
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 const SHELL = /^(Bash|PowerShell)$/;
 
 /** Every free-text field, each with where it is (for the reasons). */
@@ -152,9 +150,9 @@ export function textFields(input: ComposeInput): Array<{ at: string; text: strin
   addT('continuing', input.continuing);
   input.corrections?.forEach((c, i) => add(`corrections[${i}]`, c.text));
   input.sections?.forEach((s, si) => {
-    add(`sections[${si}].title`, s.title);
+    add(`s${si + 1} title`, s.title);
     s.blocks.forEach((b, bi) => {
-      const at = `sections[${si}].blocks[${bi}]`;
+      const at = blockRef(si, bi);
       if ('p' in b) addT(at, b.p);
       else if ('list' in b) [...b.list, ...(b.sub ?? []).flat()].forEach((t) => addT(at, t));
       else if ('table' in b) {
@@ -254,13 +252,14 @@ export function claims(input: ComposeInput): Claim[] {
   add('continuing', input.continuing);
   input.sections?.forEach((s, si) =>
     s.blocks.forEach((b, bi) => {
-      const at = `sections[${si}].blocks[${bi}]`;
+      // Named as support names them, from 1 (s1.2, s1.2.3): the user's call 2026-12-04, one way of counting.
+      const at = blockRef(si, bi);
       if ('p' in b) add(at, b.p);
       else if ('list' in b) {
-        b.list.forEach((t, i) => add(`${at}.list[${i}]`, t));
-        (b.sub ?? []).forEach((sub, i) => sub.forEach((t, j) => add(`${at}.sub[${i}][${j}]`, t)));
-      } else if ('table' in b) b.table.rows.forEach((r, ri) => r.forEach((t, ci) => add(`${at}.table[${ri}][${ci}]`, t)));
-      else if ('compare' in b) b.compare.rows.forEach((r, ri) => r.values.forEach((t, ci) => add(`${at}.compare[${ri}][${ci}]`, t)));
+        b.list.forEach((t, i) => add(blockRef(si, bi, i), t));
+        (b.sub ?? []).forEach((sub, i) => sub.forEach((t, j) => add(`${blockRef(si, bi, i)} 아래 ${j + 1}`, t)));
+      } else if ('table' in b) b.table.rows.forEach((r, ri) => r.forEach((t, ci) => add(`${at} 표 ${ri + 1}행 ${ci + 1}칸`, t)));
+      else if ('compare' in b) b.compare.rows.forEach((r, ri) => r.values.forEach((t, ci) => add(`${at} 비교 ${ri + 1}행 ${ci + 1}칸`, t)));
     }),
   );
   input.questions?.forEach((q, qi) => {
@@ -338,12 +337,12 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
       if (!q.carried && open && !open.has(l) && !fresh.includes(l))
         no(`label:${qi}`, 'json', `${at}: label ${l}은 다음 빈 알파벳(${fresh[0]}부터)도, 이 턴에 다시 묻는 열린 질문의 알파벳도 아니다. 새 질문이면 label을 비운다(프로그램이 붙인다).`);
     }
-    if (q.origin === 'report') {
+    if (judgmentNeeded(q, d.reportReceived)) {
       if (!q.judgment) no(`judgment:${qi}`, 'check', `${at}: 보고에서 온 질문(origin=report)에는 judgment(비서 판단: text와 sources)를 넣는다. 보고가 가리키는 자리를 열어 보고 담당자 추천과 같은지 판단한다.`);
       else sourceProblems(`judgment-source:${qi}`, `${at} judgment`, q.judgment.sources);
     }
     if (q.carried && !q.background) no(`background:${qi}`, 'json', `${at}: 넘어온 질문(carried)에는 앞 대화를 몰라도 읽히는 background를 넣는다.`);
-    if (q.depends_on && labels.has(q.depends_on.toUpperCase())) no(`depends:${qi}`, 'json', `${at}: 같은 답의 질문 ${q.depends_on.toUpperCase()}의 답에 기대는 질문은 그 답을 받은 다음 턴에 묻는다(이 질문을 뺀다).`);
+    conditionProblems(input, qi, d.labels, open).forEach((p) => refuse.push({ ...p, text: `${at}: ${p.text}` }));
     if (q.after_section && q.after_section > (input.sections?.length ?? 0)) no(`after:${qi}`, 'json', `${at}: after_section ${q.after_section}번 섹션이 없다.`);
     q.options.forEach((o, oi) => {
       const oat = `${at} 선택지 ${oi + 1}`;
@@ -353,22 +352,18 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
       if (b?.kind === 'unable') unable(`unable:${qi}.${oi}`, `${oat} 근거`, b);
       if (b?.kind === 'guess') {
         if (!b.no_source?.trim()) no(`no-source:${qi}.${oi}`, 'json', `${oat}: 짐작 근거(guess)에는 no_source(확인할 자료가 원래 없는 까닭)를 넣는다. 확인할 자료가 있으면 열어 보고 checked로 쓴다.`);
+        // A guess is no ground to recommend on (the user's call 2026-12-04): the user weighs a guess as well as the secretary.
+        if (o.recommended) no(`guess-recommended:${qi}.${oi}`, 'check', `${oat}: 짐작 근거(guess)뿐인 선택지에는 추천을 붙이지 않는다. 확인할 자료가 있으면 열어 보고 checked로 쓰고, 없으면 recommended를 뺀다.`);
       }
     });
   });
 
-  // Settled: only an open question (or one the user answered this turn) is settled.
-  if (open)
-    for (const s of input.settled ?? []) {
-      const l = s.label.toUpperCase();
-      if (!open.has(l) && !(d.answered ?? []).includes(l)) no(`settled:${l}`, 'json', `settled의 ${l}은 열린 질문이 아니다(열린 질문: ${[...open].join(', ') || '없음'}).`);
-    }
   openQuestionProblems(input, d, given).forEach((p) => refuse.push(p));
 
   for (const [ri, r] of (input.relay ?? []).entries()) {
     if ((r.from === 'run-job' || r.from === 'work-session') && !r.report_path) no(`report-path:${ri}`, 'json', `relay[${ri}]: ${r.from} 보고에는 report_path(보고서 경로)를 넣는다.`);
-    for (const i of r.improvements ?? []) if (!labels.has(i.question.toUpperCase())) no(`improvement:${ri}:${i.question}`, 'json', `relay[${ri}]: 개선 후보 "${clip(i.text, 30)}"의 질문 ${i.question}이 이 답의 questions에 없다(후보 하나에 질문 하나).`);
-    (r.unchecked ?? []).forEach((u, ui) => unable(`relay-unable:${ri}.${ui}`, `relay[${ri}].unchecked[${ui}]("${clip(u.text, 24)}")`, u.unable));
+    for (const i of r.improvements ?? []) if (!labels.has(i.question.toUpperCase())) no(`improvement:${ri}:${i.question}`, 'json', `relay[${ri}]: 개선 후보 "${clipFlat(i.text, 30)}"의 질문 ${i.question}이 이 답의 questions에 없다(후보 하나에 질문 하나).`);
+    (r.unchecked ?? []).forEach((u, ui) => unable(`relay-unable:${ri}.${ui}`, `relay[${ri}].unchecked[${ui}]("${clipFlat(u.text, 24)}")`, u.unable));
   }
   // A report received is relayed (its checks run on relay only): a background command's end is no report.
   if (d.reportReceived && !input.relay?.length)
@@ -378,21 +373,21 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
   for (const c of claims(input)) {
     if (typeof c.t === 'string') {
       if (c.relay) no(`relay-checked:${c.at}`, 'check', `${c.at}: 보고에서 비서가 직접 연 자리는 { text, sure: "checked", sources }로 쓴다(연 파일·명령·기록의 번호를 sources에).`);
-      else if (STATE.test(c.t)) no(`state:${c.at}`, 'check', `${c.at}: 지금 상태를 말하는 글이다("${clip(c.t, 30)}"). 그 자료를 열어 보고 { text, sure: "checked", sources }로 다시 채운다.`);
+      else if (STATE.test(c.t)) no(`state:${c.at}`, 'check', `${c.at}: 지금 상태를 말하는 글이다("${clipFlat(c.t, 30)}"). 그 자료를 열어 보고 { text, sure: "checked", sources }로 다시 채운다.`);
       continue;
     }
     const t = c.t;
     if (c.relay && t.sure !== 'checked') {
-      no(`relay-sure:${c.at}`, 'check', `${c.at}("${clip(t.text, 24)}"): relay.checked에는 비서가 열어 본 자리만 sure: "checked"와 출처 번호로 넣는다. 보고가 가리키는 자리를 열어 보고 다시 채운다.`);
+      no(`relay-sure:${c.at}`, 'check', `${c.at}("${clipFlat(t.text, 24)}"): relay.checked에는 비서가 열어 본 자리만 sure: "checked"와 출처 번호로 넣는다. 보고가 가리키는 자리를 열어 보고 다시 채운다.`);
       continue;
     }
     if (t.sure === 'checked') {
-      if (!t.sources?.length) no(`claim-sources:${c.at}`, 'check', `${c.at}("${clip(t.text, 24)}"): sure가 checked면 sources에 연 자료의 번호(아래 목록의 { "seen": "t3" })나 기억·대화 번호를 단다.`);
-      else sourceProblems(`claim-source:${c.at}`, `${c.at}("${clip(t.text, 24)}")`, t.sources, c.relay);
+      if (!t.sources?.length) no(`claim-sources:${c.at}`, 'check', `${c.at}("${clipFlat(t.text, 24)}"): sure가 checked면 sources에 연 자료의 번호(아래 목록의 { "seen": "t3" })나 기억·대화 번호를 단다.`);
+      else sourceProblems(`claim-source:${c.at}`, `${c.at}("${clipFlat(t.text, 24)}")`, t.sources, c.relay);
     } else if (t.sure === 'unchecked') {
-      if (!t.unable) no(`claim-unable:${c.at}`, 'check', `${c.at}("${clip(t.text, 24)}"): 확인 안 됨에는 unable(못 본 자료 what과 못 연 이유 why)을 적는다. 열 수 있는 자료면 열어 보고 checked로 다시 채운다.`);
-      else unable(`claim-unable:${c.at}`, `${c.at}("${clip(t.text, 24)}")`, t.unable);
-    } else if (!t.no_source?.trim()) no(`claim-guess:${c.at}`, 'json', `${c.at}("${clip(t.text, 24)}"): 짐작(guess)에는 no_source(확인할 자료가 원래 없는 까닭)를 적는다. 확인할 자료가 있으면 열어 보고 checked로 다시 채운다.`);
+      if (!t.unable) no(`claim-unable:${c.at}`, 'check', `${c.at}("${clipFlat(t.text, 24)}"): 확인 안 됨에는 unable(못 본 자료 what과 못 연 이유 why)을 적는다. 열 수 있는 자료면 열어 보고 checked로 다시 채운다.`);
+      else unable(`claim-unable:${c.at}`, `${c.at}("${clipFlat(t.text, 24)}")`, t.unable);
+    } else if (!t.no_source?.trim()) no(`claim-guess:${c.at}`, 'json', `${c.at}("${clipFlat(t.text, 24)}"): 짐작(guess)에는 no_source(확인할 자료가 원래 없는 까닭)를 적는다. 확인할 자료가 있으면 열어 보고 checked로 다시 채운다.`);
   }
 
   supportProblems(input).forEach((p) => refuse.push(p));
@@ -411,7 +406,7 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
     for (const h of hashes) if (!ev.anywhere(h)) no(`hash:${h}`, 'check', `커밋 해시로 보이는 ${h}가 이 대화의 도구 출력에 없다. git log 등으로 확인한 해시를 쓴다.`);
     const pushSaid = fields.find((f) => PUSH_SAID.test(f.text));
     if (pushSaid && !ev.list.entries.some((e) => SHELL.test(e.tool) && PUSH_RUN.test(e.command ?? '') && !e.error))
-      no('push-said', 'act', `${pushSaid.at}: push했다고 쓰여 있는데("${clip(PUSH_SAID.exec(pushSaid.text)?.[0] ?? '', 20)}") 이 대화에 git push를 돌린 기록이 없다. git status·git log로 확인한다.`);
+      no('push-said', 'act', `${pushSaid.at}: push했다고 쓰여 있는데("${clipFlat(PUSH_SAID.exec(pushSaid.text)?.[0] ?? '', 20)}") 이 대화에 git push를 돌린 기록이 없다. git status·git log로 확인한다.`);
   }
 
   userWordsProblems(input, d).forEach((p) => refuse.push(p));
@@ -422,11 +417,11 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
   for (const item of reviewItemsFor(input, d.reportReceived)) {
     const v = input.review?.[item];
     if (!v) no(`review:${item}`, 'json', `review.${item}가 없다: ${REVIEW_ITEMS[item]}? 참/거짓과 한 줄 이유를 적는다.`);
-    else if (!v.ok) no(`review-false:${item}`, REVIEW_BACK[item], `review.${item}가 거짓이다(${clip(v.why, 60)}). 그 자리를 고친 뒤 다시 판단해 적는다.`);
+    else if (!v.ok) no(`review-false:${item}`, REVIEW_BACK[item], `review.${item}가 거짓이다(${clipFlat(v.why, 60)}). 그 자리를 고친 뒤 다시 판단해 적는다.`);
   }
 
-  // Warnings.
-  const deciding = (input.questions ?? []).flatMap((q) => [q.text, ...q.options.flatMap((o) => [o.text, ...(o.basis?.kind === 'checked' ? [o.basis.text] : [])])]);
+  // Warnings. The made-up words are looked for in the fields the Stop hook's deciding lines come from (answer-rules.ts).
+  const deciding = decidingTexts(input.questions ?? []);
   const invented = [...new Set(deciding.flatMap((t) => inventedWordsInLine(t, d.inventedWords)))];
   if (invented.length) warn.push({ key: 'invented', back: 'json', text: `질문·선택지·근거에 풀이 없는 지어낸 말이 있다: ${invented.join(', ')}. 사람이 말로 할 법한 말로 바꾸거나 바로 뒤 괄호에 풀어 쓴다.` });
   if (d.reportReceived && (input.questions ?? []).length && !(input.questions ?? []).some((q) => q.origin === 'report'))
@@ -446,6 +441,45 @@ export function checkFields(input: ComposeInput, d: CheckDeps): CheckResult {
     });
   const seenKeys = new Set<string>();
   return { refuse: refuse.filter((p) => !seenKeys.has(p.key) && seenKeys.add(p.key)), warn };
+}
+
+/** A question's words as the Stop hook reads its block for a leaning one: its sentence, judgment, options, details and bases. */
+function questionWords(q: Question): string[] {
+  const b = (o: Question['options'][number]) => (o.basis?.kind === 'checked' ? [o.basis.text] : o.basis?.kind === 'guess' ? [o.basis.no_source ?? '', o.basis.text ?? ''] : o.basis ? [o.basis.why.detail] : []);
+  return [q.text, judgmentText(q.judgment), ...q.options.flatMap((o) => [o.text, ...(o.details ?? []).map(plain), ...b(o)])].filter(Boolean);
+}
+
+/**
+ * A conditional question (the user's call 2026-12-04: a question that leans on another's answer is asked in the same answer,
+ * with its condition): depends_on names a question of this answer (or one still open) and one of its options, never the
+ * question itself or the program's "기타 (직접 입력)"; a question whose words lean on another question of this answer
+ * ("A1이면", answer-rules.ts leansOn: the Stop hook's dependent-question reading, moved here) without that condition is
+ * refused, to write the condition. `labels`: this answer's questions' labels; `open`: the open labels (null when unknown).
+ */
+export function conditionProblems(input: ComposeInput, qi: number, labels: string[], open: ReadonlySet<string> | null): Problem[] {
+  const out: Problem[] = [];
+  const q = (input.questions ?? [])[qi];
+  if (!q) return out;
+  const own = labels[qi];
+  const cond = conditionOf(q);
+  if (cond) {
+    const at = labels.indexOf(cond.label);
+    if (cond.label === own) out.push({ key: `depends:${qi}`, back: 'json', text: `depends_on이 이 질문 자신(${own})을 가리킨다. 기대는 앞 질문의 알파벳을 적는다.` });
+    else if (at >= 0) {
+      const n = (input.questions ?? [])[at].options.length;
+      const missing = conditionOptions(cond).filter((o) => o > n);
+      if (missing.length) out.push({ key: `depends-option:${qi}`, back: 'json', text: `depends_on의 선택지 ${missing.join(', ')}번이 질문 ${cond.label}에 없다(선택지 1~${n}번. "기타 (직접 입력)"은 조건으로 쓰지 않는다).` });
+    } else if (open && !open.has(cond.label))
+      out.push({ key: `depends:${qi}`, back: 'json', text: `depends_on의 ${cond.label}은 이 답의 질문(${labels.join(', ') || '없음'})도 열린 질문도 아니다. 기대는 질문의 알파벳을 적는다.` });
+  }
+  const leaned = leaningOn(questionWords(q).join('\n'), labels.filter((l) => l !== own));
+  if (leaned && cond?.label !== leaned)
+    out.push({
+      key: `depends-text:${qi}`,
+      back: 'json',
+      text: `글이 같은 답의 질문 ${leaned}의 답에 기댄다("${clipFlat(questionWords(q).find((t) => leansOn(leaned).test(t)) ?? '', 30)}"). ${leaned}의 어느 선택지일 때만 묻는 질문이면 depends_on에 { "label": "${leaned}", "option": 선택지 번호(여럿이면 [1, 2]) }를 적는다(질문 줄은 프로그램이 "${own}(${conditionNote({ label: leaned, option: 1 })}). …?" 모양으로 정해 준다). 기대지 않으면 글을 고친다.`,
+    });
+  return out;
 }
 
 /**
@@ -476,9 +510,9 @@ export function unableProblems(u: Unable, d: Pick<CheckDeps, 'evidence' | 'memor
     if (!u.why.seen) out.push(`못 연 이유가 ${kind}면 why.seen에 그 일이 난 이 턴 번호를 단다`);
     else if (!e) out.push(`why.seen ${u.why.seen}는 이 대화의 번호 목록에 없다`);
     else if (!e.inTurn) out.push(`why.seen ${u.why.seen}는 이 턴의 것이 아니다. 이 턴에 다시 열어 본다`);
-    else if (kind === 'handed_off' && !(e.kind === 'launch' || e.kind === 'report' || /run-job|start-worker/.test(e.command ?? ''))) out.push(`why.seen ${u.why.seen}(${clip(e.label, 40)})는 서브에이전트·run-job에 넘긴 기록이 아니다`);
-    else if (kind !== 'handed_off' && !looksFailed(e)) out.push(`why.seen ${u.why.seen}(${clip(e.label, 40)})의 결과에 오류가 없다. 그 결과를 다시 읽고 열린 내용으로 채운다`);
-    else if (kind === 'tool_failed' && 'file' in w && !squash(e.input).includes(squash(name))) out.push(`why.seen ${u.why.seen}(${clip(e.label, 40)})는 ${name}을 연 기록이 아니다`);
+    else if (kind === 'handed_off' && !(e.kind === 'launch' || e.kind === 'report' || /run-job|start-worker/.test(e.command ?? ''))) out.push(`why.seen ${u.why.seen}(${clipFlat(e.label, 40)})는 서브에이전트·run-job에 넘긴 기록이 아니다`);
+    else if (kind !== 'handed_off' && !looksFailed(e)) out.push(`why.seen ${u.why.seen}(${clipFlat(e.label, 40)})의 결과에 오류가 없다. 그 결과를 다시 읽고 열린 내용으로 채운다`);
+    else if (kind === 'tool_failed' && 'file' in w && !squash(e.input).includes(squash(name))) out.push(`why.seen ${u.why.seen}(${clipFlat(e.label, 40)})는 ${name}을 연 기록이 아니다`);
   }
   if (kind === 'site_blocked' && !('web' in w)) out.push('사이트 막힘(site_blocked)은 what이 web인 자료에만 쓴다');
   if (kind === 'rule_forbidden' && !('file' in w && /backups[\\/]+error/i.test(w.file))) out.push('규칙상 열지 않는 자료(rule_forbidden)는 backups/error 안의 파일에만 쓴다');
@@ -490,7 +524,8 @@ export function unableProblems(u: Unable, d: Pick<CheckDeps, 'evidence' | 'memor
 /**
  * The conclusion's support (the user's call 2026-11-28): it names the items it rests on — a claim that says how it is
  * known (a paragraph or a list item with sure), a relayed report's item, a done item. An answer with nothing of the kind
- * (one that only asks) leaves it empty; then the conclusion gets a paragraph's state check.
+ * (one that only asks) leaves it empty; then the conclusion gets a paragraph's state check. A list's block number alone
+ * ("s1.2") names every item of it with sure (the user's call 2026-12-04), so a list with one is pointable as a whole.
  */
 function supportProblems(input: ComposeInput): Problem[] {
   const out: Problem[] = [];
@@ -500,8 +535,11 @@ function supportProblems(input: ComposeInput): Problem[] {
   const pointable: string[] = [];
   sections.forEach((s, si) =>
     s.blocks.forEach((b, bi) => {
-      if ('p' in b && typeof b.p !== 'string') pointable.push(`s${si + 1}.${bi + 1}`);
-      if ('list' in b) b.list.forEach((t, i) => typeof t !== 'string' && pointable.push(`s${si + 1}.${bi + 1}.${i + 1}`));
+      if ('p' in b && typeof b.p !== 'string') pointable.push(blockRef(si, bi));
+      if ('list' in b && b.list.some((t) => typeof t !== 'string')) {
+        pointable.push(blockRef(si, bi));
+        b.list.forEach((t, i) => typeof t !== 'string' && pointable.push(blockRef(si, bi, i)));
+      }
     }),
   );
   relay.forEach((r, ri) => {
@@ -520,13 +558,12 @@ function supportProblems(input: ComposeInput): Problem[] {
     const m = SUPPORT_REF.exec(ref);
     if (!m || !pointable.includes(ref)) {
       const block = m?.[1] ? sections[Number(m[1]) - 1]?.blocks[Number(m[2]) - 1] : undefined;
-      const why = block && !m?.[3] && 'list' in block ? '목록은 항목 번호까지 적는다("s1.2.3")' : block ? 'sure를 단 문단·목록 항목이 아니다' : '없는 항목이다';
+      const why = block && 'list' in block && !m?.[3] ? 'sure를 단 항목이 없는 목록이다' : block ? 'sure를 단 문단·목록 항목이 아니다' : '없는 항목이다';
       out.push({ key: `support:${ref}`, back: 'json', text: `support의 "${ref}": ${why}(가리킬 수 있는 것: ${pointable.slice(0, 12).join(', ') || '없음'}).` });
     }
   }
   return out;
 }
-
 
 /**
  * Started this turn and left running (a subagent in the background, a background command whose end did not come this
@@ -540,7 +577,7 @@ function waitWarnings(input: ComposeInput, ev: EvidenceIndex): Problem[] {
   const running = turn.filter((e) => e.kind === 'launch' && !timer(e) && !(e.toolUseId && notices.some((n) => n.includes(e.toolUseId!))));
   const waits = input.next === 'none' ? [] : input.next.steps.filter((s) => s.wait);
   if (running.length && !waits.length)
-    return [{ key: 'wait-missing', back: 'json', text: `이 턴에 띄운 일(${running.map((e) => clip(e.label, 30)).join(', ')})이 아직 도는데 next에 기다리기 단계(wait)가 없다.` }];
+    return [{ key: 'wait-missing', back: 'json', text: `이 턴에 띄운 일(${running.map((e) => clipFlat(e.label, 30)).join(', ')})이 아직 도는데 next에 기다리기 단계(wait)가 없다.` }];
   if (!running.length && waits.length && !turn.some((e) => e.kind === 'launch' && !timer(e)))
     return [{ key: 'wait-extra', back: 'json', text: '이 턴에 띄운 일이 없는데 next에 기다리기 단계가 있다. 앞 턴에 띄운 일이 아직 돌면 그대로 둔다.' }];
   return [];
@@ -565,13 +602,13 @@ function workProblems(input: ComposeInput, d: CheckDeps, warn: Problem[]): Probl
   const open = (id: number, at: string, key: string): boolean => {
     const w = lookup(id);
     if (!w) out.push({ key, back: 'act', text: `${at}: 업무 #${id}이 업무 장부에 없다. create_work로 먼저 적고 돌려받은 번호를 넣는다.` });
-    else if (isClosed(w.status)) out.push({ key, back: 'act', text: `${at}: 업무 #${id}(${clip(w.title, 20)})은 이미 ${w.status}다. 이어 갈 일이면 create_work로 새 업무를 먼저 적고 그 번호를 넣는다.` });
+    else if (isClosed(w.status)) out.push({ key, back: 'act', text: `${at}: 업무 #${id}(${clipFlat(w.title, 20)})은 이미 ${w.status}다. 이어 갈 일이면 create_work로 새 업무를 먼저 적고 그 번호를 넣는다.` });
     else return true;
     return false;
   };
   if (input.next !== 'none')
     input.next.steps.forEach((s, i) => {
-      const at = `next.steps[${i}]("${clip(s.text, 20)}")`;
+      const at = `next.steps[${i}]("${clipFlat(s.text, 20)}")`;
       if (s.wait) open(s.wait.work, `${at} wait`, `wait-work:${i}`);
       if (s.kind === 'continue' && s.work === undefined)
         out.push({ key: `continue-work:${i}`, back: 'act', text: `${at}: 비서가 이어서 할 단계(kind continue)에는 그 업무 번호(work)를 넣는다. 장부에 없으면 create_work로 먼저 적는다.` });
@@ -582,7 +619,7 @@ function workProblems(input: ComposeInput, d: CheckDeps, warn: Problem[]): Probl
   const tasks = (input.memory ?? []).flatMap((a) => ('task' in a && d.records?.[a.key]?.kind === 'task' ? [a.task] : []));
   const calls = (d.evidence?.turn ?? []).filter((e) => /(?:^|__)update_work$/.test(e.tool) && !e.error);
   (input.relay ?? []).forEach((r, ri) => {
-    const at = `relay[${ri}]("${clip(r.name, 20)}")`;
+    const at = `relay[${ri}]("${clipFlat(r.name, 20)}")`;
     if (r.work === undefined) {
       if (r.from !== 'peer') out.push({ key: `relay-work:${ri}`, back: 'act', text: `${at}: ${r.from} 보고에는 그 업무 번호(work)를 넣는다. 장부에 없으면 create_work로 먼저 적는다.` });
       return;
@@ -598,7 +635,7 @@ function workProblems(input: ComposeInput, d: CheckDeps, warn: Problem[]): Probl
       out.push({
         key: `relay-work-update:${ri}`,
         back: 'act',
-        text: `${at}: 보고의 업무 #${r.work}(${clip(w.title, 20)}) 처리가 없다. memory에 { "key": "…", "task": { "id": ${r.work}, "event": { "kind": "보고", "text": "보고 요지" } } }를 넣는다(확인해서 끝났으면 "status": "완료"와 "evidence"도, 실패면 event 실패).`,
+        text: `${at}: 보고의 업무 #${r.work}(${clipFlat(w.title, 20)}) 처리가 없다. memory에 { "key": "…", "task": { "id": ${r.work}, "event": { "kind": "보고", "text": "보고 요지" } } }를 넣는다(확인해서 끝났으면 "status": "완료"와 "evidence"도, 실패면 event 실패).`,
       });
     else if (mine.length && !mine.some((t) => t.event || t.status))
       out.push({ key: `relay-work-update:${ri}`, back: 'json', text: `${at}: 업무 #${r.work}의 task에 보고 이력(event 보고·실패)이나 상태를 넣는다.` });
@@ -625,7 +662,7 @@ function userWordsProblems(input: ComposeInput, d: CheckDeps): Problem[] {
   // A turn whose words are answers to open questions says what became of each in its handled item instead.
   const answerItems = (d.items ?? []).some((i) => i.kind === 'user-answer');
   if (said && !answerItems && !(u?.saved?.length || u?.not_saved))
-    out.push({ key: 'user-words', back: 'act', text: `이번 턴에 사용자 말이 있다("${clip(said, 40)}"). 기억할 것(결정·사실·선호·할 일·사람)이면 remember로 저장하고 user_words.saved에 번호를, 아니면 user_words.not_saved에 까닭 갈래와 이유를 적는다.` });
+    out.push({ key: 'user-words', back: 'act', text: `이번 턴에 사용자 말이 있다("${clipFlat(said, 40)}"). 기억할 것(결정·사실·선호·할 일·사람)이면 remember로 저장하고 user_words.saved에 번호를, 아니면 user_words.not_saved에 까닭 갈래와 이유를 적는다.` });
   for (const id of savedIds(u?.saved ?? [], d, 'user_words.saved', 'saved', out)) {
     if (!live(id, `saved-live:${id}`, 'user_words.saved의')) continue;
     if (!savedNow(d, id))
@@ -675,8 +712,7 @@ function openQuestionProblems(input: ComposeInput, d: CheckDeps, given: Readonly
     if (j.do !== 'keep' && given.has(l)) no(`open-question-asked:${l}`, `${at}: ${l}을 ${j.do === 'close' ? '닫는다' : '보류한다'}면서 같은 답의 questions에서 다시 묻는다. 다시 묻는다면 open_questions에서 뺀다.`);
   });
   if (!d.openQuestions) return out;
-  const settled = new Set((input.settled ?? []).map((s) => s.label.toUpperCase()));
-  const missing = questionsToJudge(d, new Set(given.keys())).filter((q) => !judged.has(q.label) && !settled.has(q.label));
+  const missing = questionsToJudge(d, new Set(given.keys())).filter((q) => !judged.has(q.label));
   if (missing.length)
     no(
       'open-questions-missing',
@@ -733,7 +769,7 @@ function handledProblems(input: ComposeInput, d: CheckDeps, warn: Problem[]): Pr
       continue;
     }
     seen.add(h.item);
-    const name = `${at}([${KIND_TEXT[i.kind]}] ${clip(i.text, 30)})`;
+    const name = `${at}([${KIND_TEXT[i.kind]}] ${clipFlat(i.text, 30)})`;
     if (i.kind === 'user-answer') {
       if (h.do) no(`handled-do:${h.item}`, 'json', `${name}: 사용자 답 항목은 do 대신 saved(이 턴에 저장한 기억 번호)나 not_saved(까닭)를 적는다.`);
       if (!h.saved?.length && !h.not_saved) {

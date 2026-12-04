@@ -261,6 +261,47 @@ function Clear-StaleWorkerEntries([string]$Claude, [DateTime]$Now = [DateTime]::
   }
 }
 
+# 업무 끝 기록(done_at) 없이 남은 기록: 세션을 worker-done 없이 끄거나 공간을 보관하면 일하는 중으로 영영 남아 대시보드에
+# 기록만 남은 세션(orphan)으로 계속 보인다. 시작한 지 $WorkerOrphanHours시간이 지났고 살아 있지 않으면(그 설정 폴더가 없거나,
+# 목록에 없거나, 목록에 status·pid 없이 꺼진 상태로만 나오면) 지우고 stale_stop으로 남긴다. 목록을 못 읽었거나 status 없이 pid만
+# 있으면 모르므로 남긴다. 목록 읽기는 오래 걸려 잠금 밖에서 하고, 잠근 뒤에는 그사이 바뀌지 않은 기록(done_at 없음, 같은 시작 시각)만 지운다.
+$WorkerOrphanHours = 24
+function Clear-OrphanWorkerEntries([string]$Claude, [DateTime]$Now = [DateTime]::UtcNow) {
+  $state = Read-WorkerState
+  $old = @($state.PSObject.Properties | ForEach-Object { $_.Value } | Where-Object {
+      $at = [DateTime]::MinValue
+      $_ -and $_.id -and -not $_.done_at -and -not (Test-WorkerClaimed $_ $Now) -and
+        [DateTime]::TryParse("$($_.started_at)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$at) -and
+        ($Now - $at.ToUniversalTime()).TotalHours -ge $WorkerOrphanHours
+    })
+  if (-not $old.Count) { return }
+  $savedConfig = $env:CLAUDE_CONFIG_DIR
+  $dead = @()
+  try {
+    foreach ($e in $old) {
+      if ($e.config_dir -and -not (Test-Path -LiteralPath $e.config_dir -PathType Container)) { $dead += $e; continue }
+      Use-ConfigDir $e.config_dir
+      try { $a = Get-WorkerAgent $Claude "$($e.id)" } catch { continue }
+      if (-not $a -or (-not "$($a.status)" -and -not "$($a.pid)")) { $dead += $e }
+    }
+  } finally {
+    if ($savedConfig) { $env:CLAUDE_CONFIG_DIR = $savedConfig } else { Remove-Item env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue }
+  }
+  if (-not $dead.Count) { return }
+  $gone = @(Update-JsonStateFile (Get-WorkerStateFile) {
+      param($s)
+      $hit = @($dead | Where-Object {
+          $p = $s.PSObject.Properties["$($_.id)"]
+          $p -and -not $p.Value.done_at -and "$($p.Value.started_at)" -eq "$($_.started_at)"
+        })
+      foreach ($h in $hit) { $s.PSObject.Properties.Remove("$($h.id)") }
+      , $hit
+    } | ForEach-Object { $_ } | Where-Object { $_ })
+  foreach ($e in $gone) {
+    Add-WorkerReuseLog ([ordered]@{ at = $Now.ToString('o'); event = 'stale_stop'; folder = $e.folder; provider = $e.provider; name = $e.name; id = $e.id; started_at = $e.started_at; done_at = $null })
+  }
+}
+
 # ---- start-worker.ps1 ------------------------------------------------------------------------
 
 function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$PromptFile, [string]$Provider, [string]$Effort, [switch]$Chrome, [switch]$LockTests, [switch]$New, [switch]$DryRun) {
@@ -320,6 +361,8 @@ function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$
   $now = [DateTime]::UtcNow
   # 끌 대기 프로세스를 잃은 오래된 쉬는 기록(다른 공간·공급자 것도)을 먼저 치운다(Clear-StaleWorkerEntries).
   try { Clear-StaleWorkerEntries $claude $now } catch { [Console]::Error.WriteLine("오래된 업무 세션 기록을 못 치웠어요: $_") }
+  # 끝 기록 없이 하루 넘게 남은 꺼진 세션 기록도 치운다(Clear-OrphanWorkerEntries).
+  try { Clear-OrphanWorkerEntries $claude $now } catch { [Console]::Error.WriteLine("끝 기록 없는 업무 세션 기록을 못 치웠어요: $_") }
   $claim = "$PID@$($now.ToString('o'))"
   $idle = @(Update-JsonStateFile (Get-WorkerStateFile) {
       param($s)
@@ -394,7 +437,8 @@ function Start-Worker([string]$Folder, [string]$Name, [string]$Prompt, [string]$
   # 계정에 붙인 claude.ai 커넥터(예: Google Calendar)는 업무에 쓰지 않으므로 업무 세션에는 붙이지 않는다.
   # 업무 세션은 이미 떠 있는 백그라운드 서비스의 환경을 물려받으므로, 공간 도구가 비서 진입점 폴더(bin\)를 찾는 비서 폴더 환경변수
   # (이 비서 번호의 SECRETARY_<번호>_DIR)도 여기서 넘긴다(common.ps1 Get-SecretaryDirVars).
-  $workerEnv = [pscustomobject]@{ ENABLE_CLAUDEAI_MCP_SERVERS = 'false' }
+  # run-job 안에서 띄운 서비스가 가진 run-job 표시(SECRETARY_RUN_JOB·SECRETARY_OUTWARD_WORK)도 빈 값으로 덮어, 업무 세션이 run-job으로 읽히지 않게 한다.
+  $workerEnv = [pscustomobject]@{ ENABLE_CLAUDEAI_MCP_SERVERS = 'false'; SECRETARY_RUN_JOB = ''; SECRETARY_OUTWARD_WORK = '' }
   foreach ($v in (Get-SecretaryDirVars).GetEnumerator()) { $workerEnv | Add-Member -NotePropertyName $v.Key -NotePropertyValue $v.Value -Force }
   $workerExtra.env = $workerEnv
   # 바깥 일(보내기·게시·올리기·지우기·결제)은 그 업무(works.session_ref로 찾음)의 규칙대로 막거나 통과시킨다(common.ps1 Get-OutwardHook).

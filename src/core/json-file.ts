@@ -1,4 +1,7 @@
-/** Reading a JSON file (PowerShell writes some with a BOM), and adding a line to a record file (JSON Lines). */
+/**
+ * Reading a JSON file (PowerShell writes some with a BOM), reading and adding lines of a record file (JSON Lines), and
+ * writing a file whole through a temp file, under a lock shared with the PowerShell scripts when it is a state file.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -52,4 +55,78 @@ export function appendJsonLine(file: string, value: unknown, opts: { maxBytes?: 
     // No file yet, or a cut that failed: the line is still added.
   }
   fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
+}
+
+/** The values of JSON Lines text that `keep` takes; blank and broken lines are skipped. */
+export function parseJsonLines<T>(text: string, keep: (v: T) => boolean): T[] {
+  const out: T[] = [];
+  for (const raw of text.split('\n')) {
+    if (!raw.trim()) continue;
+    try {
+      const v = JSON.parse(raw) as T;
+      if (keep(v)) out.push(v);
+    } catch {
+      // A broken line (one cut while being written, say) is skipped.
+    }
+  }
+  return out;
+}
+
+/** A record file's values that `keep` takes ([] when the file can't be read). */
+export function readJsonLines<T>(file: string, keep: (v: T) => boolean): T[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  return parseJsonLines(text, keep);
+}
+
+/** Writes a file whole through a temp file beside it, swapped in: a reader never sees half a file. Its folder is made when missing. */
+export function writeFileAtomic(file: string, data: string | Uint8Array, opts: fs.WriteFileOptions = {}): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data, opts);
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Runs body holding <file>.lock alone (no sharing), the same lock the PowerShell scripts take around a state file
+ * (scripts/lib/common.ps1 Invoke-WithFileLock: FileShare.None). libuv's UV_FS_O_EXLOCK (0x10000000) opens with no sharing on Windows.
+ */
+export function withFileLock<T>(file: string, body: () => T, timeoutMs = 30000): T {
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const exlock = process.platform === 'win32' ? 0x10000000 : 0;
+  const deadline = Date.now() + timeoutMs;
+  let fd: number | undefined;
+  while (fd === undefined) {
+    try {
+      fd = fs.openSync(lock, fs.constants.O_RDWR | fs.constants.O_CREAT | exlock);
+    } catch (e) {
+      if (Date.now() >= deadline) throw new Error(`상태 파일 잠금을 못 얻었어요: ${lock} (${(e as Error).message})`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try {
+    return body();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Rewrites a JSON state file under its lock, read again inside it (common.ps1 Update-JsonStateFile does the same); a missing file is left alone. */
+export function updateJsonFile(file: string, change: (s: Record<string, unknown>) => void): void {
+  withFileLock(file, () => {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      return;
+    }
+    const s = parseJsonText<Record<string, unknown>>(text);
+    change(s);
+    writeFileAtomic(file, JSON.stringify(s, null, 2));
+  });
 }

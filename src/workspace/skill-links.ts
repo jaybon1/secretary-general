@@ -23,8 +23,6 @@ import { SECRETARY_SKILLS_DIR } from '../core/paths.ts';
 export const SKILLS_DIR = SECRETARY_SKILLS_DIR;
 /** Where Claude Code reads skills: one link to SKILLS_DIR. */
 export const CLAUDE_SKILLS_DIR = '.claude/skills';
-/** The folders the CLIs read skills from: Claude Code, then Codex and Antigravity. */
-export const SKILL_LINK_DIRS = [CLAUDE_SKILLS_DIR, SKILLS_DIR] as const;
 /**
  * .gitignore lines for the links: Claude Code's folder, the common-* links, and Antigravity's list of the common skills
  * (absolute path, workspace/common-skills.ts). A workspace gets them from the fix; the secretary's own .gitignore
@@ -72,18 +70,6 @@ const entries = (dir: string): fs.Dirent[] => {
   }
 };
 const isInside = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
-
-/**
- * The skills in .agents/skills: folders with a SKILL.md, sorted. A folder may be a link to a skill another program keeps
- * up to date (Ego Lite's ego-browser) or to a common skill (common-<name>).
- */
-export function skillNames(root: string): string[] {
-  const dir = abs(root, SKILLS_DIR);
-  return entries(dir)
-    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && fs.existsSync(path.join(dir, e.name, 'SKILL.md')))
-    .map((e) => e.name)
-    .sort();
-}
 
 /** A folder holding no file at any depth (only empty folders). */
 export function isEmptyTree(dir: string): boolean {

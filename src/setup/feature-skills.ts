@@ -10,8 +10,8 @@
  * lists a skill in the wrong place). Both places taken: nothing moves, the user is asked. An update (scripts/update.mjs)
  * reads and writes a release file of such a skill at the place the user's own features.json gives it.
  *
- * Kept free of the rest of src/ (only node: imports and skill-links.ts): the update script runs it from the received
- * repository against the user's folder.
+ * Kept free of the rest of src/ (only node: imports, skill-links.ts and core/json-file.ts): the update script runs it from the
+ * received repository against the user's folder.
  */
 import fs from 'node:fs';
 import path from 'node:path';

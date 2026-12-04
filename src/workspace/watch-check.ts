@@ -10,6 +10,7 @@ import path from 'node:path';
 import { SCRIPTS, secretaryStateDir } from '../core/paths.ts';
 import type { Store } from '../store/store.ts';
 import { listProcessesSync, pidAlive } from '../core/windows-process.ts';
+import { PS_UTF8_OUTPUT } from '../core/powershell-utf8.ts';
 import { TAG } from '../core/names.ts';
 
 export const WATCH_DIR = path.join(secretaryStateDir(), 'watch');
@@ -32,7 +33,7 @@ const START_SLACK_MS = 2000;
  */
 export function processStartMs(pid: number): number | null | undefined {
   const script = [
-    '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false',
+    PS_UTF8_OUTPUT,
     `$p = @(([wmisearcher]"SELECT CreationDate FROM Win32_Process WHERE ProcessId=${Math.trunc(pid)}").Get())`,
     "if ($p.Count) { [Management.ManagementDateTimeConverter]::ToDateTime($p[0].CreationDate).ToUniversalTime().ToString('o') } else { 'none' }",
   ].join('\n');

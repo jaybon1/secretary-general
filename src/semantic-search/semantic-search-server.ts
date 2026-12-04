@@ -12,7 +12,8 @@ import { IDLE_MS, MEMORY_FILE, MODEL_DIR, MODEL_FILES, MODEL_PATH, MODEL_REPO, E
 import { logLine, noteFailure, noteRecovery, readDown, REFETCH_FAILED, writeDown } from './outage.ts';
 import type { QueueStatus, SemanticHits } from './client.ts';
 import { Store } from '../store/store.ts';
-import { pidAlive } from '../core/windows-process.ts';
+import { liveMemoryIds, vectorStamp } from '../store/memories.ts';
+import { exitWhenGone, pidAlive } from '../core/windows-process.ts';
 
 type Embed = (texts: string[]) => Promise<Float32Array[]>;
 
@@ -118,19 +119,38 @@ function release(): void {
   if (readState()?.pid === process.pid) fs.rmSync(STATE_FILE, { force: true });
 }
 
-async function backfill(store: Store, embed: Embed): Promise<void> {
+/** Embeds the memories that have no vector yet; returns how many it saved. */
+async function backfill(store: Store, embed: Embed): Promise<number> {
   const missing = store.memoriesWithoutVector(VECTOR_KEY);
-  if (missing.length === 0) return;
+  if (missing.length === 0) return 0;
   // Tags carry names the sentence may not (a workspace, a task number), so meaning search sees them too.
   const vectors = await embed(missing.map((m) => (m.tags ? `${m.content}\n${m.tags}` : m.content)));
   store.saveVectors(VECTOR_KEY, missing.map((m, i) => ({ id: m.id, vector: vectors[i] })));
+  return missing.length;
+}
+
+/**
+ * Every memory's vector, held in memory between searches: reading and decoding them all from the database took most of
+ * a search (tens of ms, more as memories grow). Read again when this server saved vectors or the stored ones changed
+ * from outside (vectorStamp); which memories still hold is read on every search (liveMemoryIds), so a memory replaced or
+ * marked untrue drops out at once.
+ */
+const vectorCache = new WeakMap<Store, { stamp: string; rows: Array<{ id: number; vector: Float32Array }> }>();
+function cachedVectors(store: Store, saved: boolean): Array<{ id: number; vector: Float32Array }> {
+  const stamp = vectorStamp(store.db, VECTOR_KEY);
+  const held = vectorCache.get(store);
+  if (held && !saved && held.stamp === stamp) return held.rows;
+  const rows = store.vectors(VECTOR_KEY, true);
+  vectorCache.set(store, { stamp, rows });
+  return rows;
 }
 
 export async function searchWith(store: Store, embed: Embed, query: string, opts: { includeInvalid?: boolean; limit: number }): Promise<SemanticHits> {
-  await backfill(store, embed);
+  const saved = await backfill(store, embed);
   const [q] = await embed([query]);
-  const scored = store
-    .vectors(VECTOR_KEY, opts.includeInvalid)
+  const live = opts.includeInvalid ? null : liveMemoryIds(store.db);
+  const scored = cachedVectors(store, saved > 0)
+    .filter(({ id }) => !live || live.has(id))
     .map(({ id, vector }) => ({ id, sim: dot(q, vector) }))
     .sort((a, b) => b.sim - a.sim);
   const median = scored.length ? scored[scored.length >> 1].sim : 0;
@@ -289,7 +309,7 @@ export async function runServer(parent?: number, refetch = false): Promise<void>
       clearTimeout(idle);
       if (!parent) idle = setTimeout(() => process.exit(0), IDLE_MS);
     };
-    if (parent) setInterval(() => pidAlive(parent) || process.exit(0), 30_000);
+    if (parent) exitWhenGone(parent, 30_000);
     const server = createSearchServer(
       async (q) => {
         const result = await searchWith(store, embed, q.query, { includeInvalid: q.includeInvalid, limit: q.limit });

@@ -18,7 +18,7 @@ import { batchTodos, parseReview, REVIEW_SIMILAR_SIM, pruneReviewLogs, ReviewBoo
 import { carriedQuestions, carryOverQuestions, dropQuestionsFrom, resolveQuestionCondition, updateOpenQuestions } from '../src/store/open-questions.ts';
 import { labelAnswers } from '../src/memory/missed-answers.ts';
 import { actionConditionProblem } from '../src/mcp/memory-tools.ts';
-import { say, talk, tempDir, tempStore } from './helpers.ts';
+import { say, tempDir, tempStore } from './helpers.ts';
 import { withoutBoilerplate } from '../src/memory/boilerplate.ts';
 const report = (over: Partial<ConsolidateReport>): ConsolidateReport => ({ at: new Date().toISOString(), ok: true, text: '보고', fromLogId: 0, throughLogId: 2, ...over });
 
@@ -55,7 +55,7 @@ test('consolidation notice: the line is asked for until an answer of the session
 
   const out = consolidateNotice(s, 'a', '기억 정리 확인', () => '[할 일]\n없음');
   assert.match(out, /<secretary-consolidate-report>/);
-  assert.match(out, /정리 끝남 · 대화 #1~#2\] 비서가 손댈 칸 없음/);
+  assert.match(out, /정리 끝남 · 대화 #1~#2\] 비서가 손댈 항목 없음/);
   assert.match(out, /실패 1개\([^)]*rate limited\)/);
   assert.match(out, /\[할 일\]\n없음/);
   assert.deepEqual(unseenReports(s), []);
@@ -133,7 +133,7 @@ test('"기억 정리 확인" hands over the totals and only the sections the sec
   assert.equal(s.getJson('consolidate_rules_chars'), undefined);
   for (const gone of ['계정 b를 치웠다', '알림 시각', '주제 요약(', '새 기억 번호', '검수(', '그대로: #900203', '가까운 기억 짝']) assert.ok(!out.includes(gone), gone);
   assert.match(out, /\[기억 정리 합계\] 보고 1개 · 새 기억 3개/);
-  assert.match(out, /\[기억 정리 합계\][\s\S]*\[핵심 프로필\][\s\S]*\[주요 현안\][\s\S]*\[할 일\][\s\S]*\[비서가 손댈 칸\][\s\S]*바뀐 듯한 안건:/);
+  assert.match(out, /\[기억 정리 합계\][\s\S]*\[핵심 프로필\][\s\S]*\[주요 현안\][\s\S]*\[할 일\][\s\S]*\[비서가 손댈 항목\][\s\S]*바뀐 듯한 안건:/);
 });
 
 // [늘 남김] 없으면 놓치는 실수: 정리 담당의 판정을 코드가 작업으로 잘못 바꿔, 옛 상태가 대체되지 않고 남거나("UAC 꺼짐" 기억이
@@ -279,7 +279,7 @@ test('to-do close cells: an open to-do close to a done memory of the batch gets 
   assert.match((cells.fill(s, [{ cell: 'T1' }]) as { error: string }).error, /하나만/);
   assert.deepEqual(cells.fill(s, [{ cell: 'T1', close: 'done' }]), { closed: [todo], forgotten: [] });
   assert.equal(s.getMemory(todo)!.superseded_by, done);
-  assert.equal(s.getCloseKind(todo), 'done');
+  assert.equal((s.db.prepare('SELECT kind FROM action_closes WHERE memory_id = ?').get(todo) as { kind: string } | undefined)?.kind, 'done');
   assert.deepEqual(cells.open(s), []);
   assert.deepEqual(await cells.find(s), [], 'a cell is made once per to-do');
 

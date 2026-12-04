@@ -10,7 +10,8 @@
  * and a claim's sources, a relayed report's checked places, what was done with the user's words.
  *
  * A source is a number, not a text (the user's call 2026-11-28): the program numbers what the conversation opened since its
- * last compaction ("[t3] Read src/x.ts 190-210", seen-list.ts) and hands the list back; a source names one of them
+ * last compaction ("[t3] Read src/x.ts 190-210", seen-list.ts), tells each tool result its number as it comes back
+ * (seen-number-hook.ts) and hands the turn's list back with a refusal about sources; a source names one of them
  * ({ seen: "t3" }), a memory or a conversation row by its id, or the user's words. A text matched against the transcript
  * matched the tool's own call too and let anything through.
  *
@@ -27,6 +28,11 @@
  *
  * A wrong shape is said with the field's name and a right shape (each schema's `error`): the default zod message named
  * neither, and the call was made again by guess.
+ *
+ * The pieces used in many fields (Source, What, Why, Unable, Text, Basis) carry a `.meta({ id })`: the tool's JSON
+ * schema then has each once under definitions and `$ref`s it, instead of writing it out in every field (about half the
+ * schema's size, loaded with the tool at every session start and after every compaction). The checks are the same zod
+ * schemas either way.
  */
 import { z } from 'zod';
 import { HANDLED_DOS } from './turn-items.ts';
@@ -34,6 +40,7 @@ import { REMEMBER_SHAPE } from '../memory/memory-calls.ts';
 import { RECORD_MISTAKE_SHAPE } from '../mistake-guards/record-mistake.ts';
 import { MAIN_AGENDA_RULE, UPDATE_WORK_SHAPE } from '../workspace/work-update.ts';
 import { ANSWER_REASON_KINDS, CLOSE_KINDS } from '../store/store.ts';
+import type { Condition } from '../mistake-guards/answer-rules.ts';
 
 /**
  * Bumped when a field changes meaning: structured_messages.schema_version keeps which shape a stored draft has.
@@ -45,8 +52,12 @@ import { ANSWER_REASON_KINDS, CLOSE_KINDS } from '../store/store.ts';
  *   kind continue), a relay names its report's work (`work`).
  * 7 (2026-12-01): the kept fields carry `shown` beside them, what the program added as the answer shows it (store/structured-messages.ts ShownValues).
  * 8 (2026-12-01): `open_questions`, a judgment for each question open at the turn's start (keep, close, defer); `settled` is read as close.
+ *   (2026-12-04: `settled` is no field any more; an answer file that still has it is read with it as open_questions' close: parseComposeInput.)
+ * 9 (2026-12-04): a question's `depends_on` is a condition { label, option } (a conditional question, asked in the same
+ *   answer as the one it leans on); before, a bare label, refused for a question of the same answer (conditionOf).
+ * 10 (2026-12-04): depends_on's option may be a list of options ({ label, option: [1, 2] }: asked when any of them is picked).
  */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 10;
 
 /** A message with the field's right shape, for a schema's own issues. */
 const shape = (example: string) => ({ error: () => `바른 모양: ${example}` });
@@ -61,8 +72,8 @@ const SOURCE = z.union(
     z.object({ log: z.number().int() }).strict(),
     z.object({ user: z.string().min(1).describe('사용자 말 그대로') }).strict(),
   ],
-  shape('{ "seen": "t3" } 또는 { "seen": "t3", "lines": "20-31" } · { "memory": 1234 } · { "log": 1234 } · { "user": "사용자 말 그대로" }. t 번호는 거절 때 오는 이 턴 번호 목록에서 고른다'),
-);
+  shape('{ "seen": "t3" } 또는 { "seen": "t3", "lines": "20-31" } · { "memory": 1234 } · { "log": 1234 } · { "user": "사용자 말 그대로" }. t 번호는 도구 결과마다 붙는 [출처 t3]에서 고른다'),
+).meta({ id: 'Source' });
 export type Source = z.infer<typeof SOURCE>;
 
 /** What could not be opened, as a source's shape: the program refuses one that can be opened (a file on this PC, a commit, a live memory, a row). */
@@ -77,7 +88,7 @@ const WHAT = z.union(
     z.object({ thing: z.string().min(1).describe('그 밖의 자료: 다른 PC의 것, 바깥 서비스, 아직 없는 결과') }).strict(),
   ],
   shape('{ "file": "경로" } · { "commit": "해시" } · { "memory": 1234 } · { "log": 1234 } · { "web": "주소" } · { "screen": "화면·소리" } · { "thing": "그 밖의 자료" }'),
-);
+).meta({ id: 'What' });
 export type What = z.infer<typeof WHAT>;
 
 /** Why it could not be opened: the kinds the program can hold against something (checks.ts unableProblems). */
@@ -102,9 +113,9 @@ const WHY = z
     seen: z.string().regex(SEEN_ID).optional().describe('tool_failed·site_blocked·handed_off면 필수: 그 일이 난 이 턴 번호'),
   })
   .strict()
-  .describe('못 연 이유');
+  .meta({ id: 'Why', description: '못 연 이유' });
 
-const UNABLE = z.strictObject({ what: WHAT.describe('못 본 자료'), why: WHY }, shape('{ "what": { "file": "경로" }, "why": { "kind": "tool_failed", "detail": "…", "seen": "t3" } }'));
+const UNABLE = z.strictObject({ what: WHAT.describe('못 본 자료'), why: WHY }, shape('{ "what": { "file": "경로" }, "why": { "kind": "tool_failed", "detail": "…", "seen": "t3" } }')).meta({ id: 'Unable' });
 export type Unable = z.infer<typeof UNABLE>;
 
 const TEXT = z.union(
@@ -121,7 +132,7 @@ const TEXT = z.union(
       .strict(),
   ],
   shape('글 한 줄("설명") 또는 { "text": "…", "sure": "checked", "sources": [{ "seen": "t3" }] } · { "text": "…", "sure": "unchecked", "unable": { "what": …, "why": … } } · { "text": "…", "sure": "guess", "no_source": "…" }'),
-);
+).meta({ id: 'Text' });
 export type Text = z.infer<typeof TEXT>;
 
 const BASIS = z.union(
@@ -136,8 +147,8 @@ const BASIS = z.union(
       })
       .strict(),
   ],
-  shape('{ "kind": "checked", "text": "…", "sources": [{ "seen": "t3" }] } · { "kind": "unable", "what": { "file": "경로" }, "why": { "kind": "…", "detail": "…" } } · { "kind": "guess", "no_source": "…", "jev": { "pick": 1, "prob": 70 } }'),
-);
+  shape('{ "kind": "checked", "text": "…", "sources": [{ "seen": "t3" }] } · { "kind": "unable", "what": { "file": "경로" }, "why": { "kind": "…", "detail": "…" } } · { "kind": "guess", "no_source": "…" }(짐작은 추천 없는 선택지에만)'),
+).meta({ id: 'Basis' });
 export type Basis = z.infer<typeof BASIS>;
 
 const BLOCK = z.union(
@@ -156,7 +167,7 @@ const OPTION = z
   .object({
     text: z.string().min(1),
     recommended: z.literal(true).optional(),
-    basis: BASIS.optional().describe('추천이면 필수. 추천이 아니어도 단점을 보여 줄 근거가 중요하면 넣는다'),
+    basis: BASIS.optional().describe('추천이면 필수(checked나 unable: 짐작뿐이면 추천을 붙이지 않는다). 추천이 아니어도 단점을 보여 줄 근거가 중요하면 넣는다'),
     details: z.array(TEXT).optional().describe('글 한 줄이거나 문단과 같은 { text, sure, … }'),
   })
   .strict();
@@ -172,12 +183,36 @@ const QUESTION = z
     text: z.string().min(1).describe('질문 글(물음표는 프로그램이 붙인다)'),
     origin: z.enum(['secretary', 'user', 'report']).describe('누가 낸 질문인지. report(보고에서 온 질문)면 judgment 필수'),
     judgment: JUDGMENT.optional().describe('origin=report면 필수: 담당자 추천과 같은지(다르면 왜), 비서가 무엇을 봤는지와 그 출처'),
-    depends_on: z.string().optional().describe('다른 질문의 답에 기대는 질문이면 그 알파벳(같은 답의 질문이면 거절: 답을 받은 다음 턴에 묻는다)'),
+    depends_on: z
+      .strictObject(
+        {
+          label: z.string().regex(/^[A-Z]{1,2}$/).describe('기대는 질문의 알파벳(같은 답의 질문이나 열린 질문)'),
+          option: z
+            .union([z.number().int().min(1), z.array(z.number().int().min(1)).min(1)])
+            .describe('그 질문의 선택지 번호(1부터) 하나나 여럿([1, 2]): 그 선택지(가운데 하나)일 때만 묻는다'),
+        },
+        shape('{ "label": "A", "option": 1 } 또는 { "label": "A", "option": [1, 2] }(A가 1(이나 2)일 때만 묻는 조건부 질문. 옛 글자 하나 모양은 받지 않는다: 조건 선택지 번호까지 적는다)'),
+      )
+      .optional()
+      .describe('조건부 질문: 다른 질문이 그 선택지로 답해질 때만 묻는 질문(같은 답에서 함께 묻는다). 질문 줄 모양은 프로그램이 "B(A가 1일 때만). …?"·"B(A가 1이나 2일 때만). …?"로 정해 준다. 앞 질문이 다른 선택지로 답해지거나 답 없이 닫히면 프로그램이 이 질문을 닫는다'),
     after_section: z.number().int().min(1).optional().describe('몇 번째 섹션(1부터) 뒤에 둘지. 비우면 답 끝(다음 행동 위)'),
     options: z.array(OPTION).min(1).describe('1개 이상(승인을 받는 질문은 하나여도 된다). "기타 (직접 입력)"은 프로그램이 붙인다'),
   })
   .strict();
 export type Question = z.infer<typeof QUESTION>;
+
+/**
+ * A question's condition (schema 9's depends_on), or undefined: a draft kept before has depends_on as a bare label, which
+ * named no option (such a question was refused when it leaned on the same answer), so it is read as none.
+ */
+export const conditionOf = (q: { depends_on?: unknown }): Condition | undefined => {
+  const d = q.depends_on as Partial<Condition> | string | undefined;
+  if (!d || typeof d !== 'object' || typeof d.label !== 'string') return undefined;
+  if (typeof d.option === 'number') return { label: d.label, option: d.option };
+  // A list of one is the number itself, so the line and the kept shape read the same either way.
+  const list = Array.isArray(d.option) ? [...new Set(d.option.filter((n): n is number => typeof n === 'number'))] : [];
+  return list.length > 1 ? { label: d.label, option: list } : list.length === 1 ? { label: d.label, option: list[0] } : undefined;
+};
 
 const RELAY = z
   .object({
@@ -336,7 +371,7 @@ const REVIEW = z
   })
   .strict();
 
-/** "s1.2" a section's block, "s1.2.3" a list's item, "r1.c2" / "r1.p2" / "r1.u2" a relay's checked / reported / unchecked item, "d1" a done item (all from 1). */
+/** "s1.2" a section's block (a list's: every item of it with sure), "s1.2.3" a list's item, "r1.c2" / "r1.p2" / "r1.u2" a relay's checked / reported / unchecked item, "d1" a done item (all from 1). */
 export const SUPPORT_REF = /^(?:s(\d+)\.(\d+)(?:\.(\d+))?|r(\d+)\.([cpu])(\d+)|d(\d+))$/;
 
 /** The tool's input as the MCP server takes it (a raw shape: mcp/compose-tools.ts). */
@@ -344,9 +379,9 @@ export const COMPOSE_SHAPE = {
   turn: z.string().optional().describe('<secretary-turn id="…">의 id(이번 턴 것). 훅이 없는 CLI에서만 비운다'),
   conclusion: z.string().min(1).describe('결론 한 줄(줄바꿈 없이). 이 줄만 읽어도 알 수 있게. 굵게는 프로그램이 씌운다'),
   support: z
-    .array(z.string().regex(SUPPORT_REF, '바른 모양: "s1.2"(섹션 1의 2번째 블록) · "s1.2.3"(그 목록의 3번째 항목) · "r1.c2"(relay 1의 checked 2) · "r1.p2"(reported) · "r1.u2"(unchecked) · "d1"(done 1)'))
+    .array(z.string().regex(SUPPORT_REF, '바른 모양: "s1.2"(섹션 1의 2번째 블록, 목록이면 sure를 단 항목 전체) · "s1.2.3"(그 목록의 3번째 항목) · "r1.c2"(relay 1의 checked 2) · "r1.p2"(reported) · "r1.u2"(unchecked) · "d1"(done 1)'))
     .optional()
-    .describe('결론이 기대는 항목의 번호: "s1.2"(섹션 1의 2번째 블록) · "s1.2.3"(그 목록의 3번째 항목) · "r1.c2"(relay 1의 checked 2) · "r1.p2"·"r1.u2" · "d1"(done 1). 가리킬 항목(sure를 단 문단·relay·done)이 없는 답(질문만 하는 답 등)만 비운다'),
+    .describe('결론이 기대는 항목의 번호: "s1.2"(섹션 1의 2번째 블록, 목록이면 sure를 단 항목 전체) · "s1.2.3"(그 목록의 3번째 항목) · "r1.c2"(relay 1의 checked 2) · "r1.p2"·"r1.u2" · "d1"(done 1). 가리킬 항목(sure를 단 문단·relay·done)이 없는 답(질문만 하는 답 등)만 비운다'),
   continuing: TEXT.optional().describe('새 세션·/clear·압축 뒤 첫 답: 읽은 상황 한 줄("> 이어서:" 표시 없이 내용만, 문단과 같은 검사)'),
   corrections: z.array(z.object({ label: z.string().min(1), text: z.string().min(1) }).strict()).optional().describe('지난 답변 검사에서 걸린 것을 바로잡을 때: 분류와 무엇이 틀렸고 바른 것이 무엇인지'),
   sections: z.array(z.strictObject({ title: z.string().optional(), blocks: z.array(BLOCK).min(1) }, shape('{ "title": "…", "blocks": [{ "p": "…" }] }'))).optional(),
@@ -357,8 +392,7 @@ export const COMPOSE_SHAPE = {
   open_questions: z
     .array(OPEN_QUESTION)
     .optional()
-    .describe('턴 안내 "열린 질문" 목록이 있으면 필수: 이 답에서 같은 알파벳으로 다시 묻지 않는 열린 질문마다 keep(남김)·close(닫음)·defer(보류: condition 필수, 프로그램이 닫고 다시 물을 조건을 붙인 비서 할 일로 남긴다). keep한 것만 남은 질문 단계에 오른다'),
-  settled: z.array(z.object({ label: z.string().min(1), why: z.string().min(1) }).strict()).optional().describe('옛 칸: open_questions의 close와 같게 읽는다(새로는 open_questions에 쓴다)'),
+    .describe('턴 안내 "열린 질문" 목록이 있으면 필수: 이 답에서 같은 알파벳으로 다시 묻지 않는 열린 질문마다 keep(남김)·close(닫음)·defer(보류: condition 필수, 프로그램이 닫고 다시 물을 조건을 붙인 비서 할 일로 남긴다). keep한 것만 남은 질문 단계에 오른다(닫거나 보류한 질문에 기댄 조건부 질문은 keep이어도 프로그램이 함께 닫는다)'),
   next: z
     .union([z.literal('none'), z.object({ steps: z.array(STEP).min(1) }).strict()], shape('"none" 또는 { "steps": [{ "text": "…" }] }'))
     .describe('사용자가 지금 할 일. 없으면 "none". "남은 질문에 답해 주세요" 단계는 넣지 않는다(프로그램이 정해 돌려준다)'),
@@ -373,4 +407,49 @@ export const COMPOSE_SHAPE = {
 
 const INPUT = z.object(COMPOSE_SHAPE).strict();
 export type ComposeInput = z.infer<typeof INPUT>;
-export const parseComposeInput = (v: unknown) => INPUT.safeParse(v);
+export const parseComposeInput = (v: unknown) => INPUT.safeParse(settledAsClose(v));
+
+/**
+ * The old `settled` field (closed questions, before open_questions): no field of the schema any more, so the tool's shape
+ * no longer carries it, but an answer written before (a file kept, a habit) is not refused for it: each label it names
+ * and open_questions does not judge is read as a close there, with its why (the checks then hold it as any close).
+ */
+function settledAsClose(v: unknown): unknown {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || !('settled' in v)) return v;
+  const { settled, ...rest } = v as Record<string, unknown>;
+  const judged: unknown[] = Array.isArray(rest.open_questions) ? rest.open_questions : [];
+  const labelOf = (x: unknown) => String((x as { label?: unknown } | null)?.label ?? '').trim().toUpperCase();
+  const have = new Set(judged.map(labelOf));
+  const close = (Array.isArray(settled) ? settled : [])
+    .filter((x) => labelOf(x) && !have.has(labelOf(x)))
+    .map((x) => {
+      const why = (x as { why?: unknown }).why;
+      return { label: labelOf(x), do: 'close', why: typeof why === 'string' && why.trim() ? why : '옛 settled 칸으로 닫음' };
+    });
+  return close.length ? { ...rest, open_questions: [...judged, ...close] } : rest;
+}
+
+/**
+ * A section's place, numbered from 1 as support names it: "s1.2" its block, "s1.2.3" a list's item (the refusals, the
+ * source quotes and the shape errors name a section's place so too: the user's call 2026-12-04, one way of counting).
+ */
+export const blockRef = (si: number, bi: number, item?: number): string => `s${si + 1}.${bi + 1}${item === undefined ? '' : `.${item + 1}`}`;
+
+/**
+ * A field path inside sections as blockRef names it, the rest in words ("s1.2 표 1행 2칸", "s1.2.3 아래 1", "s1 title");
+ * undefined for a path outside sections (it keeps its field path).
+ */
+export function sectionPlace(p: ReadonlyArray<PropertyKey>): string | undefined {
+  if (p[0] !== 'sections' || typeof p[1] !== 'number') return undefined;
+  const si = p[1];
+  if (p[2] !== 'blocks' || typeof p[3] !== 'number') return [`s${si + 1}`, ...p.slice(2).map(String)].join(' ');
+  const bi = p[3];
+  const rest = p.slice(4);
+  const n = (k: PropertyKey) => (typeof k === 'number' ? k + 1 : String(k));
+  const tail = (from: number) => (rest.length > from ? ` ${rest.slice(from).map(String).join('.')}` : '');
+  if (rest[0] === 'list' && typeof rest[1] === 'number') return `${blockRef(si, bi, rest[1])}${tail(2)}`;
+  if (rest[0] === 'sub' && typeof rest[1] === 'number' && typeof rest[2] === 'number') return `${blockRef(si, bi, rest[1])} 아래 ${rest[2] + 1}${tail(3)}`;
+  if (rest[0] === 'table' && rest[1] === 'rows' && typeof rest[2] === 'number' && typeof rest[3] === 'number') return `${blockRef(si, bi)} 표 ${rest[2] + 1}행 ${rest[3] + 1}칸${tail(4)}`;
+  if (rest[0] === 'compare' && rest[1] === 'rows' && typeof rest[2] === 'number' && rest[3] === 'values' && typeof rest[4] === 'number') return `${blockRef(si, bi)} 비교 ${rest[2] + 1}행 ${rest[4] + 1}칸${tail(5)}`;
+  return `${blockRef(si, bi)}${rest.length ? ` ${rest.map(n).join('.')}` : ''}`;
+}

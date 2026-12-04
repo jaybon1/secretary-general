@@ -21,6 +21,7 @@ import { labeler, providerLabel, readProviders, type ProviderInfo } from '../usa
 import { readUsageChoice } from '../usage/usage-settings.ts';
 import { WORK_STATUSES, isClosed, type WorkStatus } from '../store/works.ts';
 import { readJsonStrict } from '../core/json-file.ts';
+import { tailLines } from '../core/transcript.ts';
 import { pidAlive } from '../core/windows-process.ts';
 import { warnPrecision } from '../store/mistake-guards.ts';
 import { answerCheck } from '../mistake-guards/answer-check-table.ts';
@@ -76,8 +77,6 @@ export function resultText(code: number): string {
   if (code === 267008 || code === 267010) return '대기 중';
   return `실패 또는 중단(코드 ${code})`;
 }
-/** A provider's display name without reading providers.json (collect passes the one that reads it: usage/provider-usage.ts). */
-export const accountName = (p?: string | null): string => providerLabel(p);
 type Namer = (p?: string | null) => string;
 const tail2 = (p?: string | null) => (p ? p.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '');
 const firstLine = (s: string | null | undefined, n = 80) => (s ?? '').split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, n) ?? '';
@@ -90,7 +89,6 @@ interface UsageFileJson {
   week_pct?: unknown;
   week_resets_at?: unknown;
   updated_at: string;
-  source: string;
 }
 /** A run-job-active file as run-job.ps1 writes it at its start. */
 interface RunJobJson {
@@ -119,9 +117,9 @@ export interface Meter {
   passed: boolean;
 }
 export type Limit =
-  | { name: string; provider: string; updatedAt: string | null; updatedAgo: string | null; stale: boolean; source: string; meters: Meter[] }
-  | { name: string; provider: string; error: string }
-  | { name: string; provider: string; none: true };
+  | { name: string; updatedAt: string | null; updatedAgo: string | null; stale: boolean; meters: Meter[] }
+  | { name: string; error: string }
+  | { name: string; none: true };
 
 /**
  * One provider's usage file (~/.secretary/usage/subscription-<account>.json, usage/usage-files.ts usageFile) as meters: a
@@ -143,11 +141,9 @@ export function limitOf(name: string, provider: string, usageDir = USAGE_DIR, no
     : [...meter('5시간', j.five_hour_pct, j.resets_at), ...meter('주간', j.week_pct, j.week_resets_at)];
   return {
     name,
-    provider,
     updatedAt: kst(j.updated_at),
     updatedAgo: ago(j.updated_at, now),
     stale: (now - Date.parse(j.updated_at)) / 60000 > STALE_MIN,
-    source: j.source,
     meters,
   };
 }
@@ -158,17 +154,17 @@ export function limitsFor(providers: ProviderInfo[], checked: string[], usageDir
   return providers
     .filter((p) => want.has(p.name))
     .map((p) => {
-      if (p.usage === 'none') return { name: p.label, provider: p.name, none: true as const };
+      if (p.usage === 'none') return { name: p.label, none: true as const };
       try {
         return limitOf(p.label, p.name, usageDir, now, d);
       } catch (e) {
         const x = e as NodeJS.ErrnoException;
-        if (x.code !== 'ENOENT') return { name: p.label, provider: p.name, error: `읽지 못함: ${x.code ?? x.message}`.slice(0, 120) };
+        if (x.code !== 'ENOENT') return { name: p.label, error: `읽지 못함: ${x.code ?? x.message}`.slice(0, 120) };
         // Never read: say why when the readings keep failing (an API key login's /usage gives no usage) and when the next try is.
         const f = readFailure(p.name, usageDir, d);
         const next = f ? Date.parse(f.at) + failureWaitMs(f.count) : NaN;
         const when = Number.isFinite(next) && next > now ? `, 다음 시도 ${kst(new Date(next).toISOString())}` : '';
-        return { name: p.label, provider: p.name, error: f ? `조회 실패 ${f.count}번(${(f.reason ?? '').slice(0, 60)}${when})` : '아직 조회 기록 없음' };
+        return { name: p.label, error: f ? `조회 실패 ${f.count}번(${(f.reason ?? '').slice(0, 60)}${when})` : '아직 조회 기록 없음' };
       }
     });
 }
@@ -192,7 +188,6 @@ export function kanban(dbPath = DB_PATH, recentDone = 8) {
         id: r.id,
         title: r.title,
         ws: r.ws ?? r.executor ?? '묶음',
-        session: r.session_ref,
         note: firstLine(r.result, 70),
         updatedAt: kst(r.updated_at),
         updatedAgo: ago(r.updated_at),
@@ -254,7 +249,8 @@ export function sessionIdOf(cmd: string): string | null {
 
 /**
  * Work sessions (worker-sessions.json in this secretary's records folder): recorded (no done_at) and a live process with
- * the same short id is "running"; the record alone is an orphan.
+ * the same short id is "running"; the record alone is an orphan (start-worker drops one a day old whose session is off:
+ * worker-lib.ps1 Clear-OrphanWorkerEntries).
  */
 export function workers(live: { cmd: string }[], stateDir = secretaryStateDir(), accountName: Namer = providerLabel) {
   const rec = orNone(() => readJsonIn(stateDir, 'worker-sessions.json'), {}) as Record<string, Record<string, string>>;
@@ -337,33 +333,37 @@ export function runJobsActive(stateDir = secretaryStateDir(), accountName: Namer
   return { running };
 }
 
+/** How much of run-job-calls.jsonl's end recentRunJobs reads first (a line is well under 1 KB; the file grows to megabytes). */
+const RECENT_TAIL_BYTES = 256 * 1024;
+
 /**
- * The last `n` run-job calls (run-job-calls.jsonl in this secretary's records folder), newest first.
- * The whole file is read for its last lines; read only the end if it ever grows to megabytes.
+ * The last `n` run-job calls (run-job-calls.jsonl in this secretary's records folder), newest first. Only the file's end is
+ * read on each refresh; the whole file only when that end holds fewer than `n` whole lines.
  */
 export function recentRunJobs(n = 10, stateDir = secretaryStateDir(), accountName: Namer = providerLabel) {
-  const lines = orNone(() => fs.readFileSync(path.join(stateDir, 'run-job-calls.jsonl'), 'utf8'), '').split(/\r?\n/).filter(Boolean).reverse();
-  const last = [];
-  for (const l of lines) {
-    if (last.length >= n) break;
-    try {
-      last.push(JSON.parse(l));
-    } catch {
-      // a line cut while being written
+  const file = path.join(stateDir, 'run-job-calls.jsonl');
+  const lastOf = (lines: string[]) => {
+    const last = [];
+    for (const l of [...lines].reverse()) {
+      if (last.length >= n) break;
+      try {
+        last.push(JSON.parse(l));
+      } catch {
+        // a line cut while being written
+      }
     }
-  }
+    return last;
+  };
+  let last = lastOf(orNone(() => tailLines(file, RECENT_TAIL_BYTES, { wholeOnly: true }), []));
+  if (last.length < n && orNone(() => fs.statSync(file).size, 0) > RECENT_TAIL_BYTES) last = lastOf(fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean));
   return last.map((j) => ({
     at: kst(j.at),
-    ago: ago(j.at),
     account: accountName(j.provider),
     model: j.model,
     folder: tail2(j.folder),
     sec: Number(j.total_sec) || 0,
-    context: j.context,
-    out: j.output_tokens,
     cost: Number(j.cost_usd) || 0,
     error: !!j.is_error,
-    resumed: !!j.resumed,
   }));
 }
 
@@ -391,7 +391,6 @@ export function warnPrecisionRows(dbPath = DB_PATH, root = PROJECT_ROOT, now = D
 export function schedules(tasks: SysInfo['tasks']) {
   return tasks.map((t) => ({
     name: t.name,
-    state: t.state,
     next: t.next ? kst(t.next) : null,
     nextLeft: t.next ? untilText(t.next) : null,
     last: t.last ? kst(t.last) : null,

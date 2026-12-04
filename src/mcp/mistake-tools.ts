@@ -7,6 +7,7 @@ import { formatLocal } from '../core/kst-time.ts';
 import { guardsOn } from '../mistake-guards/mistake-guard-settings.ts';
 import { answerCheck } from '../mistake-guards/answer-check-table.ts';
 import { TOOL_HOOK_GUARDS } from '../mistake-guards/tool-hook-hits.ts';
+import { composeRefusalName } from '../mistake-guards/stop-guard.ts';
 import { MISTAKE_CAUSES, type Store, type WarnPrecision } from '../store/store.ts';
 import { SECRETARY_PLACE, type GuardHitCount } from '../store/mistake-guards.ts';
 import { fail, ok, type ToolContext } from './tool-common.ts';
@@ -38,11 +39,12 @@ export function levelWord(hook: string, level: 'block' | 'warn'): string {
  */
 export function formatGuardHits(rows: GuardHitCount[]): string[] {
   return rows.flatMap((r) => {
-    const name = TOOL_HOOK_GUARDS[r.check as keyof typeof TOOL_HOOK_GUARDS] ?? answerCheck(r.check)?.name ?? r.check;
+    const refusal = composeRefusalName(r.check);
+    const name = TOOL_HOOK_GUARDS[r.check as keyof typeof TOOL_HOOK_GUARDS] ?? answerCheck(r.check)?.name ?? refusal ?? r.check;
     const most = (o: Record<string, number> = {}) => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const places = most(r.places);
     const bySession = places.some(([p]) => p !== SECRETARY_PLACE) ? [`  - 세션별: ${places.map(([p, n]) => `${p} ${n}번`).join(' · ')}`] : [];
-    return [`- ${r.hook} ${name}(${r.check}, ${levelWord(r.hook, r.level)}): ${r.n}번 · 마지막 ${formatLocal(r.last_at)}`, ...bySession, ...most(r.details).map(([d, n]) => `  - ${d}: ${n}번`)];
+    return [`- ${r.hook} ${name}(${r.check}, ${refusal ? '횟수만' : levelWord(r.hook, r.level)}): ${r.n}번 · 마지막 ${formatLocal(r.last_at)}`, ...bySession, ...most(r.details).map(([d, n]) => `  - ${d}: ${n}번`)];
   });
 }
 

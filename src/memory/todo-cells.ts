@@ -31,6 +31,7 @@ import { CLOSE_KINDS, type CloseKind, type Memory, type Store } from '../store/s
 import { recall } from './recall.ts';
 import { statedAt } from './consolidate-verdicts.ts';
 import { labelAnswers } from './missed-answers.ts';
+import { clipFlat } from '../core/text.ts';
 
 export const TODO_DONE_KINDS = ['event', 'fact', 'note', 'decision'] as const;
 export const TODO_MIN_SIM = 0.7;
@@ -56,10 +57,6 @@ export interface TodoCell {
   fill?: { close: CloseKind } | { keep: string };
 }
 
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 /** Tag words too common to tie two memories (the secretary's own topic, the to-do tag). */
 const COMMON_TAG_WORDS = new Set(['비서', '할', '일', '할 일']);
 const tagWords = (m: Memory) => new Set(m.tags.split(/\s+/).filter((w) => w && !COMMON_TAG_WORDS.has(w)));
@@ -281,7 +278,7 @@ export class TodoCells {
     return keys
       .map((k) => this.cells.get(k.trim().toUpperCase()))
       .filter((c): c is TodoCell => !!c?.fill)
-      .map((c) => ('close' in c.fill! ? `#${c.action} 닫음(${c.fill.close})` : `#${c.action} 남김: ${clip(c.fill!.keep, 120)}`));
+      .map((c) => ('close' in c.fill! ? `#${c.action} 닫음(${c.fill.close})` : `#${c.action} 남김: ${clipFlat(c.fill!.keep, 120)}`));
   }
 
   lines(store: Store): string[] {
@@ -301,9 +298,9 @@ export class TodoCells {
             : c.sim === null
               ? '같은 주제, 단어 검색'
               : `뜻 점수 ${c.sim.toFixed(2)}`;
-      const fill = c.fill ? ('close' in c.fill ? ` → 닫음(${c.fill.close})` : ` → 아직 열림: ${clip(c.fill.keep, 60)}`) : a?.valid_to ? ' → 그 사이 닫힘' : '';
-      const by = d ? `끝난 듯한 기억 #${c.done} "${clip(d.content, 160)}"` : `답한 대화 [log #${c.byAnswer?.logId ?? c.byCondition?.logId}]`;
-      return `- ${c.key}: 할 일 #${c.action} "${clip(a?.content ?? '', 160)}" ← ${by} (${how})${fill}`;
+      const fill = c.fill ? ('close' in c.fill ? ` → 닫음(${c.fill.close})` : ` → 아직 열림: ${clipFlat(c.fill.keep, 60)}`) : a?.valid_to ? ' → 그 사이 닫힘' : '';
+      const by = d ? `끝난 듯한 기억 #${c.done} "${clipFlat(d.content, 160)}"` : `답한 대화 [log #${c.byAnswer?.logId ?? c.byCondition?.logId}]`;
+      return `- ${c.key}: 할 일 #${c.action} "${clipFlat(a?.content ?? '', 160)}" ← ${by} (${how})${fill}`;
     });
   }
 }

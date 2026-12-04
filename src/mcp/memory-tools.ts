@@ -22,7 +22,7 @@ import { laterInOtherTopics, NEW_SUMMARIES_PER_RUN, otherTopicSection, topicLine
 import { labelProblem } from '../memory/label-words.ts';
 import { reviewInstructions, summaryReviewInstructions } from '../memory/consolidate-review.ts';
 import { withoutBoilerplate } from '../memory/boilerplate.ts';
-import { BATCH_TOKENS_DEFAULT, batchEndText, consolidateBatchTokens, consolidateCompact, consolidateTrimSaved } from '../memory/consolidate-settings.ts';
+import { BATCH_TOKENS_DEFAULT, consolidateBatchTokens, consolidateTrimSaved } from '../memory/consolidate-settings.ts';
 import { trimmedTurns } from '../memory/saved-turns.ts';
 export { NEW_SUMMARIES_PER_RUN, topicLines };
 
@@ -40,7 +40,6 @@ export const CONTEXT_HEAD = '(문맥 전용, 이미 정리됨 — 여기서 후�
  * long batch is far from the procedure's own words.
  */
 export const BATCH_REMINDER = "알림: 후보 글에는 '1번'·'그걸로'·질문 알파벳(A, AU2…) 대신 고른 것의 이름과 정한 내용을 쓴다.";
-/** Said at each batch's end on the consolidation's server (memory/decision-cells.ts). */
 /** How much talk one get_unconsolidated_log answer holds at most: a longer tool answer is saved to a file the run cannot read. */
 export const PAGE_TOKENS = 15_000;
 /** Said under a page of a batch that goes on. */
@@ -163,7 +162,7 @@ export function registerMemoryTools({ server, store, readonly: READONLY, tally, 
         '결과는 토큰 예산 안에서 관련도 순으로 잘린다.',
       inputSchema: {
         query: z.string().min(1).optional().describe('찾을 내용 (자연어 또는 키워드)'),
-        ids: z.array(z.number().int()).min(1).max(20).optional().describe('번호로 바로 조회할 기억 (자동 주입의 "생략:" 목록 등). query 대신 쓴다'),
+        ids: z.array(z.number().int()).min(1).max(20).optional().describe('번호로 바로 조회할 기억 (요약 뒤 새 기억 번호 등). query 대신 쓴다'),
         budget_tokens: z.number().int().min(100).max(BUDGET.recallMax).optional().describe(`결과 토큰 예산 (기본 ${BUDGET.recall})`),
         include_invalid: z.boolean().optional().describe('무효 처리된 옛 기억도 포함 (이력 확인용)'),
       },
@@ -541,7 +540,7 @@ export function registerLogTools({ server, store, candidates, tally, review }: T
       }
       const users = store.logRange(from, through).filter((r) => r.role === 'user').length;
       const endNote = candidates && cells && through > from ? ` ${pageOpen ? PAGE_ON : listFirst(cells.rows, users)}` : '';
-      // The context goes first and the reminder after the footer: neither is read as a row of the batch (memory-eval/draft-case.ts parseLogBatch).
+      // The context goes first and the reminder after the footer: neither is read as a row of the batch.
       const reminder = `\n${BATCH_REMINDER}${context ? ' 맨 위 문맥 전용 대화는 이미 정리됐으니 후보를 내지 않는다.' : ''}${endNote}`;
       return ok(`${context ? `${context}\n\n` : ''}${out.join('\n\n')}\n\nthrough_log_id=${through} · 남은 미정리 ${remaining}건${partNote}${reminder}`);
     },
@@ -664,7 +663,6 @@ export function registerLogTools({ server, store, candidates, tally, review }: T
         const refusal = await review.gate({ label: `배치 #${c.after + 1}~#${through_log_id}`, rows: [c.after, through_log_id], cellLines }, reviewInstructions());
         if (refusal) return fail(refusal);
       }
-      const moved = through_log_id > store.consolidatedThrough();
       store.markConsolidated(through_log_id);
       if (cells && through_log_id > cells.after) {
         for (const r of cells.rowReasons()) store.setAnswerReason(r.logId, r.reason, r.memoryId);
@@ -674,9 +672,6 @@ export function registerLogTools({ server, store, candidates, tally, review }: T
       // Said here too: a run once took "남은 미정리 13건" at the batch's end for done and went on to the look back.
       const left = runLeft();
       const done = `log #${through_log_id}까지 정리 완료로 기록 · ${left ? `이번 정리에 남은 대화 ${left}건` : '이번 정리에 남은 대화 없음'}`;
-      // A compacting run ends its turn after each batch (memory/consolidate-settings.ts): the program compacts the
-      // session and gives the procedure again. Not after a part of a long message (the mark did not move).
-      if (candidates && moved && consolidateCompact() !== 'none') return ok(`${done} · ${batchEndText(left)}`);
       return ok(`${done} → ${left ? 'get_unconsolidated_log로 다음 배치를 받는다' : '4-1로'}`);
     },
   );

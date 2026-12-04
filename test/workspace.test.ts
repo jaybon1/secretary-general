@@ -53,7 +53,7 @@ test('a team workspace gets a dated folder, a charter, role files and an output 
   assert.match(charter, /## 일하는 방식[\s\S]*workspaces[\\/]_sandbox[\\/]<공간폴더이름>-<업무번호>[\s\S]*지웠는지 적는다\. 이유: 위쪽 폴더에 규칙 파일·git이 없어/, 'test folders live outside every workspace');
   assert.match(charter, /## 일하는 방식[\s\S]*되돌릴 수 없는 단계[^\n]*`\[질문\]`으로 넘긴다\. 실행은 비서가 사용자 승인을 받아 한다/, 'irreversible steps are handed to the secretary');
   assert.match(charter, /## 일하는 방식[\s\S]*나중까지 남는 것[^\n]*"장기적 관점의 제안"을 나란히 적는다[^\n]*"장기적 관점으로 봐도 같음"[^\n]*"개선 후보"에 적기만/, 'lasting changes get a long-term option beside the current one');
-  assert.match(charter, /## 일하는 방식[\s\S]*업무를 끝내기 전에 뒤에서 도는 명령을 끝내거나 멈춘다\(TaskStop\)\. 남으면 비서가 완료를 늦게 알게 된다\./, 'workers stop leftover background commands before finishing');
+  assert.match(charter, /## 일하는 방식[\s\S]*업무를 끝내기 전에[^\n]*뒤에서 도는 명령과 Monitor[^\n]*\(TaskStop\)/, 'workers stop leftover background commands before finishing');
   assert.match(charter, /## 끝낼 때[\s\S]*- 장기적 관점의 제안:[^\n]*\n- 개선 후보: 맡은 범위 밖/, 'the report has the long-term and out-of-scope lines');
   assert.match(charter, /## 일하는 방식[\s\S]*비서 기억 읽기 도구\(`recall`·`search_log`\)가 있으면[^\n]*`search_log`로 대화 원문을 조회한다\. 쓰기 도구는 없으니 남길 사실은 보고서에 적는다/, 'memory is read with recall/search_log when the tools are there');
 

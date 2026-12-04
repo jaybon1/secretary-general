@@ -9,7 +9,6 @@
  * - Hook failures: each Stop hook failure (the next question is the first place it can be told), the same failure
  *   REPEAT_COUNT times in a week (waits for "seen"; one open row per failure), and at session start the count of all
  *   failures since the last count (attached once).
- * - The stalled jobs' lines the prompt hook had not told before the table (job-stalls.seen): rows once, then the file goes.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,7 +18,6 @@ import { besideHookErrors, HOOK_ERRORS_TOLD_KEY, readHookErrorLines, REPEAT_WIND
 import { NOTICE_SOURCE } from '../core/names.ts';
 import { readJsonFile } from '../core/json-file.ts';
 import type { Store } from '../store/store.ts';
-import { formatStall, LEGACY_SEEN_FILE, readStallsFrom, stallsDir, WAKE_STREAK } from '../workspace/job-stalls.ts';
 
 /** The hook-failure rows are told by kind: the dedupe key starts with it (render.ts picks the words by it). */
 export const HOOK_ERROR_KINDS = ['stop', 'repeat', 'summary'] as const;
@@ -36,7 +34,7 @@ const isOpen = (status: string, needsAck: number) => status === 'pending' || (st
 export function syncBackup(store: Store, now = Date.now()): number | null {
   const stale = backupStale(now);
   if (!stale) return null;
-  const legacy = store.getMeta(BACKUP_TOLD_KEY);
+  const legacy = store.getMeta(BACKUP_TOLD_KEY); // legacy-name: notice-told-marks
   const rows = store.listNotices({ source: NOTICE_SOURCE.dbBackup, limit: 20 });
   if (rows.some((r) => isOpen(r.status, r.needs_ack))) return null;
   // Told before the table (the old mark is this run line): kept as seen and acked, not told again.
@@ -71,7 +69,7 @@ export function syncHookErrors(store: Store, o: { sessionStart?: boolean; now?: 
   let cursor = store.noticeCursor(HOOK_CURSOR);
   if (cursor === undefined) {
     // The first reading after the table came: the lines before now were told the old way; only the Stop failures the old
-    // file still held for a next question become rows.
+    // file still held for a next question become rows. legacy-name: notice-told-marks
     cursor = lines.at(-1)?.at ?? new Date(now).toISOString();
     const pendingFile = besideHookErrors(STOP_PENDING_NAME);
     const pending = readJsonFile<Record<string, { at: string; whole: boolean; parts: string[]; error: string }>>(pendingFile) ?? {};
@@ -94,7 +92,7 @@ export function syncHookErrors(store: Store, o: { sessionStart?: boolean; now?: 
     store.setNoticeCursor(HOOK_CURSOR, fresh.map((l) => l.at).sort().at(-1)!);
   }
   if (o.sessionStart) {
-    const legacy = store.getMeta(HOOK_ERRORS_TOLD_KEY);
+    const legacy = store.getMeta(HOOK_ERRORS_TOLD_KEY); // legacy-name: notice-told-marks
     const since = store.noticeCursor(HOOK_SUMMARY_CURSOR) ?? legacy ?? new Date(now - REPEAT_WINDOW_MS).toISOString();
     if (legacy !== undefined) store.deleteMeta(HOOK_ERRORS_TOLD_KEY);
     const counted = lines.filter((l) => l.at > since);
@@ -108,30 +106,10 @@ export function syncHookErrors(store: Store, o: { sessionStart?: boolean; now?: 
   return added;
 }
 
-/** The stalled jobs' lines not told before the notices table (job-stalls.seen beside the file): rows once, then the mark goes. */
-export function adoptLegacyStalls(store: Store, dir = stallsDir()): number[] {
-  const seenFile = path.join(dir, LEGACY_SEEN_FILE);
-  if (!fs.existsSync(seenFile)) return [];
-  let seen = 0;
-  try {
-    seen = Number(fs.readFileSync(seenFile, 'utf8').trim()) || 0;
-  } catch {}
-  const added: number[] = [];
-  for (const r of readStallsFrom(seen, dir).records) {
-    const n = store.addNotice({ kind: 'notify', source: NOTICE_SOURCE.jobStall, title: stallTitle(r.streak), body: formatStall(r), dedupeKey: `stall:${r.at}:${r.key}` });
-    if (n.added) added.push(n.notice.id);
-  }
-  fs.rmSync(seenFile, { force: true });
-  return added;
-}
-
-/** A stall row's title. */
-export const stallTitle = (streak: number) => (streak >= WAKE_STREAK ? `작업 멈춤: 같은 작업 ${streak}번 연달아` : '작업 멈춤');
 
 /** Every file record read into rows, as the prompt hook runs it (sessionStart: the session-start hook, with the count). */
 export function syncFileSources(store: Store, o: { sessionStart?: boolean; now?: number } = {}): void {
   syncBackup(store, o.now);
   syncHookErrors(store, o);
-  adoptLegacyStalls(store);
 }
 

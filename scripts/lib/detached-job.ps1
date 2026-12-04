@@ -6,6 +6,9 @@
 # exit.txt(끝나면 종료 코드). 띄우는 명령이 바로 끝나므로 띄운 프로세스는 그 명령의 시간제한에 걸리지 않는다.
 
 . "$PSScriptRoot\common.ps1"
+# 띄우는 글(launch.ps1)이 맨 앞에서 불러올 인코딩 파일. launch.ps1은 이 비서 폴더의 파일을 부르는 이 PC의 .ps1이라, Node 쪽 인라인 글처럼
+# 인코딩 줄(src/core/powershell-utf8.ts)을 넣지 않고 utf8-console.ps1을 직접 dot-source 한다.
+$DetachedUtf8Console = Join-Path $PSScriptRoot 'utf8-console.ps1'
 function Get-BgJobRoot { Join-Path (Get-SecretaryStateDir) 'bg-jobs' }
 # 그 일의 기록 폴더.
 function Get-BgJobDir([string]$Id) { Join-Path (Get-BgJobRoot) $Id }
@@ -34,7 +37,8 @@ function Start-DetachedSelf([string]$ScriptPath, $BoundParams, [string]$Label) {
   }
   $exitFile = Join-Path $dir 'exit.txt'
   $cmd = @(
-    'try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}'
+    # 띄운 글 자신의 출력(오류 글 포함)도 UTF-8로: 인코딩 줄을 따로 쓰지 않고 비서의 한 곳(utf8-console.ps1)을 불러온다.
+    ". $(ConvertTo-PsLiteral $DetachedUtf8Console)"
     # 진행 표시는 숨은 창에서 오류 출력(err.txt)에 CLIXML로 쌓이기만 하므로 끈다.
     "`$ProgressPreference = 'SilentlyContinue'"
     '$p = @{}'

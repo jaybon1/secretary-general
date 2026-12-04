@@ -13,6 +13,7 @@
  */
 import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
+import { exitWhenGone, pidAlive } from '../core/windows-process.ts';
 import { keysDir } from '../core/provider-accounts.ts';
 import { collect } from './collect.ts';
 import { listen } from './server.ts';
@@ -28,15 +29,6 @@ export const USAGE = [
   '  node bin/dashboard.mjs status --text | --json',
   '  node bin/dashboard.mjs urls',
 ].join('\n');
-
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -68,10 +60,8 @@ export async function main(argv: string[]): Promise<number> {
   const port = portArg === undefined ? settings.port : Number(portArg);
   if (!Number.isInteger(port) || port < 0 || port > 65535) return 2;
   if (parent) {
-    if (!alive(parent)) return 0;
-    setInterval(() => {
-      if (!alive(parent)) process.exit(0);
-    }, 5000);
+    if (!pidAlive(parent)) return 0;
+    exitWhenGone(parent, 5000);
   }
   if (problem) console.error(`대시보드 설정 일부 무시: ${problem}`);
   const share = new Share({ roots: settings.share, secretaryRoot: PROJECT_ROOT, keysDir: keysDir() });

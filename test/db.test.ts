@@ -9,7 +9,7 @@ import { STATUSES as DASHBOARD_STATUSES } from '../src/dashboard/collect.ts';
 import { PAIR_VERDICTS } from '../src/memory/memory-pairs.ts';
 import { tempDir, tempStore, testDb, testStore } from './helpers.ts';
 import { ftsQuery, queryTerms } from '../src/store/search-terms.ts';
-import { readOpenQuestionState } from '../src/store/open-questions.ts';
+import { CLOSE_REASONS, readOpenQuestionState } from '../src/store/open-questions.ts';
 import { deleteMistake } from '../src/store/mistake-guards.ts';
 
 /** The schema before raw_log got AUTOINCREMENT. */
@@ -499,6 +499,58 @@ test('migration 31: the situation board\'s stored keys and the tag check list go
   assert.deepEqual(s.tagsOf(keep), ['텃밭', '할 일']);
 });
 
+// [늘 남김] 없으면 놓치는 실수: 남은 질문 표를 'condition-unmet'을 받게 다시 만들며 행·번호·칸·제약·색인을 잃거나, 지운 끝 번호를 다시
+// 내주거나, 옛 닫힘 까닭을 바꾸거나, 백업 없이 옮긴다(DB 옮기기).
+test('migration 32: session_questions takes condition-unmet, every row, id, column, other constraint and index kept; a backup first', () => {
+  const file = path.join(tempDir(), 'm32.db');
+  const old = testStore(file, 31);
+  const add = old.db.prepare("INSERT INTO session_questions (asked_by, asked_to, session_id, label, text, state, close_reason, closed_at, options, updated_at) VALUES ('secretary', 'user', 's', ?, ?, ?, ?, ?, ?, ?)");
+  const now = new Date().toISOString();
+  add.run('A', 'A. 알림 시각은요?', 'open', null, null, '{"label":"A","options":["예"]}', now);
+  add.run('B', '', 'closed', 'not-in-list', now, null, now);
+  add.run('C', '', 'closed', 'answered', now, null, now);
+  add.run('D', '', 'closed', 'expired', now, null, now);
+  // A deleted last row: its id is not handed out again.
+  old.db.prepare("DELETE FROM session_questions WHERE label = 'D'").run();
+  assert.throws(() => add.run('E', '', 'closed', 'condition-unmet', now, null, now), /CHECK/);
+  const rows = old.db.prepare('SELECT * FROM session_questions ORDER BY id').all();
+  const cols = (db: DatabaseSync) => (db.prepare('PRAGMA table_info(session_questions)').all() as Array<Record<string, unknown>>).map((c) => ({ ...c }));
+  const oldCols = cols(old.db);
+  const oldSql = (old.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_questions'").get() as { sql: string }).sql;
+  const index = old.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_questions_asked'").get();
+  old.db.close();
+  const s = testStore(file, 32);
+  assert.equal(version(s.db), 32);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT * FROM session_questions ORDER BY id').all(), rows, 'every row, id and close reason as it was');
+  assert.deepEqual(cols(s.db), oldCols);
+  const newSql = (s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_questions'").get() as { sql: string }).sql;
+  const body = (sql: string) => sql.replace(/^CREATE TABLE\s+"?session_questions"?\s*/, '');
+  assert.equal(body(newSql), body(oldSql).replace("'purged')", "'purged', 'condition-unmet')"), 'only the close reason list changed');
+  assert.deepEqual(s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'session_questions_asked'").get(), index);
+  s.db.prepare("INSERT INTO session_questions (asked_by, asked_to, session_id, label, text, state, close_reason, closed_at, options, updated_at) VALUES ('secretary', 'user', 's', ?, ?, ?, ?, ?, ?, ?)").run('E', '', 'closed', 'condition-unmet', now, null, now);
+  const e = s.db.prepare("SELECT id FROM session_questions WHERE label = 'E'").get() as { id: number };
+  assert.ok(e.id > Math.max(...(rows as Array<{ id: number }>).map((r) => r.id)) + 1, 'the deleted last id is not given again');
+  assert.throws(() => s.db.prepare("INSERT INTO session_questions (asked_by, asked_to, label, state, close_reason, updated_at) VALUES ('secretary', 'user', 'F', 'closed', 'whatever', ?)").run(now), /CHECK/);
+  assert.deepEqual(s.db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+// [늘 남김] 없으면 놓치는 실수: 다 쓴 측정 기록을 지우는 옮기기(33)가 다른 사용량 기록까지 지우거나, 백업 없이 옮긴다(DB 옮기기).
+test('migration 33: the old measurement rows of usage_log go, every other row stays; a backup first', () => {
+  const file = path.join(tempDir(), 'm33.db');
+  const old = testStore(file, 32);
+  const add = old.db.prepare('INSERT INTO usage_log (event, tokens, detail, created_at) VALUES (?, ?, ?, ?)');
+  const now = new Date().toISOString();
+  for (const e of ['semantic_trial', 'auto_recall', 'board_wait', 'context_reset', 'semantic_trial']) add.run(e, 1, '{}', now);
+  const kept = old.db.prepare("SELECT * FROM usage_log WHERE event NOT IN ('semantic_trial', 'board_wait') ORDER BY id").all();
+  assert.equal(kept.length, 2);
+  old.db.close();
+  const s = testStore(file, 33);
+  assert.equal(version(s.db), 33);
+  assert.ok(backups(path.dirname(file)).length >= 1, 'migrated after a backup');
+  assert.deepEqual(s.db.prepare('SELECT * FROM usage_log ORDER BY id').all(), kept);
+});
+
 // [늘 남김] 없으면 놓치는 실수: 같은 턴에 무른 실수 기록(deleteMistake)이 지워지지 않거나, 지운 끝 번호를 다음 실수가 다시 받아 말한 실수 번호가 다른 실수를 가리킨다(DB 옮기기).
 test('deleteMistake removes the row, and a deleted last mistake id is never handed out again', () => {
   const s = tempStore();
@@ -626,4 +678,5 @@ test('every CHECK list in the schema matches the code constant it stands for, an
   assert.deepEqual(check('mistakes', 'cause'), sorted(MISTAKE_CAUSES));
   assert.deepEqual(check('memory_pair_checks', 'verdict'), sorted(PAIR_VERDICTS));
   assert.deepEqual(check('action_closes', 'kind'), sorted(CLOSE_KINDS));
+  assert.deepEqual(check('session_questions', 'close_reason'), sorted(CLOSE_REASONS));
 });

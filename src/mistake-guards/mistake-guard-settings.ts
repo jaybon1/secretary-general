@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { readResultPaths, type ResultPaths } from '../core/result-paths.ts';
 import { readThisSecretary } from '../core/this-secretary.ts';
-import { featureOn, readFeatures } from '../core/features.ts';
+import { featureEnabled } from '../core/features.ts';
 import { FEATURE } from '../core/names.ts';
 import { ANSWER_CHECKS, type CheckId, type Level } from './answer-check-table.ts';
 
@@ -45,8 +45,7 @@ export interface GuardSettings extends ResultPaths {
 
 /** Whether the feature is on in this copy's features.json (on without the file, like every feature). */
 export function guardsOn(root = PROJECT_ROOT): boolean {
-  const f = (readFeatures(root) ?? []).find((x) => x.id === FEATURE_ID);
-  return !f || featureOn(f);
+  return featureEnabled(FEATURE_ID, root);
 }
 
 export function readGuardSettings(root = PROJECT_ROOT): GuardSettings {

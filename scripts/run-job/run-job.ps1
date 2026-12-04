@@ -28,7 +28,9 @@
 # -ReportFile <파일 | 폴더>: 결과 글을 그 파일(폴더면 그 안의 REPORT.md)에 원문 그대로 쓰고 '보고 저장: <경로>'를 찍는다(-Detach·wait-job으로
 #   떼어 돌려도 떼어 돈 쪽이 쓴다). 이미 내용이 있으면 돌리지 않고 멈추고, 돈 사이 다른 내용이 생겼으면 쓰지 않는다(-Force면 덮어씀).
 #   오류로 끝난 결과는 쓰지 않는다. Claude Code 공급자만(다른 회사 CLI는 결과 글을 받아 비서가 직접 쓴다).
-# -ReadDir <결과 폴더>: 기본 작업 폴더(_run-job-home)에서 개인정보를 보내지 않는 Claude Code 공급자로 돌 때 꼭 준다(그 일의 output\research\<날짜-일이름>,
+# 결과 글: claude -p가 준 마지막 턴의 답. 다만 보고 뒤 백그라운드 알림이 깨워 도구 없이 답한 턴이 끝에 있으면 그 앞 턴의 답을 먼저 두고
+#   뒤 답은 구분선 아래에 붙인다(common.ps1 Get-RunJobResult, 화면에 찍는 글과 -ReportFile이 같다).
+# -ReadDir <결과 폴더>: 기본 작업 폴더(_run-job-home)에서 개인정보를 보내지 않는 Claude Code·Codex 공급자로 돌 때 꼭 준다(그 일의 output\research\<날짜-일이름>,
 #   작업 폴더 기준 상대 경로도 된다). 그런 run-job은 이 폴더와 작업 폴더의 AGENTS.md, 공통 스킬만 읽는다(providers.ps1 Resolve-RunJobReadDir).
 #   그런 공급자로 보내는 지시에 사용자 호칭·기억/대화 번호·다른 작업 공간 이름이 있으면 돌리지 않고 멈춘다(providers.ps1 Assert-PrivateFreeBrief).
 #
@@ -70,7 +72,6 @@ $claude = Initialize-ClaudeScript
 $workspaceRoot = Get-WorkspaceRoot
 $memoryWrite = $false
 $staffConfig = $null
-$compactMode = $null
 if ($Staff) {
   if ($Staff -notmatch '^[a-z0-9]+(-[a-z0-9]+)*$') { throw "담당자 이름이 아니에요: $Staff" }
   $staffFile = Join-Path $SecretaryRoot "src\staff\$Staff.json"
@@ -158,7 +159,7 @@ $Model = Resolve-ProviderModel $info $Model
 # 다른 회사 CLI(Copilot, Antigravity)는 Claude Code가 아니라 따로 돌린다(run-job-other-cli.ps1). 재사용·기록은 없다.
 if ($info.Type -in $OtherCliTypes) {
   if ($DryRun) { "공급자: $($info.Name) ($($info.Type)) · 다른 회사 CLI(run-job-other-cli.ps1)"; exit 0 }
-  exit (Invoke-OtherCliJob $info $Model $Prompt $Folder)
+  exit (Invoke-OtherCliJob $info $Model $Prompt $Folder $ReadDir)
 }
 $modelArg = @('--model', $Model)
 # -Effort를 안 주면: 공간에서 돌 때는 그 공간의 effortLevel, 비서 자신의 일(-Folder 없음)은 비서와 같은 effortLevel, 그다음 공급자의 effort.
@@ -218,9 +219,8 @@ if ($staffConfig) {
   $mcpArg += @('--tools', $(if (@($staffConfig.tools).Count) { @($staffConfig.tools) -join ',' } else { '""' }))
   if ($allowed.Count) { $mcpArg += @('--allowedTools', ($allowed -join ',')) }
   if (@($staffConfig.deniedTools).Count) { $mcpArg += @('--disallowedTools', (@($staffConfig.deniedTools) -join ',')) }
-  # 기억 정리의 배치 크기와 compact(src/memory/consolidate-settings.ts와 같은 키·환경변수, 환경변수가 먼저).
+  # 기억 정리의 배치 크기(src/memory/consolidate-settings.ts와 같은 키·환경변수, 환경변수가 먼저).
   if ($Staff -eq 'memory-consolidation') {
-    $compactMode = if ($env:SECRETARY_CONSOLIDATE_COMPACT -in 'none', 'plain', 'focused') { $env:SECRETARY_CONSOLIDATE_COMPACT } else { "$($staffConfig.compact)" }
     $batchTokens = if ("$env:SECRETARY_CONSOLIDATE_BATCH_TOKENS" -match '^\d+$') { [int]$env:SECRETARY_CONSOLIDATE_BATCH_TOKENS } else { [int]$staffConfig.batchTokens }
     # 큰 배치는 기억 도구의 답 하나가 Claude Code의 MCP 답 한도(기본 25000토큰)를 넘으므로 그 프로세스에서만 한도를 올린다.
     if ($batchTokens -gt 20000) { $env:MAX_MCP_OUTPUT_TOKENS = [string]($batchTokens * 2) }
@@ -255,15 +255,6 @@ elseif (-not $Resume) {
 
 function Invoke-Claude([string]$sessionId) {
   $resumeArg = if ($sessionId) { @('--resume', $sessionId) } else { @() }
-  # 배치마다 compact하는 담당자(설정의 compact, src/memory/consolidate-settings.ts)는 한 claude 프로세스를 이어 쓰는 src/staff/compact-turns.ts로 돌린다.
-  # 결과는 claude -p --output-format json과 같은 꼴로 나온다(compact 기록이 더 붙는다).
-  if ($compactMode -and $compactMode -ne 'none') {
-    $turns = Join-Path $SecretaryRoot 'src\staff\compact-turns.ts'
-    $notes = Join-Path $SecretaryRoot $staffConfig.compactNotes
-    $out = ($Prompt | & node --no-warnings $turns --mode $compactMode --notes $notes -- $claude @permArg @modelArg @effortArg @mcpArg @resumeArg) -join "`n"
-    $script:code = $LASTEXITCODE
-    return $out
-  }
   # 세션 id를 얻으려고 json으로 받되, 화면에는 예전처럼 결과 글만 내고 끝에 세션 id 한 줄을 붙인다.
   $out = ($Prompt | & $claude -p @permArg @modelArg @effortArg @mcpArg @resumeArg --output-format json) -join "`n"
   $script:code = $LASTEXITCODE
@@ -318,12 +309,16 @@ if ($res -and $res.session_id) {
   try { Add-Utf8Line $callsFile ($call | ConvertTo-Json -Compress) } catch { [Console]::Error.WriteLine("run-job 호출 기록을 못 남겼어요: $_") }
 }
 if ($res -and $res.PSObject.Properties['result']) {
-  if ($res.is_error) { [Console]::Error.WriteLine($res.result) } else { $res.result }
+  # claude -p의 result는 마지막 턴의 답이다. 보고 뒤 백그라운드 알림이 깨운 짧은 답이 결과 글·보고 파일이 되지 않게, 대화 기록에서
+  # 본 보고(마지막으로 일한 턴의 답)를 먼저 둔 글로 바꾼다(common.ps1 Get-RunJobResult). 담당자는 Monitor·백그라운드 도구가 없어 보지 않는다.
+  $resultText = "$($res.result)"
+  if (-not $res.is_error -and $res.session_id -and -not $staffConfig) { $resultText = Get-RunJobResult $res.session_id $resultText }
+  if ($res.is_error) { [Console]::Error.WriteLine($res.result) } else { $resultText }
   if ($res.session_id) { "$(if ($Resume) { '(재사용)' } else { '(새 세션)' }) 세션: $($res.session_id)" }
   if ($ReportFile) {
     if ($res.is_error) { [Console]::Error.WriteLine("오류로 끝난 결과라 보고 파일을 쓰지 않았어요: $ReportFile") }
     else {
-      try { $saved = Save-ReportFile $ReportFile "$($res.result)" -Force:$Force; "보고 $(if ($saved -eq 'same') { '이미 같음' } else { '저장' }): $ReportFile" }
+      try { $saved = Save-ReportFile $ReportFile $resultText -Force:$Force; "보고 $(if ($saved -eq 'same') { '이미 같음' } else { '저장' }): $ReportFile" }
       catch { [Console]::Error.WriteLine("$_"); $code = 1 }
     }
   }

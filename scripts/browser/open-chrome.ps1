@@ -10,7 +10,6 @@ param(
 $ErrorActionPreference = 'Stop'
 
 . "$PSScriptRoot\..\lib\common.ps1"
-$null = Use-Utf8Console
 
 $chrome = @(
   "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",

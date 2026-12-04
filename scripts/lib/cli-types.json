@@ -4,7 +4,9 @@
     "label": "사람이 읽는 이름",
     "runner": "claude-code: Claude Code로 돈다(업무 세션·run-job). other-cli: run-job에서만 run-job-other-cli.ps1이 command·args로 돌린다(재사용·호출 기록·기억 MCP 없음)",
     "command": "실행 파일(%VAR%는 풀어 씀)",
-    "args": "other-cli의 인자. {model}=모델 이름, {promptFile}=지시 파일 이름(promptVia file), {addDirs}=작업 폴더 밖 공통 스킬 폴더마다 --add-dir <폴더>",
+    "args": "other-cli의 인자. {model}=모델 이름, {promptFile}=지시 파일 이름(promptVia file), {addDirs}=작업 폴더 밖 공통 스킬 폴더마다 --add-dir <폴더>, {sandbox}=샌드박스 인자(읽기를 막을 때는 readLimit, 아니면 sandboxArgs)",
+    "sandboxArgs": "읽기를 막지 않을 때 {sandbox} 자리에 들어갈 인자",
+    "readLimit": "개인정보를 보내지 않는 공급자일 때 읽기를 결과 폴더(run-job -ReadDir, 없으면 -Folder)·공통 스킬로 좁히는 법(run-job-other-cli.ps1). codex-permissions: Codex 권한 프로필(:root deny)을 Windows MXC 샌드박스로 건다. 이 칸이 있으면 기본 작업 폴더의 run-job은 -ReadDir를 꼭 받는다. 없는 종류는 읽기를 막을 수 없다",
     "promptVia": "지시를 넘기는 법: stdin(표준입력) | file(작업 폴더의 임시 파일 promptFile, 끝나면 지움)",
     "promptFile": "promptVia file일 때 임시 파일 이름({pid}=프로세스 번호)",
     "modelArg": "모델 인자",
@@ -42,7 +44,9 @@
       "label": "ChatGPT 구독(Codex CLI)",
       "runner": "other-cli",
       "command": "codex",
-      "args": ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--model", "{model}", "-"],
+      "args": ["exec", "--skip-git-repo-check", "{sandbox}", "--model", "{model}", "-"],
+      "sandboxArgs": ["--sandbox", "workspace-write"],
+      "readLimit": "codex-permissions",
       "promptVia": "stdin",
       "modelArg": "--model",
       "configDirEnv": "CODEX_HOME",
@@ -53,7 +57,7 @@
       "multiAccount": true,
       "usageGuard": false,
       "verified": false,
-      "docs": "https://learn.chatgpt.com/docs/auth"
+      "docs": "https://learn.chatgpt.com/docs/auth, https://learn.chatgpt.com/docs/permissions, https://learn.chatgpt.com/docs/windows/windows-sandbox"
     },
     "copilot-cli": {
       "label": "GitHub Copilot 구독(Copilot CLI)",

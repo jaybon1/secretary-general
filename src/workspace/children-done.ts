@@ -13,11 +13,7 @@
  */
 import type { TurnItemDraft } from '../core/turn-items.ts';
 import { isClosed, workNote, type Store, type Work } from '../store/store.ts';
-
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
+import { clipFlat } from '../core/text.ts';
 
 export interface ChildrenDone {
   work: Work;
@@ -53,7 +49,7 @@ export function statusChangedSince(store: Store, id: number, since: string): boo
 export function childrenDoneText(c: ChildrenDone): string {
   const note = workNote(c.work);
   const counts = [c.done ? `완료 ${c.done}` : '', c.cancelled ? `취소 ${c.cancelled}` : ''].filter(Boolean).join(' · ');
-  return `업무${c.work.id}(${clip(c.work.title, 20)}) [${c.work.status}${note ? ` · ${clip(note, 20)}` : ''}] 하위 ${c.done + c.cancelled}개가 모두 끝났다(${counts}). 상위 상태를 정한다(끝났으면 완료, 목표가 남았으면 미룸·운영 중 등, 그대로면 까닭)`;
+  return `업무${c.work.id}(${clipFlat(c.work.title, 20)}) [${c.work.status}${note ? ` · ${clipFlat(note, 20)}` : ''}] 하위 ${c.done + c.cancelled}개가 모두 끝났다(${counts}). 상위 상태를 정한다(끝났으면 완료, 목표가 남았으면 미룸·운영 중 등, 그대로면 까닭)`;
 }
 
 /**

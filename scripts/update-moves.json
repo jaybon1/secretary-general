@@ -1,13 +1,5 @@
 {
-  "about": "버전마다 옮겨진 파일: 그 버전 tag → { 옛 자리: 새 자리 }. scripts/update.mjs가 받은 저장소 최신 tag의 이 파일을 읽어, 기준 버전 다음부터 최신까지 차례로 따라간다(업데이트는 v0.11.0부터 올리므로 v0.11.0과 그 전 버전의 칸은 두지 않는다). 여러 파일로 나뉜 파일은 사용자 수정이 가장 많이 남을 만한 한 곳(주로 이름이 이어진 곳)을 적는다. 그 밖의 조각으로 옮겨진 수정은 비서가 user-diffs를 보고 직접 옮긴다(secretary-update 스킬). 옛 자리 파일을 사용자가 고쳤는지는 기준 tag와, 사용자 폴더의 배포판 파일 목록(release-files.json)에 있는 옛 자리 해시와도 비교해 본다. 칸 이름은 그 버전 tag(v0.X.Y, update.mjs가 번호로 줄 세운다)이고 이 배포판의 VERSION보다 뒤 버전 칸을 두지 않는다(받은 저장소에 그 tag가 없으면 그 칸은 쓰이지 않는다). 새 버전에서 지운 파일(뺀 기능의 파일 등)은 옮김에 적지 않는다: 적으면 새 자리에 없는 파일을 되살린다. 옮김에 없으면 사용자가 안 고친 것은 지우고 고친 것만 묻는다. scheduledTasks는 파일이 아니라 이름이 바뀐 예약 작업({ 버전 tag: { 옛 이름: 새 이름 } }, 고유 번호를 뺀 features.json의 이름)이고, scripts/scheduled/install-scheduled-tasks.ps1이 이 파일에서 읽어 옛 이름의 이 비서 작업을 새 이름으로 옮긴다(update.mjs는 읽지 않는다).",
-  "v0.12.0": {
-    "src/memory/search-terms.ts": "src/store/search-terms.ts",
-    "src/memory/injection-screen.ts": "src/store/injection-screen.ts",
-    "src/hooks/prompt-sender.ts": "src/core/prompt-sender.ts",
-    "src/session-continuity/open-questions.ts": "src/store/open-questions.ts",
-    "src/workspace/aux-folders.ts": "src/setup/aux-folders.ts",
-    "src/setup/skill-links.ts": "src/workspace/skill-links.ts"
-  },
+  "about": "버전마다 옮겨진 파일: 그 버전 tag → { 옛 자리: 새 자리 }. scripts/update.mjs가 받은 저장소 최신 tag의 이 파일을 읽어, 기준 버전 다음부터 최신까지 차례로 따라간다(업데이트는 v0.12.0부터 올리므로 v0.12.0과 그 전 버전의 칸은 두지 않는다). 여러 파일로 나뉜 파일은 사용자 수정이 가장 많이 남을 만한 한 곳(주로 이름이 이어진 곳)을 적는다. 그 밖의 조각으로 옮겨진 수정은 비서가 user-diffs를 보고 직접 옮긴다(secretary-update 스킬). 옛 자리 파일을 사용자가 고쳤는지는 기준 tag와, 사용자 폴더의 배포판 파일 목록(release-files.json)에 있는 옛 자리 해시와도 비교해 본다. 칸 이름은 그 버전 tag(v0.X.Y, update.mjs가 번호로 줄 세운다)이고 이 배포판의 VERSION보다 뒤 버전 칸을 두지 않는다(받은 저장소에 그 tag가 없으면 그 칸은 쓰이지 않는다). 새 버전에서 지운 파일(뺀 기능의 파일 등)은 옮김에 적지 않는다: 적으면 새 자리에 없는 파일을 되살린다. 옮김에 없으면 사용자가 안 고친 것은 지우고 고친 것만 묻는다. scheduledTasks는 파일이 아니라 이름이 바뀐 예약 작업({ 버전 tag: { 옛 이름: 새 이름 } }, 고유 번호를 뺀 features.json의 이름)이고, scripts/scheduled/install-scheduled-tasks.ps1이 이 파일에서 읽어 옛 이름의 이 비서 작업을 새 이름으로 옮긴다(update.mjs는 읽지 않는다).",
   "v0.14.0": {
     "src/store/workspaces-tasks.ts": "src/store/workspaces.ts",
     "src/workspace/task-update.ts": "src/workspace/work-update.ts",

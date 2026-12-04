@@ -81,7 +81,8 @@ export async function checkDuplicates(
  * alike without one. An event is left out (true for its day, nothing to replace), as are memories the new one supersedes.
  */
 export const CROSS_TOPIC_KINDS: readonly string[] = ['decision', 'fact', 'preference'];
-export const CROSS_MIN_SIM = 0.7;
+// 0.70 at first; a week of stops showed the real replacements at 0.78 and above and nearly all needless stops below it.
+export const CROSS_MIN_SIM = 0.78;
 export const CROSS_MIN_SIM_ALONE = 0.8;
 export const CROSS_MAX = 3;
 

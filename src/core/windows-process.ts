@@ -5,6 +5,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { parseJsonText } from './json-file.ts';
+import { PS_UTF8_OUTPUT } from './powershell-utf8.ts';
 
 /** True while the process exists; EPERM means it exists but belongs to someone else. */
 export function pidAlive(pid: number): boolean {
@@ -14,6 +15,16 @@ export function pidAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/**
+ * Ends this process (exit 0) once `parent` is gone, looked at every `everyMs`: the secretary server's companions (the
+ * dashboard, the usage reader, the semantic search server) started with --parent <the server window> end with it.
+ */
+export function exitWhenGone(parent: number, everyMs: number): NodeJS.Timeout {
+  return setInterval(() => {
+    if (!pidAlive(parent)) process.exit(0);
+  }, everyMs);
 }
 
 export interface WinProcess {
@@ -34,7 +45,7 @@ export function processQueryArgs(where?: string, brief = false): string[] {
   const fields = brief ? 'ProcessId,ParentProcessId,Name' : 'ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine';
   const script = [
     // Paths may hold Korean: UTF-8 out, no BOM.
-    '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false',
+    PS_UTF8_OUTPUT,
     `$p = @(([wmisearcher]"SELECT ${fields} FROM Win32_Process${where ? ` WHERE ${where}` : ''}").Get() | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; exe = $_.ExecutablePath; cmd = $_.CommandLine } })`,
     'ConvertTo-Json -InputObject $p -Compress',
   ].join('\n');

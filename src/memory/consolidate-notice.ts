@@ -171,13 +171,34 @@ export function totalsLine(reports: ConsolidateReport[]): string {
  * to do, which leaves it out, does not lose it.
  */
 export function consolidateNotice(store: Store, sessionId: string, prompt: string, overview: () => string = () => ''): string {
+  return reportState(store, sessionId, prompt, overview).text;
+}
+
+/** What the prompt hook gets of the memory consolidation: the block, and the line an answer carries while it waits. */
+export interface ConsolidateState {
+  /** The report on "기억 정리 확인", or the line's notice for a turn without the answer tool; '' for nothing to tell. */
+  text: string;
+  /**
+   * The line for an answer with nothing next while reports wait (or the fallback nudge's): the answer tool takes it as a
+   * value (hooks/prompt-notices.ts), so a turn with the tool needs no notice for it.
+   */
+  line?: string;
+}
+
+/** consolidateNotice, else the fallback /consolidate nudge (consolidateNudge), with the line each asks an answer to carry. */
+export function consolidateState(store: Store, sessionId: string, prompt: string, overview: () => string = () => ''): ConsolidateState {
+  const r = reportState(store, sessionId, prompt, overview);
+  return r.text ? r : nudgeState(store, sessionId);
+}
+
+function reportState(store: Store, sessionId: string, prompt: string, overview: () => string): ConsolidateState {
   const reports = unseenReports(store);
   // The person's typed words only: a report or task notice may quote "기억 정리 확인".
   const confirm = isConsolidateConfirm(personText(prompt));
   // What to do: .agents/hook-notices/memory-consolidation-report.md (core/hook-notice-text.ts).
   if (confirm && reports.length === 0)
-    return [`<${TAG.consolidateReport}>`, hookNoticeText('memory-consolidation-report', 'none'), '', NO_REPORT, '', overview(), `</${TAG.consolidateReport}>`].join('\n');
-  if (reports.length === 0) return '';
+    return { text: [`<${TAG.consolidateReport}>`, hookNoticeText('memory-consolidation-report', 'none'), '', NO_REPORT, '', overview(), `</${TAG.consolidateReport}>`].join('\n') };
+  if (reports.length === 0) return { text: '' };
   if (confirm) {
     const at = new Date().toISOString();
     for (const r of reports) {
@@ -189,30 +210,31 @@ export function consolidateNotice(store: Store, sessionId: string, prompt: strin
     const cells = reports.flatMap((r) => {
       const c = reportCells(r.text);
       const head = `${reportHead(r)}${r.ok ? '' : ` 이유: ${failReason(r)}`}`;
-      return c.length ? [head, ...c, ''] : [`${head}${r.ok ? ' 비서가 손댈 칸 없음' : ''}`];
+      return c.length ? [head, ...c, ''] : [`${head}${r.ok ? ' 비서가 손댈 항목 없음' : ''}`];
     });
-    return [
+    const text = [
       `<${TAG.consolidateReport}>`,
-      '기억 정리(쉬는 시간 정리나 /consolidate)의 보고와 할 일 보기다. 사용자가 "기억 정리 확인"을 청했다. 보고 원문은 프로그램이 합계 한 줄과 비서가 손댈 칸만 남기고 줄였다.',
+      '기억 정리(쉬는 시간 정리나 /consolidate)의 보고와 할 일 보기다. 사용자가 "기억 정리 확인"을 청했다. 보고 원문은 프로그램이 합계 한 줄과 비서가 손댈 항목만 남기고 줄였다.',
       hookNoticeText('memory-consolidation-report', 'todo'),
       '',
       totalsLine(reports),
       '',
       overview(),
       '',
-      '[비서가 손댈 칸] (보고마다, 사용자에게 그대로 옮기지 않는다)',
+      '[비서가 손댈 항목] (보고마다, 사용자에게 그대로 옮기지 않는다)',
       ...cells,
       `</${TAG.consolidateReport}>`,
     ]
       .join('\n')
       .replace(/\n{3,}/g, '\n\n');
+    return { text };
   }
-  if (!unshownRows(store, reports).length) return '';
+  if (!unshownRows(store, reports).length) return { text: '' };
   const failed = reports.filter((r) => !r.ok);
   const line = failed.length
     ? `기억 정리가 실패했어요(${failed[failed.length - 1].text.slice(0, 80)}). 필요하신 경우 ${REPORT_LINE_END}`
     : `기억 정리가 끝났어요${reports.length > 1 ? `(${reports.length}번)` : ''}. 필요하신 경우 ${REPORT_LINE_END}`;
-  return `<${TAG.consolidate}>기억 정리 보고가 기다린다. ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`;
+  return { text: `<${TAG.consolidate}>기억 정리 보고가 기다린다. ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`, line };
 }
 
 /**
@@ -274,9 +296,13 @@ export const CONSOLIDATE_STEP = 60;
 const FALLBACK_STEPS = 2;
 
 export function consolidateNudge(store: Store, sessionId: string): string {
+  return nudgeState(store, sessionId).text;
+}
+
+function nudgeState(store: Store, sessionId: string): ConsolidateState {
   const pending = store.stats().unconsolidated;
   const step = Math.floor(pending / CONSOLIDATE_STEP);
-  if (step < FALLBACK_STEPS) return '';
+  if (step < FALLBACK_STEPS) return { text: '' };
   // The stored step belongs to one consolidation point; after a /consolidate the count starts over.
   const through = String(store.consolidatedThrough());
   const covered = (last: string) => {
@@ -284,7 +310,8 @@ export function consolidateNudge(store: Store, sessionId: string): string {
     return at === through && Number(seen) >= step;
   };
   const last = store.getMeta(NUDGED_PREFIX + sessionId);
-  if (last && covered(last)) return '';
+  if (last && covered(last)) return { text: '' };
   const line = `정리 안 된 대화가 ${pending}건 쌓였는데 자동 정리가 아직 안 돌았어요. 적당할 때 ${NUDGE_LINE_END}`;
-  return `<${TAG.consolidate}>정리 안 된 대화가 ${pending}건인데 쉬는 시간 자동 정리가 아직 돌지 않았다(대화가 30분 넘게 멈춘 적도 "다음 행동 및 순서: 없음" 답 뒤 쉰 적도 없거나, 예약 작업 'Secretary Idle Jobs (비서 고유 번호)'가 없거나 실패). ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`;
+  const text = `<${TAG.consolidate}>정리 안 된 대화가 ${pending}건인데 쉬는 시간 자동 정리가 아직 돌지 않았다(대화가 30분 넘게 멈춘 적도 "다음 행동 및 순서: 없음" 답 뒤 쉰 적도 없거나, 예약 작업 'Secretary Idle Jobs (비서 고유 번호)'가 없거나 실패). ${LINE_PLACE.replace('{line}', line)}</${TAG.consolidate}>`;
+  return { text, line };
 }

@@ -319,11 +319,6 @@ export function setCloseKind(db: DatabaseSync, memoryId: number, kind: CloseKind
   return true;
 }
 
-export function getCloseKind(db: DatabaseSync, memoryId: number): CloseKind | undefined {
-  if (!hasCloses(db)) return undefined;
-  return (db.prepare('SELECT kind FROM action_closes WHERE memory_id = ?').get(memoryId) as { kind: CloseKind } | undefined)?.kind;
-}
-
 /** Closed to-do memories counted by how they were closed ('none': closed without one), and the ids of those without. */
 export function closedActionCounts(db: DatabaseSync): { counts: Record<CloseKind | 'none', number>; without: number[] } {
   const counts: Record<CloseKind | 'none', number> = { done: 0, dropped: 0, merged: 0, wrong: 0, none: 0 };

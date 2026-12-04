@@ -14,6 +14,7 @@ import path from 'node:path';
 import { PROJECT_ROOT } from '../../src/core/config.ts';
 import { accountConfigDirs } from '../../src/core/provider-accounts.ts';
 import { blocks, parseLine, projectFolderName, type TranscriptRecord } from '../../src/core/transcript.ts';
+import { callTurns, pickMainAnswer } from '../../src/workspace/run-job-result.ts';
 
 const USAGE = 'usage: node scripts/subagent-report/subagent-report.ts <agent id> <결과 폴더> [--name <파일 이름>] [--session <비서 세션 id>] [--config <설정 폴더>]... [--force]';
 
@@ -107,6 +108,10 @@ export function subagentReport(lines: string[]): SubagentReport | null {
       if (typeof msg === 'string') return { text: msg, from: 'handback' };
     }
   }
+  // No handback, and a background event woke the subagent after its report (a Monitor's expiry, a command's end) and it
+  // answered without calling a tool: the report is the turn before, with that short answer kept under a dividing line.
+  const picked = pickMainAnswer(callTurns(records, { sidechain: true }));
+  if (picked) return { text: picked.text, from: 'lastText' };
   // No handback: the last answer with text, its lines (same message.id) put together in order.
   for (let i = records.length - 1; i >= 0; i--) {
     const o = records[i];

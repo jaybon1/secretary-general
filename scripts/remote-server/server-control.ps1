@@ -24,7 +24,6 @@ param(
 
 . "$PSScriptRoot\..\lib\common.ps1"
 . "$PSScriptRoot\server-lib.ps1"
-$null = Use-Utf8Console
 $account = Get-ServerAccount $Provider
 $serverScript = Join-Path $PSScriptRoot 'remote-server.ps1'
 
@@ -107,8 +106,7 @@ if (-not $Now) {
 }
 
 if ($Notify) {
-  $name = if ($Provider) { "비서-$($Provider -replace '^subscription-', '')" } else { '비서' }
-  & "$PSScriptRoot\windows-toast.ps1" -Title $name -Text '서버를 켜는 중이에요. 3~4분 뒤 연결되면 다시 알려 드려요.'
+  & "$PSScriptRoot\windows-toast.ps1" -Title (Get-ServerName $Provider) -Text '서버를 켜는 중이에요. 3~4분 뒤 연결되면 다시 알려 드려요.'
 }
 
 # 여기부터 -Now. 떠 있는 서버를 Ctrl+C로 정상 종료한다(강제로 끄면 클라우드에 등록이 몇 분 남아 새 서버가 "already served"로 거절당한다).

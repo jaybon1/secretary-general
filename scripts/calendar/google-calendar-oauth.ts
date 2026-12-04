@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { formatLocal } from '../../src/core/kst-time.ts';
+import { writeFileAtomic } from '../../src/core/json-file.ts';
 import { keysDir } from '../../src/core/provider-accounts.ts';
 import { readThisSecretary } from '../../src/core/this-secretary.ts';
 
@@ -97,10 +98,7 @@ export function readToken(file: string): TokenFile | null {
 
 /** Written whole through a temp file, so a reader never sees half a file and a crash never loses the refresh token. */
 export function writeToken(file: string, t: TokenFile): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(t, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeFileAtomic(file, `${JSON.stringify(t, null, 2)}\n`, { mode: 0o600 });
 }
 
 const b64url = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

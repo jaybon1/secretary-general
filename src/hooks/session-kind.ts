@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../core/config.ts';
 import { secretaryLogDir, SCRIPTS } from '../core/paths.ts';
-import { serverAccountPart } from '../core/provider-accounts.ts';
+import { serverLogFolder, serverName } from '../core/provider-accounts.ts';
 import { serverState, type ServerState } from '../core/server-sessions.ts';
 import { TAG } from '../core/names.ts';
 import { currentProvider, NOT_ADDED_PROVIDER } from '../usage/usage-files.ts';
@@ -30,11 +30,6 @@ export interface SessionKindDeps {
   /** Whether that provider's server runs (core/server-sessions.ts serverState). */
   serverState?: (provider: string) => ServerState;
 }
-
-/** The server's name for a provider, as the app lists it (scripts/remote-server/remote-server.ps1). */
-const serverName = (provider: string) => (provider === 'subscription' ? '비서' : `비서-${serverAccountPart(provider)}`);
-/** Its log folder (scripts/remote-server/server-lib.ps1 Get-ServerLogDir): made the first time the server ran. */
-const serverLogFolder = (provider: string) => `server-${provider === 'subscription' ? 'a' : serverAccountPart(provider)}`;
 
 export function sessionKindBlock(d: SessionKindDeps = {}): string {
   const env = d.env ?? process.env;

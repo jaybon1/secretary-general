@@ -1,6 +1,8 @@
 /**
  * Command-line entry point: `node src/cli.ts <command> …`. Every command, what it takes and what it does is one entry of
  * COMMANDS below; the usage line (`node src/cli.ts` with no command, or a word it does not know) is made from them.
+ * Each command loads its own modules when it runs (`await import` in its run): a light command (worker-status, a hook)
+ * does not load every other command's code first. Only small core files are imported at the top.
  *
  * A command that fails prints one line, `오류: <message> (<file:line>)`, and exits 1; the whole trace goes to the records
  * folder's cli-errors.log (core/cli-errors.ts). A hook's failure is kept apart (core/hook-errors.ts) and exits 0.
@@ -11,56 +13,26 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { sessionHandoffWake } from './session-continuity/session-handoff.ts';
-import { boardBlock } from './session-continuity/situation-board.ts';
-import { catchUpTranscripts } from './log/catch-up.ts';
-import { currentHookSession, hookFailureOutput, runHook } from './hooks/run-hook.ts';
-import { noteHookError } from './core/hook-errors.ts';
 import { cliErrorLine, noteCliError } from './core/cli-errors.ts';
 import { DB_PATH, PROJECT_ROOT } from './core/config.ts';
 import { readJsonStrict } from './core/json-file.ts';
-import { commonSkillsDirOf, LINK_FILE, linkedFolders, linkFor, linkProblem, writeLink } from './workspace/secretary-link.ts';
-import { commonSkillProblem, fixCommonSkills, installShippedCommonSkills, shippedCommonSkillProblem } from './workspace/common-skills.ts';
-import { backupDb, openDb } from './store/schema.ts';
-import { offFeatureChecks } from './core/features.ts';
-import { ingestTranscript } from './log/ingest-transcript.ts';
-import { executePurge, formatPlan, formatResult, parseSpec, planPurge, rowLine } from './log/purge.ts';
-import { restorePurged } from './log/log-delete.ts';
-import { runPreview } from './log/purge-initials.ts';
-import { cleanRewound } from './log/rewind.ts';
-import { runServer } from './semantic-search/client.ts';
-import { checkSetup, formatReport, saveReport, setSkip, setupOptions } from './setup/setup-check.ts';
-import { fixSkillLinks, formatSkillLinkFix } from './workspace/skill-links.ts';
-import { fixFeatureSkills, formatFeatureSkills } from './setup/feature-skills.ts';
-import { Store } from './store/store.ts';
-import { formatLocal, nowIso } from './core/kst-time.ts';
-import { runIdleJobs } from './idle/idle-jobs.ts';
-import { REGULAR_JOB_USAGE, regularJobCommand } from './idle/regular-jobs.ts';
-import { secretaryStateDir } from './core/paths.ts';
-import { runConsolidate, spawnConsolidate, type ConsolidateJob } from './memory/consolidate-run.ts';
-import { checkAnswers, missedLines, REASON_WORDS } from './memory/missed-answers.ts';
-import { fixAuxFolders, formatFolderPlan, planAuxFolders } from './setup/aux-folders.ts';
-import { runUsagePoll } from './usage/usage-poller.ts';
-import { subscriptionPick } from './usage/subscription-routing.ts';
-import { subscriptionAdd, subscriptionRemove } from './usage/subscription-command.ts';
+import type { ConsolidateJob } from './memory/consolidate-run.ts';
 import { CLI } from './core/names.ts';
-import { ACTION_OWNERS, ANSWER_REASON_KINDS, ACTION_STATES, CLOSE_KINDS, CLOSE_WORDS, normalizeReview, parseCondition, type ActionInput, type ActionOwner, type ActionState, type CloseKind } from './store/store.ts';
-import { fetchCalendar } from './todo-summary/calendar.ts';
-import { buildSummary, renderSummary, todoListLines } from './todo-summary/todo-summary.ts';
-import { markAnswered, markAskingFromTranscript } from './workspace/worker-asking.ts';
+import type { ActionInput, ActionOwner, ActionState, CloseKind, Store } from './store/store.ts';
 import { WORKER_TRANSCRIPT_WHAT, workerTranscript } from './workspace/worker-transcript.ts';
-import { findAgent, readAgentsWith, readScreenWith, workerStatus } from './workspace/worker-status.ts';
-import { clearStreak, listStalls, recordStall, watchStalls, type StallInput } from './workspace/job-stalls.ts';
-import { recordBackup, type BackupRun } from './core/backup-record.ts';
-import { addStallNotice, secretaryNoticeCommand } from './secretary-notices/command.ts';
+import type { BackupRun } from './core/backup-record.ts';
 
 /**
  * One command. `args` are the words after its name. A command with `db` opens the database and gets the store; its
  * `viewOnly` says when a run only looks (a missing database is then said and skipped, not made empty).
  */
-type Command =
+type Command = (
   | { usage: string; db?: false; run: (args: string[]) => void | Promise<void> }
-  | { usage: string; db: true; viewOnly?: (args: string[]) => boolean; run: (args: string[], store: Store) => void | Promise<void> };
+  | { usage: string; db: true; viewOnly?: (args: string[]) => boolean; run: (args: string[], store: Store) => void | Promise<void> }
+) & {
+  /** A usage kept in the command's own module: read only when the usage is printed, so the module loads with its command. */
+  usageFrom?: () => Promise<string>;
+};
 
 /** The word after `name` in `args` (from index `from` on); undefined when the name is not there. */
 const option = (args: string[], name: string, from = 0): string | undefined => {
@@ -87,6 +59,8 @@ const COMMANDS: Record<string, Command> = {
   [CLI.hook]: {
     usage: 'session-start|prompt|stop',
     async run([name]) {
+      const { currentHookSession, hookFailureOutput, runHook } = await import('./hooks/run-hook.ts');
+      const { noteHookError } = await import('./core/hook-errors.ts');
       try {
         await runHook(name);
       } catch (err) {
@@ -101,6 +75,8 @@ const COMMANDS: Record<string, Command> = {
   [CLI.setupCheck]: {
     usage: '[--skip <id,…> | --unskip <id,…|all>]',
     async run(args) {
+      const { offFeatureChecks } = await import('./core/features.ts');
+      const { checkSetup, formatReport, saveReport, setSkip, setupOptions } = await import('./setup/setup-check.ts');
       const o = setupOptions();
       const flag = args.findIndex((a) => a === '--skip' || a === '--unskip');
       if (flag >= 0) {
@@ -118,7 +94,11 @@ const COMMANDS: Record<string, Command> = {
   // .agents/skills-off (back when on). --dry-run only lists. No database.
   [CLI.skillLinks]: {
     usage: '[--dry-run]',
-    run(args) {
+    async run(args) {
+      const { commonSkillsDirOf } = await import('./workspace/secretary-link.ts');
+      const { commonSkillProblem, fixCommonSkills } = await import('./workspace/common-skills.ts');
+      const { fixSkillLinks, formatSkillLinkFix } = await import('./workspace/skill-links.ts');
+      const { fixFeatureSkills, formatFeatureSkills } = await import('./setup/feature-skills.ts');
       const dry = args.includes('--dry-run');
       // An optional feature's skill to its place first (on: .agents/skills, off: .agents/skills-off; setup/feature-skills.ts).
       const placed = fixFeatureSkills(PROJECT_ROOT, dry);
@@ -127,7 +107,7 @@ const COMMANDS: Record<string, Command> = {
       if (placed.failed.length) process.exitCode = 1;
       const fix = fixSkillLinks(PROJECT_ROOT, { dryRun: dry });
       for (const line of formatSkillLinkFix(fix, dry)) console.log(line);
-      shippedCommonSkills(dry);
+      await shippedCommonSkills(dry);
       const common = commonSkillProblem(PROJECT_ROOT, commonSkillsDirOf(PROJECT_ROOT));
       if (common) {
         if (!dry) fixCommonSkills(PROJECT_ROOT, commonSkillsDirOf(PROJECT_ROOT));
@@ -154,12 +134,25 @@ const COMMANDS: Record<string, Command> = {
       else process.exitCode = 2;
     },
   },
+  // run-job's result text read back from its transcript (scripts/run-job/run-job.ps1): when background events woke the
+  // session after its report and those turns called no tool, the report goes first and their answers below it
+  // (workspace/run-job-result.ts). Prints changed (written to the out file) | same | none (no transcript). No database.
+  [CLI.runJobResult]: {
+    usage: '<config folder> <session uuid> <claude -p result file> <out file>',
+    async run(args) {
+      const { runJobResult } = await import('./workspace/run-job-result.ts');
+      const [configDir, sessionId, resultFile, outFile] = args;
+      if (!configDir || !sessionId || !resultFile || !outFile) throw usageError(CLI.runJobResult);
+      console.log(runJobResult(configDir, sessionId, resultFile, outFile));
+    },
+  },
   // The watcher's verdict (scripts/worker/watch-worker.ps1) as one JSON line: gone, approval, rest or working, how far the
   // session wrote, a summary for the notice; the list and the screen from <exe>, or from the files in tests
   // (workspace/worker-status.ts). No database.
   [CLI.workerStatus]: {
     usage: '<config folder> <work session id> [--claude <exe>] [--prev <signature>] [--agents-file <file>] [--screen-file <file>]',
-    run(args) {
+    async run(args) {
+      const { readAgentsWith, readScreenWith, workerStatus } = await import('./workspace/worker-status.ts');
       const [configDir, id] = args;
       const [claude, prev, agentsFile, screenFile] = ['--claude', '--prev', '--agents-file', '--screen-file'].map((n) => option(args, n, 2));
       if (!configDir || !id || (!claude && !agentsFile)) throw usageError(CLI.workerStatus);
@@ -177,46 +170,14 @@ const COMMANDS: Record<string, Command> = {
   // (workspace/worker-status.ts). No database.
   [CLI.workerAgent]: {
     usage: '<work session id | name> [--claude <exe>] [--agents-file <file>]',
-    run(args) {
+    async run(args) {
+      const { findAgent, readAgentsWith } = await import('./workspace/worker-status.ts');
       const [claude, agentsFile] = [option(args, '--claude', 1), option(args, '--agents-file', 1)];
       if (!args[0] || (!claude && !agentsFile)) throw usageError(CLI.workerAgent);
       const agents = agentsFile ? readJsonStrict<unknown>(agentsFile) : readAgentsWith(claude!);
       const hit = findAgent(agents, args[0]);
       if (hit) console.log(JSON.stringify(hit));
       else process.exitCode = 2;
-    },
-  },
-  // Stalled jobs in job-stalls.jsonl (workspace/job-stalls.ts): a tool that cut a stalled job records it (record, also a row of
-  // the secretary's notices: secretary-notices/command.ts addStallNotice) or clears its in-a-row count after a run that did
-  // not stall (ok); the watcher reads the lines after an offset as JSON (watch); the newest lines for a person (list).
-  [CLI.jobStall]: {
-    usage: 'record|ok --file <json> | watch [--from <offset>] | list [--n <count>]',
-    async run(args) {
-      const [what] = args;
-      if (what === 'record' || what === 'ok') {
-        const file = option(args, '--file', 1);
-        if (!file) throw usageError(CLI.jobStall);
-        const input = readJsonStrict<StallInput>(file);
-        if (!input.source || !input.job) throw new Error(`usage: ${CLI.jobStall} ${COMMANDS[CLI.jobStall].usage} (the json needs source and job)`);
-        if (what === 'ok') return clearStreak(input);
-        const rec = recordStall(input);
-        console.log(JSON.stringify(rec));
-        // The same stall as a row of the secretary's notices (after the line, which the tool waits for): a failure here is
-        // the record's own line on stderr, never a failed record.
-        try {
-          await withStore((store) => {
-            const r = addStallNotice(store, rec);
-            if (r) process.stderr.write(`비서 알림 #${r.id} (${r.kind}${r.claimable ? ', 모니터링이 가져가기를 기다림' : ''})\n`);
-          });
-        } catch (err) {
-          process.stderr.write(`비서 알림 표에 못 넣음: ${(err as Error).message}\n`);
-        }
-      } else if (what === 'watch') {
-        const from = option(args, '--from', 1);
-        console.log(JSON.stringify(watchStalls(from === undefined ? undefined : Number(from) || 0)));
-      } else if (what === 'list') {
-        for (const line of listStalls(Number(option(args, '--n', 1)) || 10)) console.log(line);
-      } else throw usageError(CLI.jobStall);
     },
   },
   // The secretary's notices (secretary-notices/): a script or scheduled task adds one (add: a wake is delivered apart at
@@ -229,6 +190,7 @@ const COMMANDS: Record<string, Command> = {
     usage:
       'add --kind wake|notify --source <name> --title <text> [--body <text> | --body-file <file>] [--needs-ack] [--key <dedupe>] [--no-deliver] [--if-launcher-gone <claude pid> --from-dir <folder>] | list [--open] [--source <name>] [--n <count>] | show <id> | ack <id>… | deliver [--id <id>] | claim --source <name> --session <id> | alive <claude pid>',
     async run(args) {
+      const { secretaryNoticeCommand } = await import('./secretary-notices/command.ts');
       const viewOnly = args[0] === 'list' || args[0] === 'show';
       if (viewOnly && !fs.existsSync(DB_PATH)) return console.log(noDbLine('이 명령은 아무것도 하지 않았어요'));
       const lines = await secretaryNoticeCommand(args, { withStore, usage: () => usageError(CLI.secretaryNotice) });
@@ -239,7 +201,8 @@ const COMMANDS: Record<string, Command> = {
   // One DB backup run's result (core/backup-record.ts), from scripts/scheduled/backup-db.ps1. No database.
   [CLI.backupRecord]: {
     usage: '--file <json>',
-    run(args) {
+    async run(args) {
+      const { recordBackup } = await import('./core/backup-record.ts');
       const file = option(args, '--file');
       if (!file) throw usageError(CLI.backupRecord);
       console.log(JSON.stringify(recordBackup(readJsonStrict<BackupRun>(file))));
@@ -250,6 +213,7 @@ const COMMANDS: Record<string, Command> = {
   [CLI.semanticSearchServer]: {
     usage: '[--parent <pid>] [--refetch]',
     async run(args) {
+      const { runServer } = await import('./semantic-search/client.ts');
       const parent = args[0] === '--parent' ? Number(args[1]) || undefined : undefined;
       await runServer(parent, args.includes('--refetch'));
     },
@@ -258,7 +222,8 @@ const COMMANDS: Record<string, Command> = {
   // when the feature is off. Started by the secretary server. No database.
   [CLI.usagePoll]: {
     usage: '[--parent <pid>]',
-    run(args) {
+    async run(args) {
+      const { runUsagePoll } = await import('./usage/usage-poller.ts');
       const parent = args[0] === '--parent' ? Number(args[1]) || undefined : undefined;
       if (args[0] !== undefined && !parent) throw usageError(CLI.usagePoll);
       runUsagePoll(parent);
@@ -269,7 +234,8 @@ const COMMANDS: Record<string, Command> = {
   // read (Use-Provider passes its own, the same as this one outside the tests). No database.
   [CLI.subscriptionPick]: {
     usage: '[--root <secretary folder>]',
-    run(args) {
+    async run(args) {
+      const { subscriptionPick } = await import('./usage/subscription-routing.ts');
       const has = args.includes('--root');
       const root = option(args, '--root');
       if (has && !root) throw usageError(CLI.subscriptionPick);
@@ -281,7 +247,8 @@ const COMMANDS: Record<string, Command> = {
   // remove lists what it would remove and removes only with --yes (exit 1 when it stops: the provider is the default). No database.
   [CLI.subscription]: {
     usage: 'add <name> --cli <kind> --personal-data <true|false> [--label <text>] [--config-dir <folder>] | remove <name> [--yes]',
-    run(args) {
+    async run(args) {
+      const { subscriptionAdd, subscriptionRemove } = await import('./usage/subscription-command.ts');
       const [action, name, ...rest] = args;
       if (!name || name.startsWith('--')) throw usageError(CLI.subscription);
       if (action === 'add') {
@@ -307,10 +274,11 @@ const COMMANDS: Record<string, Command> = {
   // (secretary-link.ts linkedFolders); with none it does run-job's home folder only.
   [CLI.workspaceLinks]: {
     usage: '[--dry-run]',
-    run(args) {
+    async run(args) {
+      const { LINK_FILE, linkedFolders, linkFor, linkProblem, writeLink } = await import('./workspace/secretary-link.ts');
       const dry = args.includes('--dry-run');
       // A general release's common skills into _skills first, so the workspaces' links to them can be made (an update's finish runs this).
-      shippedCommonSkills(dry);
+      await shippedCommonSkills(dry);
       if (!fs.existsSync(DB_PATH)) console.log(noDbLine('공간 목록은 건너뛰고 run-job 기본 폴더만 봐요'));
       const folders = linkedFolders(DB_PATH, PROJECT_ROOT);
       let fixed = 0;
@@ -330,7 +298,8 @@ const COMMANDS: Record<string, Command> = {
   // _run-job-home made when missing (setup/aux-folders.ts); --dry-run only lists. No database.
   [CLI.workspaceAuxFolders]: {
     usage: '[--dry-run]',
-    run(args) {
+    async run(args) {
+      const { fixAuxFolders, formatFolderPlan, planAuxFolders } = await import('./setup/aux-folders.ts');
       const dry = args.includes('--dry-run');
       const lines = formatFolderPlan(dry ? planAuxFolders(PROJECT_ROOT) : fixAuxFolders(PROJECT_ROOT), !dry);
       console.log(lines.length ? lines.join('\n') : '고칠 것 없음');
@@ -348,7 +317,8 @@ const COMMANDS: Record<string, Command> = {
     usage: '',
     db: true,
     viewOnly: always,
-    run(_args, store) {
+    async run(_args, store) {
+      const { backupDb } = await import('./store/schema.ts');
       console.log(backupDb(store.db, path.join(PROJECT_ROOT, 'backups')));
     },
   },
@@ -368,7 +338,8 @@ const COMMANDS: Record<string, Command> = {
   [CLI.ingestTranscript]: {
     usage: '<transcript.jsonl>',
     db: true,
-    run([file], store) {
+    async run([file], store) {
+      const { ingestTranscript } = await import('./log/ingest-transcript.ts');
       if (!file) throw usageError(CLI.ingestTranscript);
       console.log(ingestTranscript(store, file));
     },
@@ -380,7 +351,10 @@ const COMMANDS: Record<string, Command> = {
     usage: '<transcript.jsonl> [--dry-run] [--keep-memories]',
     db: true,
     viewOnly: (args) => args.includes('--dry-run'),
-    run(args, store) {
+    async run(args, store) {
+      const { rowLine } = await import('./log/purge.ts');
+      const { cleanRewound } = await import('./log/rewind.ts');
+      const { formatLocal } = await import('./core/kst-time.ts');
       if (!args[0]) throw usageError(CLI.rewindClean);
       const dryRun = args.includes('--dry-run');
       const r = cleanRewound(store, args[0], { dryRun, keepMemories: args.includes('--keep-memories') });
@@ -399,7 +373,11 @@ const COMMANDS: Record<string, Command> = {
     usage: '[preview|restore] <2턴 | 120 | 120-135> [--here <session id> | --session <id>] [--confirm]',
     db: true,
     viewOnly: (args) => !args.includes('--confirm'),
-    run(given, store) {
+    async run(given, store) {
+      const { executePurge, formatPlan, formatResult, parseSpec, planPurge } = await import('./log/purge.ts');
+      const { restorePurged } = await import('./log/log-delete.ts');
+      const { runPreview } = await import('./log/purge-initials.ts');
+      const { formatLocal } = await import('./core/kst-time.ts');
       const args = [...given];
       const confirm = args.includes('--confirm');
       const sessionPrefix = takeOption(args, '--session');
@@ -437,7 +415,8 @@ const COMMANDS: Record<string, Command> = {
   [CLI.catchUpTranscripts]: {
     usage: '',
     db: true,
-    run(_args, store) {
+    async run(_args, store) {
+      const { catchUpTranscripts } = await import('./log/catch-up.ts');
       console.log(JSON.stringify({ added: catchUpTranscripts(store, undefined, 0) }));
     },
   },
@@ -446,7 +425,8 @@ const COMMANDS: Record<string, Command> = {
     usage: '',
     db: true,
     viewOnly: always,
-    run(_args, store) {
+    async run(_args, store) {
+      const { boardBlock } = await import('./session-continuity/situation-board.ts');
       console.log(boardBlock(store, { viewOnly: true }));
     },
   },
@@ -456,6 +436,9 @@ const COMMANDS: Record<string, Command> = {
     usage: '',
     db: true,
     async run(_args, store) {
+      const { formatLocal, nowIso } = await import('./core/kst-time.ts');
+      const { runIdleJobs } = await import('./idle/idle-jobs.ts');
+      const { secretaryStateDir } = await import('./core/paths.ts');
       const did = await runIdleJobs(store, { bgJobsRoot: path.join(secretaryStateDir(), 'bg-jobs') });
       console.log(`${formatLocal(nowIso())} ${did.join(', ')}`);
     },
@@ -464,10 +447,12 @@ const COMMANDS: Record<string, Command> = {
   // interval. list shows them and their last run; add/set/on/off/remove change the list (and the job's work row); run runs one
   // now in this process (--claimed: the idle tick claimed it and started this process).
   [CLI.regularJob]: {
-    usage: REGULAR_JOB_USAGE,
+    usage: '',
+    usageFrom: async () => (await import('./idle/regular-jobs.ts')).REGULAR_JOB_USAGE,
     db: true,
     viewOnly: ([sub]) => sub === 'list',
     async run(args, store) {
+      const { regularJobCommand } = await import('./idle/regular-jobs.ts');
       for (const line of await regularJobCommand(args, store)) console.log(line);
     },
   },
@@ -477,6 +462,8 @@ const COMMANDS: Record<string, Command> = {
     usage: '[--detach]',
     db: true,
     async run([arg], store) {
+      const { formatLocal, nowIso } = await import('./core/kst-time.ts');
+      const { runConsolidate, spawnConsolidate } = await import('./memory/consolidate-run.ts');
       const running = (j?: ConsolidateJob) =>
         `이미 도는 정리가 있어요(${j ? `${formatLocal(j.startedAt)}부터, ${j.by === 'idle' ? '쉬는 시간 정리' : j.by === 'manual' ? '/consolidate' : '시작한 곳 모름'}` : '기록 없음'}). 새로 띄우지 않았어요.`;
       if (arg === '--detach') {
@@ -495,7 +482,9 @@ const COMMANDS: Record<string, Command> = {
     usage: '[--days <N, default 14>] [--from <log id> --to <log id>] [--all]',
     db: true,
     viewOnly: always,
-    run(args, store) {
+    async run(args, store) {
+      const { checkAnswers, missedLines, REASON_WORDS } = await import('./memory/missed-answers.ts');
+      const { ANSWER_REASON_KINDS } = await import('./store/store.ts');
       const [days, from, to] = ['--days', '--from', '--to'].map((n) => option(args, n));
       if ((from === undefined) !== (to === undefined) || (days !== undefined && from !== undefined)) throw usageError(CLI.missedAnswers);
       const n = Number(days ?? 14);
@@ -528,6 +517,7 @@ const COMMANDS: Record<string, Command> = {
     usage: '<old session id>',
     db: true,
     async run([old], store) {
+      const { sessionHandoffWake } = await import('./session-continuity/session-handoff.ts');
       if (!old) throw usageError(CLI.sessionHandoffWake);
       console.log(sessionHandoffWake(store, old));
     },
@@ -539,7 +529,10 @@ const COMMANDS: Record<string, Command> = {
     usage:
       '<memory id> [--owner user|secretary] [--due <YYYY-MM-DD|YYYY-MM-DDTHH:MM+09:00|none>] [--cond <kind:value|none>] [--state waiting|met|maybe_met] [--clear-done] [--review <YYYY-MM-DD>] [--log <row id>] | <memory id> --closed-as done|dropped|merged|wrong',
     db: true,
-    run(args, store) {
+    async run(args, store) {
+      const { formatLocal, nowIso } = await import('./core/kst-time.ts');
+      const { ACTION_OWNERS, ACTION_STATES, CLOSE_KINDS, CLOSE_WORDS, normalizeReview, parseCondition } = await import('./store/store.ts');
+      const { todoListLines } = await import('./todo-summary/todo-summary.ts');
       const id = Number(args[0]);
       if (!Number.isInteger(id) || id <= 0) throw usageError(CLI.actionSet);
       const [owner, state, due, cond, log, review, closedAs] = ['--owner', '--state', '--due', '--cond', '--log', '--review', '--closed-as'].map((n) => option(args, n, 1));
@@ -572,7 +565,9 @@ const COMMANDS: Record<string, Command> = {
     usage: '[--closed]',
     db: true,
     viewOnly: always,
-    run(args, store) {
+    async run(args, store) {
+      const { CLOSE_KINDS, CLOSE_WORDS } = await import('./store/store.ts');
+      const { todoListLines } = await import('./todo-summary/todo-summary.ts');
       if (args.includes('--closed')) {
         const { counts, without } = store.closedActionCounts();
         const parts = CLOSE_KINDS.map((k) => `${CLOSE_WORDS[k]} ${counts[k]}`);
@@ -588,7 +583,8 @@ const COMMANDS: Record<string, Command> = {
     usage: '',
     db: true,
     viewOnly: always,
-    run(_args, store) {
+    async run(_args, store) {
+      const { buildSummary, renderSummary } = await import('./todo-summary/todo-summary.ts');
       console.log(renderSummary(buildSummary(store)));
     },
   },
@@ -598,6 +594,7 @@ const COMMANDS: Record<string, Command> = {
     usage: '',
     db: true,
     async run(_args, store) {
+      const { fetchCalendar } = await import('./todo-summary/calendar.ts');
       const r = await fetchCalendar(store);
       console.log(r === 'skipped' ? '일정 받기 건너뜀: 키 설정 없음' : r.ok ? `일정 ${r.count}개 받음 (${r.ms}ms)` : `일정 받기 실패: ${r.error}`);
     },
@@ -608,7 +605,8 @@ const COMMANDS: Record<string, Command> = {
   [CLI.workerAsking]: {
     usage: '<work session id> <config folder> [<session uuid>] | <work session id> --answered',
     db: true,
-    run([id, configDir, sessionId], store) {
+    async run([id, configDir, sessionId], store) {
+      const { markAnswered, markAskingFromTranscript } = await import('./workspace/worker-asking.ts');
       if (!id || !configDir) throw usageError(CLI.workerAsking);
       const lines = configDir === '--answered' ? markAnswered(store, id) : markAskingFromTranscript(store, id, configDir, sessionId);
       for (const line of lines) console.log(line);
@@ -628,15 +626,21 @@ const COMMANDS: Record<string, Command> = {
 };
 
 /** Every command with what it takes, for a missing or unknown command. */
-const USAGE = `usage: node src/cli.ts <command> …\n${Object.entries(COMMANDS)
-  .map(([name, c]) => `  ${name}${c.usage ? ` ${c.usage}` : ''}`)
-  .join('\n')}`;
+async function usageText(): Promise<string> {
+  const lines = await Promise.all(
+    Object.entries(COMMANDS).map(async ([name, c]) => {
+      const usage = c.usageFrom ? await c.usageFrom() : c.usage;
+      return `  ${name}${usage ? ` ${usage}` : ''}`;
+    }),
+  );
+  return `usage: node src/cli.ts <command> …\n${lines.join('\n')}`;
+}
 
 async function main(): Promise<void> {
   const [name, ...args] = process.argv.slice(2);
   const cmd = name !== undefined && Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
   if (!cmd) {
-    console.error(USAGE);
+    console.error(await usageText());
     process.exitCode = 1;
     return;
   }
@@ -649,7 +653,7 @@ async function main(): Promise<void> {
     console.log(noDbLine('이 명령은 아무것도 하지 않았어요'));
     return;
   }
-  const store = new Store(openDb());
+  const store = await openStore();
   try {
     await cmd.run(args, store);
   } finally {
@@ -658,7 +662,9 @@ async function main(): Promise<void> {
 }
 
 /** A general release's common skills copied into workspaces/_skills when missing there (workspace/common-skills.ts; the original ships none, so nothing is said). */
-function shippedCommonSkills(dry: boolean): void {
+async function shippedCommonSkills(dry: boolean): Promise<void> {
+  const { commonSkillsDirOf } = await import('./workspace/secretary-link.ts');
+  const { installShippedCommonSkills, shippedCommonSkillProblem } = await import('./workspace/common-skills.ts');
   const dir = commonSkillsDirOf(PROJECT_ROOT);
   const problem = shippedCommonSkillProblem(PROJECT_ROOT, dir);
   if (!problem) return;
@@ -667,9 +673,15 @@ function shippedCommonSkills(dry: boolean): void {
   console.log(`배포판 공통 스킬(${dir}): ${dry ? `고칠 것 (${problem})` : `${made.length ? `깖 ${made.join(', ')}` : '깐 것 없음'}${left ? ` · 남은 것 (${left})` : ''}`}`);
 }
 
+/** The database, opened (made when missing) for a command that needs it; loaded only then. */
+async function openStore(): Promise<Store> {
+  const [{ Store }, { openDb }] = await Promise.all([import('./store/store.ts'), import('./store/schema.ts')]);
+  return new Store(openDb());
+}
+
 /** A store for a command that opens the database only for some of its work; closed after `fn`. */
 async function withStore<T>(fn: (store: Store) => T | Promise<T>): Promise<T> {
-  const store = new Store(openDb());
+  const store = await openStore();
   try {
     return await fn(store);
   } finally {

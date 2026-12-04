@@ -1,6 +1,6 @@
 // @ts-check
 // 비서 업데이트 도우미(.agents/skills/secretary-update/SKILL.md가 부른다). AI를 부르지 않고 git과 Node 기본 기능만 쓴다.
-// 사용자 폴더(zip을 풀어 쓰며 고쳤을 수 있는 비서 폴더)를 받은 저장소(git clone, tag v0.11.0, v0.12.0, …)의 최신 tag로 올린다(v0.11.0부터(MIN_BASE), 받았던 버전은 VERSION 파일로 안다).
+// 사용자 폴더(zip을 풀어 쓰며 고쳤을 수 있는 비서 폴더)를 받은 저장소(git clone, tag v0.11.0, v0.12.0, …)의 최신 tag로 올린다(v0.12.0부터(MIN_BASE), 받았던 버전은 VERSION 파일로 안다).
 // 버전 번호: 0.x 세 자리(v0.11.0, semver: 끝자리 고침, 가운데 기능 추가, 앞자리 사용자가 손봐야 하는 변경)이고,
 // tag 순서는 git의 이름 정렬이 아니라 이 번호로 센다(parseVersion, sortTags).
 // 사용자가 고친 파일은 기준 tag(사용자가 받았던 버전)와 비교해 찾고, 사용자 폴더의 배포판 파일 목록(release-files.json,
@@ -24,7 +24,6 @@
 //   node <받은 저장소>/scripts/update.mjs finish  --user <비서 폴더>      (npm install 뒤: workspace-links)
 // 타입은 JSDoc으로 단다(원본의 npm run test:release-build가 배포판에서 이 파일을 checkJs strict로 검사한다).
 import { execFileSync } from 'node:child_process';
-import { createHash, randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +31,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixSkillLinks, formatSkillLinkFix, SKILLS_DIR } from '../src/workspace/skill-links.ts';
 import { featureSkillPath, featureSkills, fixFeatureSkills, formatFeatureSkills } from '../src/setup/feature-skills.ts';
 import { commonSkillsDirOf, SHIPPED_COMMON_SKILLS_DIR } from '../src/workspace/common-skills.ts';
+import { ensureSecretaryId, SECRETARY_ID_FILE } from '../src/core/secretary-id.ts';
+import { fileHash, readReleaseFiles, RELEASE_FILES } from '../src/setup/release-files.ts';
 
 /** @typedef {Buffer | undefined} Raw A file's bytes; undefined when the file is not there. */
 /** @typedef {'same' | 'add' | 'ask-add' | 'delete' | 'ask-delete' | 'ask-missing' | 'replace' | 'keep' | 'merge' | 'move' | 'move-keep' | 'ask-binary'} Action */
@@ -58,47 +59,28 @@ import { commonSkillsDirOf, SHIPPED_COMMON_SKILLS_DIR } from '../src/workspace/c
 /** Never read or written by an update: personal data, downloads, local settings, keys, backups, the install's own id. */
 export const PROTECTED = /(^|\/)(node_modules|backups|models|\.git|keys)(\/|$)|\.db(-wal|-shm|-journal)?$|\.db\.|\.local\.(?!example\.)|\.env$|(^|\/)\.secretary-id$/;
 /**
- * The secretary's own id (src/core/secretary-id.ts): made once, kept for good, in upper case. An update never replaces it;
- * a folder without one gets it at the end of apply, and one written in lower case is written again in upper
- * case. Same letters and length as secretary-id.ts (a test compares): no vowels, so a new id never spells a word. An id
- * made before (with vowels) still reads (ID_PATTERN is wider).
+ * The secretary's own id (src/core/secretary-id.ts ensureSecretaryId: made once, kept for good, in upper case). An update
+ * never replaces it; a folder without one gets it at the end of apply, and one written in lower case is written again in
+ * upper case.
  */
-export const ID_FILE = '.secretary-id';
-export const ID_ALPHABET = 'BCDFGHJKMNPQRSTVWXZ23456789';
-const ID_PATTERN = /^[A-Z0-9]{4,12}$/;
-
-/**
- * The user folder's secretary id, made and written when there is none: { id, created }.
- * @param {string} userDir
- * @returns {{ id: string, created: boolean }}
- */
-export function ensureId(userDir) {
-  const file = path.join(userDir, ID_FILE);
-  try {
-    const raw = fs.readFileSync(file, 'utf8');
-    const id = raw.replace(/^﻿/, '').trim().toUpperCase();
-    if (ID_PATTERN.test(id)) {
-      if (raw !== `${id}\n`) fs.writeFileSync(file, `${id}\n`);
-      return { id, created: false };
-    }
-  } catch {}
-  const id = Array.from({ length: 4 }, () => ID_ALPHABET[randomInt(ID_ALPHABET.length)]).join('');
-  fs.writeFileSync(file, `${id}\n`);
-  return { id, created: true };
-}
+export const ID_FILE = SECRETARY_ID_FILE;
 /** Left out of the folder copy: the database has its own backup, the rest can be downloaded again. */
 const NOT_COPIED = /(^|\/)(node_modules|backups|models|\.git)(\/|$)|\.db(-wal|-shm|-journal)?$/;
 const BOM = '﻿';
 /** The file in a release that lists the files each version moved. */
 export const MOVES_FILE = 'scripts/update-moves.json';
-/** The oldest version an update starts from: detect does not take an older one, plan and apply stop on it. */
-export const MIN_BASE = 'v0.11.0';
 /**
- * The release's file list: every file the version shipped with a hash of its content (src/setup/release-files.ts).
- * The user's copy tells which files the user changed even where the git tag of that version differs (a rebuilt release);
- * it always comes from the new version.
+ * The oldest version an update starts from: detect does not take an older one, plan and apply stop on it. v0.12.0: the
+ * "올린 뒤 할 일" of v0.12.0 (run only from an older base) names a script this version no longer has.
  */
-export const LIST_FILE = 'release-files.json';
+export const MIN_BASE = 'v0.12.0';
+/**
+ * The release's file list: every file the version shipped with a hash of its content (src/setup/release-files.ts:
+ * fileHash, readReleaseFiles). The user's copy tells which files the user changed even where the git tag of that version
+ * differs (a rebuilt release); it always comes from the new version.
+ */
+export const LIST_FILE = RELEASE_FILES;
+export { fileHash };
 /** The received repository this script came from. */
 const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -108,29 +90,6 @@ const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  */
 export function normalize(text) {
   return text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
-}
-
-/**
- * A file's hash as the release's file list has it: SHA-256 of the normalized text, a binary file (with a NUL byte) as it is. Same as src/setup/release-files.ts fileHash.
- * @param {Buffer} bytes
- */
-export function fileHash(bytes) {
-  const content = bytes.includes(0) ? bytes : Buffer.from(normalize(bytes.toString('utf8')), 'utf8');
-  return createHash('sha256').update(content).digest('hex');
-}
-
-/**
- * The user's file list (path → hash) and its version; null without one or when it does not read.
- * @param {string} userDir
- * @returns {{ version?: string, files: Record<string, string> } | null}
- */
-export function readList(userDir) {
-  try {
-    const list = JSON.parse(normalize(fs.readFileSync(path.join(userDir, LIST_FILE), 'utf8')));
-    return list && typeof list.files === 'object' && list.files ? list : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -739,7 +698,7 @@ function cmdDetect(opts) {
   const o = need(opts, 'user', 'repo');
   const { tags, latest } = load(o);
   const version = text(userRaw(o.user, 'VERSION'))?.trim();
-  const list = readList(o.user);
+  const list = readReleaseFiles(o.user);
   console.log(`최신: ${latest}`);
   console.log(`VERSION 파일: ${version ?? '(없음)'}`);
   if (list) {
@@ -923,7 +882,7 @@ function makePlan(o) {
   const [baseFiles, newFiles] = versionFiles(o.repo, [base, latest]).map(lineUp);
   const moves = movesBetween(readMoves(o.repo, latest), tags, base, latest);
   // The user's file list: a file still matching its hash was not changed by the user, whatever the tag says.
-  const listed = Object.fromEntries(Object.entries(readList(o.user)?.files ?? {}).map(([p, h]) => [logical(p), h]));
+  const listed = Object.fromEntries(Object.entries(readReleaseFiles(o.user)?.files ?? {}).map(([p, h]) => [logical(p), h]));
   /** The user's place for a lined-up path, and the user's file there (before apply moves it: at the other place). */
   /** @param {string} p */
   const userAt = (p) => {
@@ -1143,7 +1102,7 @@ function cmdApply(opts) {
     results.push(r);
   }
   const pkgAfter = ['package.json', 'package-lock.json'].map((p) => text(userRaw(o.user, p)));
-  const secretaryId = ensureId(o.user);
+  const secretaryId = ensureSecretaryId(o.user);
   // Skill links (.claude/skills → .agents/skills, the .gitignore lines) put right in this same command, so the CLI never
   // finds a skill folder missing between two commands (the session running this update follows the received
   // repository's update skill by its path, which does not move).
@@ -1161,9 +1120,11 @@ function cmdApply(opts) {
   printMarks(marks, state);
   console.log(`package.json 바뀜: ${state.packageChanged ? '예 (npm install 필요)' : '아니요'}`);
   console.log(
-    secretaryId.created
-      ? `비서 고유 번호: ${secretaryId.id} (새로 만듦, ${ID_FILE})`
-      : `비서 고유 번호: ${secretaryId.id} (그대로, ${ID_FILE})`,
+    secretaryId.id === null
+      ? `비서 고유 번호: 못 만듦(${ID_FILE}을 쓸 수 없음, 설치 상태 점검이 다시 만든다)`
+      : secretaryId.created
+        ? `비서 고유 번호: ${secretaryId.id} (새로 만듦, ${ID_FILE})`
+        : `비서 고유 번호: ${secretaryId.id} (그대로, ${ID_FILE})`,
   );
   printSkills(links);
   for (const line of featureSkillLines) console.log(`선택 기능 스킬 자리: ${line}`);

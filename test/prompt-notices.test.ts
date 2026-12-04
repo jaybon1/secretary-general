@@ -101,29 +101,45 @@ test('a DB backup or device copy older than three days is one row waiting for th
   const day = 24 * 3600_000;
   const now = Date.now();
   assert.equal(syncBackup(s, now), null, 'no record: nothing');
-  recordBackup({ backup: 'ok', device: 'ok', kept: 3 }, now - 5 * day);
-  recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 4 }, now - 2 * day);
-  assert.equal(syncBackup(s, now - 2.5 * day), null, 'two and a half days since the last copy: fine');
-  recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 5 }, now - 1000);
-  // Told the old way already (the meta mark is this run line): a row kept as acked, not told again.
-  s.setMeta(BACKUP_TOLD_KEY, new Date(now - 1000).toISOString());
-  assert.equal(syncBackup(s, now), null);
-  assert.equal(s.getMeta(BACKUP_TOLD_KEY), undefined);
-  recordBackup({ backup: 'ok', device: 'skipped', reason: '기기 pc-a 연결 안 됨', kept: 5 }, now - 500);
-  const id = syncBackup(s, now)!;
-  const n = s.getNotice(id)!;
-  assert.equal(n.needs_ack, 1);
-  assert.match(n.body, /^외부 기기로의 백업 복사가 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 ok · 기기 복사 skipped \(기기 pc-a 연결 안 됨\)$/);
-  recordBackup({ backup: 'ok', device: 'skipped', reason: '그대로', kept: 5 }, now - 100);
-  assert.equal(syncBackup(s, now), null, 'one open row at a time');
-  const text = secretaryNoticesContext(s, 'sess', '질문', now);
-  assert.ok(text.includes(file), 'the record path is told');
-  assert.match(text, new RegExp(`secretary-notice ack ${id}`));
-  // A copy without a device (a release): only the backup itself counts.
-  s.updateNotice(id, { status: 'acked' });
-  fs.rmSync(file, { force: true });
   recordBackup({ backup: 'ok', kept: 3 }, now - 5 * day);
   recordBackup({ backup: 'failed', reason: 'node 종료 코드 1' }, now - 50);
   assert.match(s.getNotice(syncBackup(s, now)!)!.body, /^DB 백업이 [^·]+ 뒤로 성공하지 않았어요 · 마지막 실행 \S+ \S+: 백업 failed \(node 종료 코드 1\)/);
   assert.throws(() => recordBackup({ backup: 'done' as 'ok' }), /ok\|failed/);
+});
+// 없으면 놓치는 실수: 턴 블록이 나가는 질문에 마감 도구가 하는 일(다음 질문 알파벳, 기억 정리 줄의 자리, 답 검사 머리말)을 안내로 또 붙이거나
+// 그 줄 값을 마감 도구에 넘기지 않는다. 또는 새 세션 첫 질문의 출력이 한도를 넘어 앞 2KB만 보이고 턴 블록·기억이 가려진다.
+// 사람이 보내지 않은 메시지에 기억을 검색해 붙인다.
+test('prompt notices with the turn block: it comes first, the answer tool gets its lines as values, a long board drops its raw talk', async () => {
+  const { PROMPT_NOTICES, PROMPT_OUTPUT_MAX_CHARS } = await import('../src/hooks/prompt-notices.ts');
+  const { NOTICE } = await import('../src/core/names.ts');
+  const { addGuardWarnings } = await import('../src/mistake-guards/stop-guard.ts');
+  const { saveConsolidateReport } = await import('../src/memory/consolidate-notice.ts');
+  const { readTurn, turnIdIn, closeTurn } = await import('../src/answer-compose/turns.ts');
+  const { promptContext, MACHINE_MEMORY_BLOCK } = await import('../src/hooks/prompt-memory.ts');
+  const store = tempStore();
+  addGuardWarnings(store, 's', ['[영어 답] 답이 영어로 쓰였다.']);
+  saveConsolidateReport(store, { at: new Date().toISOString(), ok: true, by: 'idle', text: '끝', fromLogId: 0, throughLogId: 1 });
+  const raw = Array.from({ length: 300 }, (_, i) => `[#${900001 + i} 12-04 10:00 세션 other 사용자]\n긴 대화 ${'가'.repeat(30)}`).join('\n');
+  const board = {
+    name: NOTICE.situationBoard,
+    first: true,
+    run: () => `<secretary-board>\n상황판\n## 직전 대화\n[마지막 답 뒤 대화 원문] (#900001~#900300, 300개. 위 답보다 나중 일이니 어긋나면 이것을 따른다)\n${raw}\n[원문 끝]\n이어지는 이야기면 search_log로 본다.\n</secretary-board>`,
+  };
+  const pick = (names: string[]) => PROMPT_NOTICES.filter((n) => names.includes(n.name));
+  const names = [NOTICE.answerCheckWarn, NOTICE.questionLabel, NOTICE.memoryConsolidation, NOTICE.answerTurn];
+  const out = await promptNotices({ store, prompt: '이어서 하자', sessionId: 's' }, [board, ...pick(names)]);
+  assert.match(out, /^<secretary-turn id="/, 'the turn block first');
+  assert.match(out, /<\/secretary-turn>\n<secretary-answer-check>\n- \[영어 답\]/, 'then the findings, without the head the turn list says');
+  assert.doesNotMatch(out, /다음 질문 알파벳|<secretary-consolidate>|지난 답변 검사에서/);
+  assert.match(readTurn(store, turnIdIn(out))?.attach.consolidate ?? '', /기억 정리 확인/, 'the line goes to the answer tool');
+  assert.ok(out.length <= PROMPT_OUTPUT_MAX_CHARS, String(out.length));
+  assert.match(out, /\[마지막 답 뒤 대화 원문\] #900001~#900300 300개: [^\n]*search_log\(log_id=900001\)/);
+  assert.doesNotMatch(out, /긴 대화|\[원문 끝\]/);
+  closeTurn(store, 's');
+  // Without the turn block (the answer tool's feature off) the notices say it all, as before.
+  const plain = await promptNotices({ store, prompt: '다른 질문', sessionId: 's' }, pick([NOTICE.questionLabel, NOTICE.memoryConsolidation]));
+  assert.match(plain, /다음 질문 알파벳/);
+  assert.match(plain, /<secretary-consolidate>[^\n]*기억 정리 확인/);
+  // A message no person sent: no search, a block saying so.
+  assert.equal(await promptContext(store, '<task-notification><summary>Agent "x" completed</summary></task-notification>', 's'), MACHINE_MEMORY_BLOCK);
 });

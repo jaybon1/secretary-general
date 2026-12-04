@@ -10,6 +10,7 @@
 import { TODO_MIN_SIM } from '../memory/todo-cells.ts';
 import type { SemanticSearch } from '../semantic-search/client.ts';
 import type { Store } from '../store/store.ts';
+import { clipFlat } from '../core/text.ts';
 
 /** How long the look-up may take in all. */
 export const NEAR_BUDGET_MS = 4000;
@@ -17,11 +18,6 @@ export const NEAR_BUDGET_MS = 4000;
 export const NEAR_SEARCH_MS = 3000;
 const PER_MEMORY = 10;
 const MAX_LINES = 5;
-
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
 
 /** The lines to tell ([] when none, or when the search did not answer in time). */
 export async function nearTodoLines(store: Store, saved: number[], search: SemanticSearch | null, budgetMs = NEAR_BUDGET_MS): Promise<string[]> {
@@ -44,7 +40,7 @@ export async function nearTodoLines(store: Store, saved: number[], search: Seman
     return [...best.entries()]
       .sort((a, b) => b[1].sim - a[1].sim)
       .slice(0, MAX_LINES)
-      .map(([id, b]) => `- 할 일 #${id} "${clip(open.get(id)!.content, 50)}" ↔ 이번에 저장한 기억 #${b.from} (뜻 가까움 ${b.sim.toFixed(2)})`);
+      .map(([id, b]) => `- 할 일 #${id} "${clipFlat(open.get(id)!.content, 50)}" ↔ 이번에 저장한 기억 #${b.from} (뜻 가까움 ${b.sim.toFixed(2)})`);
   })();
   const timer = new Promise<null>((r) => setTimeout(() => r(null), budgetMs).unref());
   const lines = await Promise.race([work, timer]).catch(() => null);

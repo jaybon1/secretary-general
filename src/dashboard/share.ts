@@ -68,8 +68,8 @@ export function isBrowserProfile(dir: string): boolean {
 
 const win = process.platform === 'win32';
 const norm = (p: string) => (win ? p.toLowerCase() : p);
-/** p inside dir (or dir itself), on real paths. */
-export function within(dir: string, p: string): boolean {
+/** p inside dir (or dir itself), on real paths (the same order as setup/other-secretaries.ts within). */
+function within(p: string, dir: string): boolean {
   const rel = path.relative(norm(dir), norm(p));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
@@ -128,7 +128,8 @@ export function parseRange(header: string | undefined, size: number): { start: n
   return { start, end };
 }
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+/** Text safe inside HTML (the share pages here, the page server.ts writes). */
+export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const href = (segs: string[]) => '/share/' + segs.map(encodeURIComponent).join('/');
 const pad = (n: number) => String(n).padStart(2, '0');
 function kstTime(ms: number): string {
@@ -348,8 +349,8 @@ export class Share {
       if (i > 0) dir = path.join(dir, parts[i - 1]);
       if (this.profile(dir)) return true;
     }
-    if (this.keysReal && within(this.keysReal, real)) return true;
-    if (this.secretaryReal && within(this.secretaryReal, real)) {
+    if (this.keysReal && within(real, this.keysReal)) return true;
+    if (this.secretaryReal && within(real, this.secretaryReal)) {
       const inner = path.relative(this.secretaryReal, real).split(path.sep).join('/');
       if (!inner) return false;
       const lower = inner.toLowerCase();
@@ -385,7 +386,7 @@ export class Share {
     const rootReal = root ? realOrNull(root) : null;
     if (!rootReal) return sendText(res, 404, '없는 주소입니다', head);
     const real = realOrNull(path.join(rootReal, ...parsed.segs));
-    if (!real || !within(rootReal, real) || (await this.hidden(real, rootReal))) return sendText(res, 404, '없는 주소입니다', head);
+    if (!real || !within(real, rootReal) || (await this.hidden(real, rootReal))) return sendText(res, 404, '없는 주소입니다', head);
     let st: fs.Stats;
     try {
       st = fs.statSync(real);
@@ -421,7 +422,7 @@ export class Share {
       if (hiddenName(name)) continue;
       const real = realOrNull(path.join(dirReal, name));
       // A link out of the share (or a broken one) is not listed, as its address would not answer.
-      if (!real || !within(rootReal, real) || (await this.hidden(real, rootReal))) continue;
+      if (!real || !within(real, rootReal) || (await this.hidden(real, rootReal))) continue;
       try {
         const st = fs.statSync(real);
         if (!st.isDirectory() && !st.isFile()) continue;

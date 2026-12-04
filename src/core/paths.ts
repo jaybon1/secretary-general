@@ -3,6 +3,7 @@
  * the texts the secretary reads show them) and the folders outside it that several parts share.
  * The PowerShell side keeps the same folders in scripts/lib/common.ps1 (Get-SecretaryHome, Get-SecretaryLogDir, Get-SecretaryStateDir, Get-UsageDir).
  */
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
@@ -26,9 +27,21 @@ export function secretaryLogDir(root = PROJECT_ROOT, home = SECRETARY_HOME): str
 }
 
 /**
+ * This secretary's answer files: ~/.secretary/<its id>/answers/<turn id>.json, the JSON the secretary writes for the answer
+ * tool and fixes in place when it is refused (answer-compose/answer-file.ts). Not the session's scratch folder: its path
+ * changes every session, and the hook and the server have to know it. A copy without an id yet uses ~/.secretary/answers.
+ */
+export function secretaryAnswersDir(root = PROJECT_ROOT, home = SECRETARY_HOME): string {
+  // A test's server puts them in its own folder.
+  if (process.env.SECRETARY_ANSWERS_DIR) return process.env.SECRETARY_ANSWERS_DIR;
+  const id = readSecretaryId(root);
+  return id ? path.join(home, id, 'answers') : path.join(home, 'answers');
+}
+
+/**
  * ~/.secretary/usage: what every secretary on this PC shares about usage: usage and the 90% lifts per account
  * (secretaries on one account read the same file), the refresh marks and failures, the usage reader's lock. A copy without
- * an id yet keeps its own records here too (secretaryStateDir). Tools outside the secretary may read it too.
+ * an id keeps its own records apart (secretaryStateDir). Tools outside the secretary may read it too.
  */
 export const USAGE_DIR = path.join(SECRETARY_HOME, 'usage');
 
@@ -36,19 +49,27 @@ export const USAGE_DIR = path.join(SECRETARY_HOME, 'usage');
  * This secretary's own records: ~/.secretary/<its id>/state (core/secretary-id.ts): its work sessions
  * (worker-sessions.json, worker-reuse.jsonl), run-jobs (run-job-sessions.json, run-job-calls.jsonl, run-job-active/),
  * detached jobs (bg-jobs/) and work-session watchers (watch/), so two secretaries on one PC never read or write each
- * other's. A copy without an id yet keeps them in USAGE_DIR. The PowerShell side: Get-SecretaryStateDir in
- * scripts/lib/common.ps1.
+ * other's. A copy without an id yet (a work copy, a test copy) keeps them in its own ~/.secretary/copies/<copyKey>/state,
+ * not in USAGE_DIR, where every such copy once piled into one shared file each run-job read and wrote whole; not inside
+ * the copy, so a test that only moves the home leaves nothing in the repository. The PowerShell side:
+ * Get-SecretaryStateDir and Get-CopyKey in scripts/lib/common.ps1.
  */
-export function secretaryStateDir(root = PROJECT_ROOT, home = SECRETARY_HOME, usageDir = USAGE_DIR): string {
+export function secretaryStateDir(root = PROJECT_ROOT, home = SECRETARY_HOME): string {
   const id = readSecretaryId(root);
-  return id ? path.join(home, id, 'state') : usageDir;
+  return id ? path.join(home, id, 'state') : path.join(home, 'copies', copyKey(root), 'state');
+}
+
+/** A copy's folder name: its folder name and the first 8 hex of the SHA-1 of its full path (lower case, \ separators, no trailing \). */
+export function copyKey(root: string): string {
+  const full = path.resolve(root).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  return `${path.win32.basename(full)}-${createHash('sha1').update(full, 'utf8').digest('hex').slice(0, 8)}`;
 }
 
 /** The secretary's scripts and local settings files that the TypeScript side starts, reads or names in its texts. */
 export const SCRIPTS = {
   cli: 'src/cli.ts',
   runJob: 'scripts/run-job/run-job.ps1',
-  /** Makes and removes the work copy (git worktree with a node_modules junction) for the secretary's own code work through run-job. */
+  /** Makes and removes the work copy (git worktree with a node_modules junction) for the secretary's own code work through run-job or a subagent. */
   runJobWorktree: 'scripts/run-job/run-job-worktree.ps1',
   /** Waits up to 55 minutes for a job started with -Detach (scripts/lib/detached-job.ps1) and prints its output; workspace sessions call it too. */
   waitJob: 'scripts/run-job/wait-job.ps1',

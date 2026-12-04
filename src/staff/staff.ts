@@ -25,7 +25,6 @@ import { readJsonStrict } from '../core/json-file.ts';
 
 export const STAFF_DIR = 'src/staff';
 export const STAFF_NAMES = [STAFF.memoryConsolidation, STAFF.memoryReview] as const;
-export type StaffName = (typeof STAFF_NAMES)[number];
 /** The folder in the workspaces folder that holds one folder per staff member (an aux folder, not a workspace). */
 export const STAFF_HOME = '_staff';
 
@@ -56,10 +55,6 @@ export interface StaffConfig {
   review?: boolean;
   /** The memory consolidation only: how much talk one batch hands out (memory/consolidate-settings.ts; absent: 6000). */
   batchTokens?: number;
-  /** Compact the session after each batch: none · plain · focused (memory/consolidate-settings.ts; absent: none). */
-  compact?: 'none' | 'plain' | 'focused';
-  /** With compact: the file whose sections say what the compact keeps and how the run goes on (src/staff/compact-turns.ts). */
-  compactNotes?: string;
   /** The memory consolidation only: the turns the secretary saved memories from, shown trimmed (memory/consolidate-settings.ts; absent: false). */
   trimSavedTurns?: boolean;
   /** The memory consolidation only: whether the reviewer also reads each topic summary before it is saved (memory/consolidate-review.ts; absent: off). */
@@ -95,8 +90,6 @@ export function staffConfigProblems(v: unknown): string[] {
   if (c.batchTokens !== undefined && !(Number.isInteger(c.batchTokens) && c.batchTokens >= 500)) out.push('batchTokens는 500 이상 정수(없으면 키를 뺀다)');
   if (c.trimSavedTurns !== undefined && typeof c.trimSavedTurns !== 'boolean') out.push('trimSavedTurns는 true|false(없으면 키를 뺀다)');
   if (c.summaryReview !== undefined && typeof c.summaryReview !== 'boolean') out.push('summaryReview는 true|false(없으면 키를 뺀다)');
-  if (c.compact !== undefined && !['none', 'plain', 'focused'].includes(c.compact)) out.push('compact는 none|plain|focused(없으면 키를 뺀다)');
-  if (c.compact !== undefined && c.compact !== 'none' && !c.compactNotes) out.push('compact를 켜면 compactNotes(남길 것·이어서 할 말 파일)가 있어야 함');
   return out;
 }
 
@@ -164,8 +157,25 @@ export function secretaryTag(root = PROJECT_ROOT): string {
   return crypto.createHash('sha256').update(path.resolve(root).replace(/[\\/]+$/, '').toLowerCase()).digest('hex').slice(0, 8);
 }
 
-/** Appends one line to the staff member's run records (runs-<secretary tag>.jsonl in its folder); never throws. */
+/**
+ * Whether root is a git worktree of another checkout (a work copy: its .git is a file) whose staff folder is the real
+ * secretary's (no SECRETARY_WORKSPACE_ROOT of its own). A run tried there is not the secretary's, so it records nothing.
+ */
+export function sharesStaffFolder(root = PROJECT_ROOT, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.SECRETARY_WORKSPACE_ROOT) return false;
+  try {
+    return fs.statSync(path.join(root, '.git')).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Appends one line to the staff member's run records (runs-<secretary tag>.jsonl in its folder); never throws. Not from a
+ * work copy (sharesStaffFolder): its runs went into the real folder under a tag of their own, one file each.
+ */
 export function recordStaffRun(w: StaffConfig, entry: Record<string, unknown>, root = PROJECT_ROOT): void {
+  if (sharesStaffFolder(root)) return;
   try {
     const dir = staffFolder(w, root);
     fs.mkdirSync(dir, { recursive: true });

@@ -3,7 +3,8 @@
  * passed, and what of that call the answer the secretary wrote leaves out (mistake-guards/stop-guard.ts tells it on the next
  * prompt and records it; the turn is never sent back). The secretary writes the answer itself from the fields (the user's
  * call 2026-11-28), so the answer is held against the fields, not against a text: each question's label line, its options,
- * its recommendation's basis line and a report question's judgment line, the closing list, each next step and the
+ * its recommendation's basis line, a report question's judgment line and a conditional question's condition after its
+ * label (the line forms are the shared rules', mistake-guards/answer-rules.ts), the closing list, each next step and the
  * remaining-questions step, the to-do summary the pass handed back for an answer with nothing next, and the quoted line
  * of the user's words another session passed on (a turn of that kind). The first-line check skips the head quotes (that
  * line, "> 이어서:", "> 바로잡음"): the conclusion comes after them. Wording is free: options and next steps are counted
@@ -21,13 +22,14 @@ import type { ComposeView } from '../mistake-guards/stop-guard.ts';
 import { mcpToolName, TOOL } from '../core/names.ts';
 import { openTurn } from './turns.ts';
 import { squash } from './evidence.ts';
-import type { ComposeInput } from './schema.ts';
+import { conditionOf, type ComposeInput } from './schema.ts';
+import { BASIS_MENTION, conditionNote, JUDGMENT_WORD, judgmentNeeded, noteSays, NUMBERED_LINE, RECOMMENDED_MARK } from '../mistake-guards/answer-rules.ts';
 
 export const COMPOSE_TOOL = mcpToolName(TOOL.composeAnswer);
 
 const NEXT = /다음\s*행동\s*및\s*순서/;
-/** An option or a next step: a numbered line ("1. …"). */
-const NUMBERED = /^\s*\d+[.)]\s/;
+/** An option or a next step: a numbered line ("1. …"), as the shared rules count them. */
+const NUMBERED = NUMBERED_LINE;
 const has = (hay: string, text: string, n: number) => {
   const k = squash(text).slice(0, n);
   return !k || hay.includes(k);
@@ -69,9 +71,13 @@ export function missingFromAnswer(answer: string, input: ComposeInput, labels: s
     // 2026-12-01: every option the word match caught over a month was reworded with its sense kept).
     const numbered = block.filter((l) => NUMBERED.test(l)).length;
     if (numbered < q.options.length) out.push(`${label}의 선택지(${q.options.length}개 중 ${numbered}개만 있음)`);
-    if (q.options.some((o) => o.recommended) && !hay.includes(squash('(추천)'))) out.push(`${label}의 추천 표시`);
-    if (q.options.some((o) => o.recommended && o.basis) && !block.some((l) => /근거\s*[:：]/.test(l))) out.push(`${label}의 추천 근거 줄`);
-    if (q.origin === 'report' && !block.some((l) => /비서\s*판단/.test(l))) out.push(`${label}의 비서 판단 줄`);
+    if (q.options.some((o) => o.recommended) && !hay.includes(squash(RECOMMENDED_MARK))) out.push(`${label}의 추천 표시`);
+    if (q.options.some((o) => o.recommended && o.basis) && !block.some((l) => BASIS_MENTION.test(l))) out.push(`${label}의 추천 근거 줄`);
+    if (judgmentNeeded(q, null) && !block.some((l) => JUDGMENT_WORD.test(l))) out.push(`${label}의 비서 판단 줄`);
+    // A conditional question's line says its condition after the label ("B(A가 1일 때만). …?"): without it the user reads
+    // the question as one to answer whatever the other's answer. An older draft's depends_on (a bare label) has none.
+    const cond = conditionOf(q);
+    if (cond && !noteSays(lines[at], cond)) out.push(`${label}의 조건 표시("${label}(${conditionNote(cond)})")`);
   });
   const nextAt = lines.findIndex((l) => NEXT.test(l));
   if (nextAt < 0) out.push('"다음 행동 및 순서" 줄');

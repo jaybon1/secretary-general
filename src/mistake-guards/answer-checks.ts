@@ -3,11 +3,10 @@
  * and says how to fix it. What each check is, its level and how it is told: answer-check-table.ts, one row per check.
  */
 import path from 'node:path';
-import { BASIS_GUESS, BASIS_UNABLE } from '../core/basis-forms.ts';
-import { LABEL_LINE } from '../store/open-questions.ts';
 import type { CheckId } from './answer-check-table.ts';
+import { BASIS_GUESS, BASIS_LINE, BASIS_UNABLE, conditionNote, decidingLine, inQuestion, JUDGMENT_MENTION, judgmentNeeded, LABEL_LINE, leansOn, noteCondition, OPTION_LINE, RECOMMENDED, UNABLE, UNABLE_REASON } from './answer-rules.ts';
 import type { GuardSettings } from './mistake-guard-settings.ts';
-import { isReport, type Seen } from './seen-sources.ts';
+import type { TranscriptWindow } from './transcript-window.ts';
 import { splitFences } from './fences.ts';
 
 /** What the path checks need: the results folder, its other-PC and phone forms, and the secretary's own folder. */
@@ -259,19 +258,8 @@ export const SHORT_ANSWER_LINES = 2;
 
 // ---- recommendations -------------------------------------------------------------------------------------------
 
-/** An option line: "1. …", "2) …", "- 1. …", "**1.** …". */
-const OPTION_LINE = /^\s*(?:[-*]\s*)?\**\d{1,2}[.)]\**\s+\S/;
-const RECOMMENDED = /\(추천\)/;
-/** "근거: …" (indented or not, quoted with ">", as a list item or in bold). */
-const BASIS_LINE = /^\s*(?:>\s*)?(?:[-*]\s*)?\**\s*근거\s*\**\s*[:：]/;
-/**
- * The secretary's judgment on a question a report raised, right under the question line (above the options): "> 비서
- * 판단: …" (AGENTS.md 질문; quoted, since a space-indented line right after a paragraph joins it on screen). It stays in
- * the question's block like a basis line, so the options after it are still that question's.
- */
-const JUDGMENT_ROW = /^\s*(?:>\s*)?(?:[-*]\s*)?\**\s*비서\s*판단\s*\**\s*[:：]/;
-/** A line that belongs to the question above it besides its options: a basis or a judgment line, or an indented line. */
-const inQuestion = (l: string) => BASIS_LINE.test(l) || JUDGMENT_ROW.test(l) || /^\s+\S/.test(l);
+// The line forms (an option, the "(추천)" mark, a basis line, a judgment line) are the shared rules' (answer-rules.ts):
+// render.ts writes them from the fields, these checks read them back.
 
 export interface UnbackedPick {
   /** The question's label, or null for options under no labelled question. */
@@ -371,14 +359,10 @@ const CHECKABLE: [string, RegExp][] = [
  */
 const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|'[^'\n]*'|「[^」\n]*」|『[^』\n]*』/g;
 const INLINE_CODE = /`[^`\n]*`/g;
-/**
- * "자료 있음, 못 봄(<무엇>, 이유: <못 연 이유>)": the form for something there that could not be opened this turn (AGENTS.md
- * 추천 근거: only when it still could not be opened by the end of the turn). Not looking needs no reason, not being able to
- * does (decided 2026-11-12), so the form counts only with a reason after "이유:". Group 1: what is in the parentheses.
- */
-const UNABLE = /자료\s*있음\s*[,，·]?\s*못\s*봄\s*(?:\(((?:[^()\n]|\([^()\n]*\))*)\))?/dg;
-/** The reason in the form's parentheses: "이유:" with something after it. */
-const UNABLE_REASON = /이유\s*[:：]\s*[^\s,，.。)]/;
+// "자료 있음, 못 봄(<무엇>, 이유: <못 연 이유>)", the form for something there that could not be opened this turn (AGENTS.md
+// 추천 근거: only when it still could not be opened by the end of the turn), counts only with a reason after "이유:"
+// (decided 2026-11-12: not looking needs no reason, not being able to does). UNABLE and UNABLE_REASON are the shared
+// rules' (answer-rules.ts), beside the line render.ts writes.
 const blank = (s: string, re: RegExp) => s.replace(re, (m) => ' '.repeat(m.length));
 
 export interface BasisRead {
@@ -425,17 +409,10 @@ export function readBases(answer: string): BasisRead[] {
   return out;
 }
 
-/** The basis lines that name something one could open and say it was not looked at, each with what it names. */
-export function unopenedBases(answer: string): { line: string; names: string[] }[] {
-  return readBases(answer)
-    .filter((b) => b.unopened.length)
-    .map((b) => ({ line: b.line, names: b.unopened }));
-}
-
 const listed = (lines: string[]) => `${lines.slice(0, 3).join(', ')}${lines.length > 3 ? ` 외 ${lines.length - 3}개` : ''}`;
 
 /** The two forms a basis is written in, said after a catch. */
-const BASIS_FORMS = `근거는 두 형식 중 하나로 쓴다: 확인할 자료가 있으면 열어 보고 본 것을 쓰고, 그 턴에 끝내 열지 못했을 때만 "근거: ${BASIS_UNABLE}"으로 못 연 까닭까지 쓴다. 확인할 자료가 원래 없는 짐작이면 "근거: ${BASIS_GUESS}"으로 쓴다.`;
+const BASIS_FORMS = `근거는 두 형식 중 하나로 쓴다: 확인할 자료가 있으면 열어 보고 본 것을 쓰고, 그 턴에 끝내 열지 못했을 때만 "근거: ${BASIS_UNABLE}"으로 못 연 까닭까지 쓴다. 확인할 자료가 원래 없는 짐작뿐이면 추천을 붙이지 않는다(추천 없는 선택지의 단점을 보일 때만 "근거: ${BASIS_GUESS}"으로 쓴다).`;
 
 export function checkBasisUnopened(answer: string): Finding | null {
   const bases = readBases(answer);
@@ -458,14 +435,14 @@ export function checkBasisOldForm(answer: string): Finding | null {
   if (!found.length) return null;
   return {
     check: 'basis-old-form',
-    reason: `추천 근거를 옛 형식("확인 안 함"·"안 봄" 계열)으로 썼다: ${listed(found.map((f) => `"${f.line.slice(0, 80)}"`))}. ${BASIS_FORMS} 짐작이면 규칙대로 그 아래 두 번째 의견 줄을 붙인다.`,
+    reason: `추천 근거를 옛 형식("확인 안 함"·"안 봄" 계열)으로 썼다: ${listed(found.map((f) => `"${f.line.slice(0, 80)}"`))}. ${BASIS_FORMS}`,
   };
 }
 
 // ---- words the secretary made up (invented-words.json) ----------------------------------------------------------
 
-/** The lines a reader decides on: a labelled question, an option, a basis. */
-const DECIDING_LINE = (l: string) => LABEL_LINE.test(l) || OPTION_LINE.test(l) || BASIS_LINE.test(l);
+/** The lines a reader decides on (a labelled question, an option, a basis): answer-rules.ts, as the answer tool reads the same fields. */
+const DECIDING_LINE = decidingLine;
 /** Endings a Korean noun takes (so "틀" is found in "틀을" but not in "틀린"). */
 const PARTICLE = '(?:은|는|이|가|을|를|에|에서|에는|에게|으로|로|으로는|로는|과|와|도|만|의|이나|나|처럼|마다|까지|부터|이라|라|이란|란|이고|이다|입니다|이에요|예요|하고)';
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -549,17 +526,19 @@ export function questionBlocks(answer: string): Array<{ label: string; lines: st
   return out;
 }
 
-/** "SF1이면", "A를 고르면", "B2로 정하면", "C에 따라", "D의 답": a condition on another question's answer. */
-const leansOn = (label: string) =>
-  new RegExp(`(?<![A-Za-z])${label}(?:\\s?\\d{1,2})?(?:번)?\\s*(?:(?:을|를|으로|로)\\s*(?:고르|정하|하)[가-힣]*면|이면|면|이라면|라면|일\\s*때|일\\s*경우|에\\s*따라|의\\s*답|답에\\s*따라)`);
-
+/**
+ * The questions that lean in words on another question asked in the same answer ("SF1이면": answer-rules.ts leansOn, which
+ * the answer tool reads the fields with). A question asked as conditional on it, its line's note saying so ("B(A가 1일
+ * 때만). …?", the answer tool's depends_on: answer-rules.ts conditionNote), is asked as the rules want it.
+ */
 export function dependentQuestions(answer: string): Array<{ label: string; on: string; line: string }> {
   const blocks = questionBlocks(answer);
   const labels = new Set(blocks.map((b) => b.label));
   const out: Array<{ label: string; on: string; line: string }> = [];
   for (const b of blocks) {
+    const condition = noteCondition(b.lines[0]);
     for (const other of labels) {
-      if (other === b.label) continue;
+      if (other === b.label || other === condition) continue;
       const re = leansOn(other);
       const line = b.lines.find((l) => re.test(blank(l, INLINE_CODE)));
       if (line) {
@@ -576,13 +555,13 @@ export function checkDependentQuestions(answer: string): Finding | null {
   if (!found.length) return null;
   return {
     check: 'dependent-question',
-    reason: `한 답에서 다른 질문의 답에 기대는 질문을 같이 물었다: ${listed(found.map((f) => `${f.label}가 ${f.on}의 답에 기댐("${f.line.slice(0, 60)}")`))}. 그 질문은 앞 질문의 답을 받은 다음 턴에 묻는다. 이번에는 앞 질문만 남기고, 딸린 질문은 "다음 행동 및 순서"에 "${found[0].on}의 답을 받은 뒤 물을 것"으로 적어 둔다.`,
+    reason: `한 답에서 다른 질문의 답에 기대는 질문을 조건 없이 같이 물었다: ${listed(found.map((f) => `${f.label}가 ${f.on}의 답에 기댐("${f.line.slice(0, 60)}")`))}. 같은 답에서 물을 때는 조건부 질문으로 묻는다: 마감 도구 questions의 depends_on에 { "label": "${found[0].on}", "option": 선택지 번호 }를 적고, 질문 줄은 프로그램이 정해 준 모양("${found[0].label}(${conditionNote({ label: found[0].on, option: 1 })}). …?")으로 쓴다.`,
   };
 }
 
 // ---- a question passed on from a report without the secretary's own judgment ---------------------------------------
 
-const JUDGMENT_LINE = /비서\s*판단\s*[:：]/;
+const JUDGMENT_LINE = JUDGMENT_MENTION;
 
 /**
  * The labels of the questions with no "비서 판단:" line in their part of the answer: the lines after the question before
@@ -606,9 +585,10 @@ export function questionsWithoutJudgment(answer: string): string[] {
   return out;
 }
 
-export function checkReportJudgment(answer: string, seen: Seen | null | undefined): Finding | null {
-  // Read off the report's structure (seen-sources.ts isReport): a wait still running or a background launch is none.
-  if (!seen?.reports.some(isReport)) return null;
+export function checkReportJudgment(answer: string, seen: Pick<TranscriptWindow, 'reportReceived'> | null | undefined): Finding | null {
+  // Read off the report's structure (seen-sources.ts isReport, in the one walk over the transcript: transcript-window.ts): a
+  // wait still running or a background launch is none. The text does not say who raised a question: in a turn with a report each needs a judgment (answer-rules.ts judgmentNeeded).
+  if (!judgmentNeeded({}, seen?.reportReceived)) return null;
   const labels = questionsWithoutJudgment(answer);
   if (!labels.length) return null;
   return {
@@ -619,21 +599,29 @@ export function checkReportJudgment(answer: string, seen: Seen | null | undefine
 
 /** What the checks beyond the answer's own text read: the conversation's tool calls and the made-up words list. */
 export interface CheckContext {
-  seen?: Seen | null;
+  seen?: Pick<TranscriptWindow, 'reportReceived'> | null;
   inventedWords?: readonly string[];
 }
 
-/** Every check on one answer. */
-export function checkAnswer(answer: string, s: PathRoots, ctx: CheckContext = {}): Finding[] {
+/**
+ * Every check on one answer, less those in `skip` (the user's call 2026-12-04: an answer written from the answer tool's
+ * passed fields skips the checks the pass held already, answer-check-table.ts `covered`: they are not run at all, not run
+ * and thrown away). The path checks are one run for their three ids: skipped only when all three are.
+ */
+export function checkAnswer(answer: string, s: PathRoots, ctx: CheckContext = {}, skip: ReadonlySet<CheckId> = new Set()): Finding[] {
   if (!answer.trim()) return [];
-  return [
-    checkEnglish(answer),
-    ...checkPaths(answer, s),
-    checkRecommendBasis(answer),
-    checkBasisUnopened(answer),
-    checkBasisOldForm(answer),
-    checkReportJudgment(answer, ctx.seen),
-    checkInventedWords(answer, ctx.inventedWords),
-    checkDependentQuestions(answer),
-  ].filter((f): f is Finding => f !== null);
+  const runs: Array<[CheckId[], () => Finding | Finding[] | null]> = [
+    [['english'], () => checkEnglish(answer)],
+    [['path-prose', 'path-pair', 'path-link'], () => checkPaths(answer, s)],
+    [['recommend-basis'], () => checkRecommendBasis(answer)],
+    [['basis-unopened'], () => checkBasisUnopened(answer)],
+    [['basis-old-form'], () => checkBasisOldForm(answer)],
+    [['report-judgment'], () => checkReportJudgment(answer, ctx.seen)],
+    [['invented-word'], () => checkInventedWords(answer, ctx.inventedWords)],
+    [['dependent-question'], () => checkDependentQuestions(answer)],
+  ];
+  return runs
+    .filter(([ids]) => ids.some((id) => !skip.has(id)))
+    .flatMap(([, run]) => [run()].flat())
+    .filter((f): f is Finding => f !== null && !skip.has(f.check));
 }

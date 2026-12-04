@@ -2,20 +2,26 @@
  * The sources' own words handed back with a pass (feature answer-compose, the user's call 2026-11-28: the sources are held
  * against the conversation, and their lines come back beside the claims). For each claim a source stands behind — a
  * recommendation's basis, a report question's judgment, a claim checked with sources — a short piece of what the source
- * says: the lines a numbered entry showed (those of the range named, or its start; a command's end), a memory's text (an
- * ended one says so and what replaced it: a claim resting on an old memory shows), the start of a conversation row, the
- * user's line. The program only puts the claim and the source's words side by side; judging again is the secretary's
- * (the same model may miss the same slip). Only on a pass (a refusal round would add it every time), each source once,
- * at most 80 lines, the recommendations' bases first.
+ * says: a memory's text (an ended one says so and what replaced it: a claim resting on an old memory shows), the start
+ * of a conversation row, the user's line. A numbered source (a tool result the conversation holds already) gets no words:
+ * only the claims it stands behind, by their place ("[t41] ← s1.1 · s2.1.2"), for the secretary to look at that result
+ * above. The program only puts the claim and the source's words side by side; judging again is the secretary's (the same
+ * model may miss the same slip). Only on a pass (a refusal round would add it every time), each source once,
+ * at most 80 lines, the recommendations' bases first. A pass made again in the same turn leaves out the claims an earlier
+ * pass quoted whole (same words, same sources): those were judged against their words already; a new or changed claim
+ * is quoted.
  */
 import { claims } from './checks.ts';
 import { sourceShort } from './render.ts';
-import { fullResult, shownRange, type SeenEntry } from './seen-list.ts';
 import { squash, type EvidenceIndex } from './evidence.ts';
 import type { ComposeInput, Source } from './schema.ts';
+import { clipFlat } from '../core/text.ts';
 
-/** Lines one source shows at most. */
-export const QUOTE_LINES_PER_SOURCE = 12;
+// A numbered source (a tool result this conversation holds already) shows no line of it (the user's calls 2026-12-04:
+// twelve lines again on every pass made the pass as long as the answer; then a one-line gist, then none: the whole result
+// is in the conversation above, and its pairs with the claims are what the secretary goes back with). A memory's text and
+// a conversation row, which the conversation may not hold, keep their excerpt.
+
 /** Lines the whole part has at most (the context it adds to every pass). */
 export const QUOTE_LINES_TOTAL = 80;
 /** A conversation row's start. */
@@ -28,125 +34,110 @@ export interface QuoteDeps {
   log: (id: number) => { role?: string; content: string } | undefined;
 }
 
-const clip = (s: string, n: number) => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n)}…` : t;
-};
-const SHELL = /^(Bash|PowerShell)$/;
-
-/** The claims with sources, the recommendations' bases first. */
-function sourcedClaims(input: ComposeInput, labels: string[]): Array<{ what: string; sources: Source[] }> {
-  const first: Array<{ what: string; sources: Source[] }> = [];
-  const rest: Array<{ what: string; sources: Source[] }> = [];
-  (input.questions ?? []).forEach((q, qi) => {
-    q.options.forEach((o, oi) => {
-      if (o.basis?.kind === 'checked') (o.recommended ? first : rest).push({ what: `${labels[qi] ?? '?'} 선택지 ${oi + 1} 근거 "${clip(o.basis.text, 40)}"`, sources: o.basis.sources });
-    });
-    if (q.judgment) rest.push({ what: `${labels[qi] ?? '?'} 비서 판단 "${clip(q.judgment.text, 40)}"`, sources: q.judgment.sources });
-  });
-  for (const c of claims(input)) if (typeof c.t !== 'string' && c.t.sure === 'checked' && c.t.sources?.length) rest.push({ what: `${c.at} "${clip(c.t.text, 40)}"`, sources: c.t.sources });
-  return [...first, ...rest];
+interface SourcedClaim {
+  /** Where the claim stands, short: "s1.2", "A 선택지 1 근거" (a numbered source's line names its claims by it). */
+  at: string;
+  /** Its place and the start of its words (a memory's, a row's, the user's line names its claims by it). */
+  what: string;
+  sources: Source[];
+  /** The claim's words and sources, wherever it stands: a pass made again knows it was quoted already. */
+  sig: string;
 }
 
 const keyOf = (s: Source) => ('seen' in s ? `seen:${s.seen}:${s.lines ?? ''}` : 'memory' in s ? `memory:${s.memory}` : 'log' in s ? `log:${s.log}` : `user:${squash(s.user)}`);
+// A numbered source's label goes in too: after a compaction in the turn the same number may name another entry.
+const sigOf = (text: string, sources: Source[], label: (id: string) => string | undefined) =>
+  `${squash(text)}|${sources.map((s) => `${keyOf(s)}${'seen' in s ? `=${label(s.seen) ?? ''}` : ''}`).sort().join(',')}`;
 
-/** A line's number in a Read result ("  190\t…", "190→…"). */
-const readNo = (l: string) => /^\s*(\d+)(?:\t|→)/.exec(l)?.[1];
-/** A line's number in a search result ("path:12:…", "path-12-…", Select-String's "path:12:…"). */
-const grepNo = (l: string) => /^[^\t\n]*?[:-](\d+)[:-]/.exec(l)?.[1];
-
-/** The lines an entry showed of [a, b]: numbered lines, or a command's printed lines by its range ([] when none is found). */
-export function entryLines(e: SeenEntry, a: number, b: number): string[] {
-  const lines = fullResult(e).split(/\r?\n/);
-  const pick = (no: (l: string) => string | undefined) => {
-    const seen = new Set<number>();
-    return lines.filter((l) => {
-      const n = Number(no(l));
-      if (!(n >= a && n <= b) || seen.has(n)) return false;
-      seen.add(n);
-      return true;
+/** The claims with sources, the recommendations' bases first. */
+function sourcedClaims(input: ComposeInput, labels: string[], label: (id: string) => string | undefined = () => undefined): SourcedClaim[] {
+  const first: SourcedClaim[] = [];
+  const rest: SourcedClaim[] = [];
+  const claim = (at: string, text: string, sources: Source[]) => ({ at, what: `${at} "${clipFlat(text, 40)}"`, sources, sig: sigOf(text, sources, label) });
+  (input.questions ?? []).forEach((q, qi) => {
+    q.options.forEach((o, oi) => {
+      if (o.basis?.kind === 'checked') (o.recommended ? first : rest).push(claim(`${labels[qi] ?? '?'} 선택지 ${oi + 1} 근거`, o.basis.text, o.basis.sources));
     });
-  };
-  if (e.tool === 'Read' || shownRange(e.result)) return pick(readNo);
-  if (e.range) return lines.slice(Math.max(0, a - e.range[0]), Math.max(0, b - e.range[0] + 1));
-  return pick(grepNo);
+    if (q.judgment) rest.push(claim(`${labels[qi] ?? '?'} 비서 판단`, q.judgment.text, q.judgment.sources));
+  });
+  for (const c of claims(input)) if (typeof c.t !== 'string' && c.t.sure === 'checked' && c.t.sources?.length) rest.push(claim(c.at, c.t.text, c.t.sources));
+  return [...first, ...rest];
 }
 
-/** A source's own words, as lines (at most QUOTE_LINES_PER_SOURCE). */
+/** A source's own words, as lines: a memory's text, a row's start, the user's line ([] for a numbered source: none). */
 export function quoteOf(s: Source, d: QuoteDeps): string[] {
-  const cap = (xs: string[]) => {
-    const kept = xs.map((l) => (l.length > LINE_CHARS ? `${l.slice(0, LINE_CHARS)}…` : l));
-    return kept.length > QUOTE_LINES_PER_SOURCE ? [...kept.slice(0, QUOTE_LINES_PER_SOURCE - 1), `(… ${kept.length - QUOTE_LINES_PER_SOURCE + 1}줄 더)`] : kept;
-  };
-  if ('seen' in s) {
-    const e = d.evidence?.entry(s.seen);
-    if (!e) return ['(번호 목록에 없음)'];
-    if (s.lines) {
-      const [a, b] = s.lines.split('-').map(Number);
-      const got = entryLines(e, a, b ?? a);
-      return got.length ? cap(got) : ['(그 줄을 결과에서 찾지 못함)'];
-    }
-    const lines = fullResult(e).replace(/\s+$/, '').split(/\r?\n/);
-    if (!lines.join('').trim()) return ['(결과 없음)'];
-    // A command's end says how it went; anything else, its start.
-    const part = SHELL.test(e.tool) ? lines.slice(-QUOTE_LINES_PER_SOURCE) : lines.slice(0, QUOTE_LINES_PER_SOURCE);
-    return cap(part);
-  }
+  if ('seen' in s) return d.evidence?.entry(s.seen) ? [] : ['(번호 목록에 없음)'];
   if ('memory' in s) {
     const m = d.memory(s.memory);
     if (!m) return ['(없는 기억)'];
     const ended = m.valid_to ? `무효${m.superseded_by ? `(대체 #${m.superseded_by})` : ''}: ` : '';
-    return [`${ended}${clip(m.content, LOG_CHARS)}`];
+    return [`${ended}${clipFlat(m.content, LOG_CHARS)}`];
   }
   if ('log' in s) {
     const r = d.log(s.log);
-    return r ? [`${r.role ? `[${r.role}] ` : ''}${clip(r.content, LOG_CHARS)}`] : ['(없는 대화 줄)'];
+    return r ? [`${r.role ? `[${r.role}] ` : ''}${clipFlat(r.content, LOG_CHARS)}`] : ['(없는 대화 줄)'];
   }
   const piece = s.user.split(/…|\.\.\./).map(squash).find((p) => p.length >= 2) ?? squash(s.user);
   const line = (d.evidence?.userLines() ?? []).flatMap((t) => t.split(/\r?\n/)).find((l) => piece && squash(l).includes(piece));
-  return [line ? clip(line, LINE_CHARS) : '(사용자 말에서 찾지 못함)'];
+  return [line ? clipFlat(line, LINE_CHARS) : '(사용자 말에서 찾지 못함)'];
 }
 
-/** A source as the part names it: a numbered one by its number, its lines and its label's end (a path keeps its file name). */
-function headOf(s: Source, seenLabel?: (id: string) => string | undefined): string {
+/** A source as the part names it: a numbered one by its number and its lines (its result is in the conversation above). */
+function headOf(s: Source): string {
   if (!('seen' in s)) return sourceShort(s);
-  const l = (seenLabel?.(s.seen) ?? '').replace(/\s+/g, ' ').trim();
-  const short = l.length > 70 ? `…${l.slice(-69)}` : l;
-  return `[${s.seen}]${s.lines ? ` ${s.lines.replace(/-/g, '~')}줄` : ''}${short ? ` ${short}` : ''}`;
+  return `[${s.seen}]${s.lines ? ` ${s.lines.replace(/-/g, '~')}줄` : ''}`;
 }
 
 /** The part as the pass's text ends with it ([] when no claim has a source). */
 export function sourceQuotes(input: ComposeInput, labels: string[], d: QuoteDeps): string[] {
+  return quotePart(input, labels, d).lines;
+}
+
+/** The part's heading on a turn's first pass (a later pass says only what it holds: the secretary has read this once). */
+const FIRST_HEAD = '근거 원문(비서만 봄: 주장마다 출처가 정말 그렇게 말하는지 다시 본다. t 번호는 출처와 주장의 짝뿐이니 대화의 그 도구 결과를 본다. 다르면 칸을 Edit로 고쳐 다시 부른다. 답에는 옮기지 않는다):';
+
+/**
+ * The part, leaving out the claims an earlier pass of the turn quoted already (`skip`: their sig, same words and same
+ * sources), and the sigs of the claims this part quotes whole (every source of theirs shown) for the next pass to skip.
+ * `later`: a pass after the turn's first (compose.ts): a short heading, and nothing at all when no claim is new.
+ */
+export function quotePart(input: ComposeInput, labels: string[], d: QuoteDeps, skip: ReadonlySet<string> = new Set(), later = false): { lines: string[]; quoted: string[] } {
+  const all = sourcedClaims(input, labels, (id) => d.evidence?.entry(id)?.label);
+  const fresh = all.filter((c) => !skip.has(c.sig));
+  const skipped = all.length - fresh.length;
   const order: string[] = [];
   const bySource = new Map<string, { s: Source; what: string[] }>();
-  for (const c of sourcedClaims(input, labels))
+  for (const c of fresh)
     for (const s of c.sources) {
       const k = keyOf(s);
+      // A numbered source names its claims by their place alone: the secretary reads that result above, not words here.
+      const name = 'seen' in s ? c.at : c.what;
       const at = bySource.get(k);
       if (at) {
-        if (!at.what.includes(c.what)) at.what.push(c.what);
+        if (!at.what.includes(name)) at.what.push(name);
       } else {
-        bySource.set(k, { s, what: [c.what] });
+        bySource.set(k, { s, what: [name] });
         order.push(k);
       }
     }
-  if (!order.length) return [];
-  const seenLabel = d.evidence ? (id: string) => d.evidence!.entry(id)?.label : undefined;
+  const head = later || skipped ? `근거 원문(새로 생기거나 바뀐 주장만${skipped ? `, 앞 통과에서 본 ${skipped}개는 뺌` : ''}):` : FIRST_HEAD;
+  if (!order.length) return { lines: [], quoted: [] };
   const out: string[] = [];
-  let shown = 0;
+  const shownKeys = new Set<string>();
   for (const k of order) {
     const { s, what } = bySource.get(k)!;
-    const head = `- ${headOf(s, seenLabel)} ← ${what.slice(0, 3).join(' · ')}${what.length > 3 ? ` 외 ${what.length - 3}곳` : ''}`;
+    // A numbered source's places are short: all of them; the others' (with their words) up to three.
+    const cut = 'seen' in s ? what.length : 3;
+    const line = `- ${headOf(s)} ← ${what.slice(0, cut).join(' · ')}${what.length > cut ? ` 외 ${what.length - cut}곳` : ''}`;
     const quote = quoteOf(s, d).map((l) => `    ${l}`);
     const room = QUOTE_LINES_TOTAL - out.length - 1;
     if (room < 2) break;
-    out.push(head, ...quote.slice(0, room - 1));
-    shown++;
+    out.push(line, ...quote.slice(0, room - 1));
+    shownKeys.add(k);
   }
-  const left = order.length - shown;
-  return [
-    '근거 원문(비서만 봄: 주장마다 출처가 정말 그렇게 말하는지 다시 본다. 다르면 칸을 고쳐 다시 부른다. 답에는 옮기지 않는다):',
-    ...out,
-    ...(left ? [`- 더 있음 ${left}개(줄 수 한도 ${QUOTE_LINES_TOTAL}줄)`] : []),
-  ];
+  const left = order.length - shownKeys.size;
+  return {
+    lines: [head, ...out, ...(left ? [`- 더 있음 ${left}개(줄 수 한도 ${QUOTE_LINES_TOTAL}줄)`] : [])],
+    quoted: fresh.filter((c) => c.sources.every((s) => shownKeys.has(keyOf(s)))).map((c) => c.sig),
+  };
 }

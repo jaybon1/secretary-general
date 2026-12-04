@@ -1,7 +1,7 @@
 /**
  * `node src/cli.ts secretary-notice …` (src/cli.ts runs it): what scripts, scheduled tasks and the watchers do with the
- * secretary's notices, and what the secretary runs to look at them and close the ones the user saw. Also the row a
- * stalled job's record adds (`job-stall record`). Each call opens the database only when it needs it.
+ * secretary's notices, and what the secretary runs to look at them and close the ones the user saw.
+ * Each call opens the database only when it needs it.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,10 +11,8 @@ import { wakeAccounts } from '../notice-wake/wake.ts';
 import { formatLocal } from '../core/kst-time.ts';
 import { NOTICE_SOURCE } from '../core/names.ts';
 import { NOTICE_KINDS, type NoticeKind, type SecretaryNotice, type Store } from '../store/store.ts';
-import { formatStall, WAKE_STREAK, type StallRecord } from '../workspace/job-stalls.ts';
 import { liveWatchers } from '../workspace/watch-check.ts';
 import { addSecretaryNotice, claimForWatcher, deliverNotice, noticeIdleTick } from './notices.ts';
-import { stallTitle } from './sources.ts';
 
 export interface CommandDeps {
   withStore: <T>(fn: (store: Store) => T | Promise<T>) => Promise<T>;
@@ -53,22 +51,6 @@ const insideSecretary = (dir: string, root: string) => {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 
-/**
- * A stalled job's row: a stall that is twice in a row is a wake, the others notify (attached to the next question, sent
- * to the phone). A wake waits for a live watcher to take it (it ends and wakes its own session: claim); with no watcher
- * alive it is delivered at once. null when the row was already there.
- */
-export function addStallNotice(store: Store, rec: StallRecord, d: Pick<CommandDeps, 'watchersAlive' | 'launch' | 'root'> = {}): { id: number; kind: NoticeKind; claimable: boolean } | null {
-  const kind: NoticeKind = rec.streak >= WAKE_STREAK ? 'wake' : 'notify';
-  const claimable = kind === 'wake' && (d.watchersAlive ?? (() => liveWatchers().length > 0))();
-  const r = addSecretaryNotice(
-    store,
-    { kind, source: NOTICE_SOURCE.jobStall, title: stallTitle(rec.streak), body: formatStall(rec), dedupeKey: `stall:${rec.at}:${rec.key}`, deliver: !claimable },
-    { root: d.root, launch: d.launch },
-  );
-  // A wake sends nothing to the phone itself: the woken session's answer goes there through the Stop hook.
-  return r.added ? { id: r.notice.id, kind, claimable } : null;
-}
 
 /** The command; lines to print and the exit code (0, or 2 for "none" / "not running"). */
 export async function secretaryNoticeCommand(args: string[], d: CommandDeps): Promise<{ out: string[]; code: number }> {

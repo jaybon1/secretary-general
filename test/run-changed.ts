@@ -19,13 +19,14 @@
  * than the file it reads still runs. What no import shows (a .ps1 a test starts) goes by its feature alone, as before.
  *
  * The first line says what runs and why. While working use this; before merging into main and before a release, the whole
- * npm test (secretary-dev skill). `--list` prints the choice without running it.
+ * npm test (secretary-dev skill). `--list` prints the choice without running it. Any other argument stops with the usage,
+ * no test run (a mistyped flag used to be ignored and the run went on).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { testReach } from './import-graph.ts';
+import { LAYERS, testReach } from './import-graph.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -35,8 +36,11 @@ export const LIST_TESTS = ['features', 'names', 'release-build', 'this-secretary
 export const CORE_TESTS = ['memory', 'ingest', 'mcp'].map(t);
 export const RELEASE_TESTS = [t('release-build'), 'test/release-build/*.test.ts'];
 const PS1_TEST = t('ps1-syntax');
-/** The folders every feature leans on (2026-11-12 decision: only these, the rest of memory-core goes by feature and import). */
-export const SHARED_DIRS = ['src/core/', 'src/store/'];
+/**
+ * The folders every feature leans on: the import graph's bottom layers (test/import-graph.ts LAYERS 0 and 1: src/core,
+ * src/store). Only these (2026-11-12 decision); the rest of memory-core goes by feature and import.
+ */
+export const SHARED_DIRS = LAYERS.filter((l) => l.layer <= 1).flatMap((l) => l.folders.map((f) => `${f}/`));
 
 interface FeatureFiles {
   id: string;
@@ -142,11 +146,29 @@ export function changedFiles(base = 'main', cwd = ROOT): string[] | null {
   return [...new Set(`${diff.stdout}\n${untracked.stdout}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))].sort();
 }
 
+export const USAGE = '쓰는 법: npm run test:changed -- [--base <ref>] [--list]   (--base: 비교할 갈래, 기본 main · --list: 고르기만 보고 돌리지 않음)';
+
+/** The arguments as options; an error for anything else (an unknown flag, --base without its ref, a word on its own). */
+export function parseArgs(args: string[]): { base: string; listOnly: boolean } | { error: string } {
+  let base = 'main';
+  let listOnly = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--list') listOnly = true;
+    else if (args[i] === '--base' && args[i + 1] && !args[i + 1].startsWith('--')) base = args[++i];
+    else return { error: args[i] === '--base' ? '--base 뒤에 비교할 갈래가 없어요' : `모르는 인자: ${args[i]}` };
+  }
+  return { base, listOnly };
+}
+
 function main(): void {
-  const args = process.argv.slice(2);
-  const i = args.indexOf('--base');
-  const base = i >= 0 ? args[i + 1] : 'main';
-  const listOnly = args.includes('--list');
+  const parsed = parseArgs(process.argv.slice(2));
+  if ('error' in parsed) {
+    console.error(`test:changed: ${parsed.error}. 시험을 돌리지 않았어요.
+${USAGE}`);
+    process.exitCode = 1;
+    return;
+  }
+  const { base, listOnly } = parsed;
   const changed = changedFiles(base);
   let plan: Plan;
   if (!changed) plan = { all: `git에서 ${base}과(와) 비교하지 못해서`, tests: [], why: [] };

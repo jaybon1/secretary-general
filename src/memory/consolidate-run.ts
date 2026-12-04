@@ -162,7 +162,7 @@ export async function runConsolidate(
 /**
  * The topic summaries in a run of their own, only when a topic is due (topicLines): the main run's long context made
  * each summary step cost as much as half the run (2026-11-22 measure), and most runs have no topic due. Returns the
- * report's lines for it ('' when no topic was due). Also run alone by the evaluation (memory-eval --summary-from).
+ * report's lines for it ('' when no topic was due).
  */
 export async function runTopicSummaryStep(store: Store, run: (promptFile: string, w: StaffConfig) => Promise<string>, w = staff()): Promise<string> {
   if (!topicLines(store).some((l) => SUMMARY_DUE.test(l))) return '';

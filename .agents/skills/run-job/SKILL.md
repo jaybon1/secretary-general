@@ -12,7 +12,7 @@ description: 비싼 작업(긴 문서나 파일 여러 개를 읽고 정리하�
 - 일마다 그 `output/research/<날짜-일>/`을 쓰고, 보고서는 남기되 받아 온 큰 재료는 다 쓰면 지운다.
 - 업무 세션이 못 해서 비서가 대신 하는 시험·처리의 출력도 이 폴더에 둔다.
 - 공간 규칙이 필요하면 `-Folder <공간>`을 준다(다른 CLI는 `AGENTS.md`만 읽고 `.claude/`의 역할·권한·스킬은 못 읽는다). 비서 폴더는 `-Folder`로 주지 않는다. 비서 폴더에서 돌리면 비서 규칙(개인정보 포함)과 훅이 따라붙어 토큰이 더 들기 때문이다.
-- 비서 자신의 코드 일은 비서가 `bin/run-job-worktree.ps1 add <날짜-일> <브랜치>`로 그 연구 폴더 안에 작업 사본(`wt`, `node_modules`는 원본으로 가는 정션)을 만들어 맡기고, 합친 뒤 `bin/run-job-worktree.ps1 remove <날짜-일>`로 지운다(지시 양식과 까닭은 `delegate` 스킬의 `references/who-and-brief.md`).
+- 비서 자신의 코드 일은 비서가 `bin/run-job-worktree.ps1 add <날짜-일> <브랜치>`로 그 연구 폴더 안에 작업 사본(`wt`, `node_modules`는 원본으로 가는 정션)을 만들어 맡기고, 합친 뒤 `bin/run-job-worktree.ps1 remove <날짜-일>`로 지운다(서브에이전트에 맡길 때도 같다. 지시에 넣는 줄과 까닭은 `delegate` 스킬의 `references/code-work.md`).
 
 ## 지시
 - 지시는 `delegate` 스킬의 지시 양식(`references/who-and-brief.md`)으로 쓴다: 의도(사용자가 왜 이 일을 하려는지, 결과를 어디에 쓰려는지)·범위 밖·사용자 원문 항목과, 보고의 "묻지 않고 대신 정한 것·가정" 항목을 넣는다. 결과를 맞게 가져오려면 받는 쪽이 왜 하는 일인지 알아야 하기 때문이다.
@@ -40,6 +40,6 @@ description: 비싼 작업(긴 문서나 파일 여러 개를 읽고 정리하�
 ## 기억 읽기 도구
 - 개인정보를 넣어도 되는 Claude Code 공급자(`providers.json`의 `personalDataAllowed`가 `true`, 처음엔 구독)로 도는 업무 세션과 run-job에는 비서 기억 읽기 도구(`recall`·`search_log`만, 쓰기 도구 없음)가 스크립트에서 붙는다. 프로필 자동 주입은 없다.
 - 그 값이 `true`가 아닌 공급자(외부 게이트웨이, 무료 플랜, 값이 없는 공급자)에는 개인 기억이 믿기 어려운 곳으로 나가지 않게 붙이지 않는다. 다른 회사 CLI(Antigravity 등)는 값이 `true`여도 붙지 않는다(실행마다 MCP를 붙이는 옵션이 없다).
-- 값이 `true`가 아닌 Claude Code 공급자의 run-job을 `-Folder` 없이 돌릴 때는 `-ReadDir <그 일의 결과 폴더>`(`output\research\<YYYYMMDD>-<일이름>`)를 꼭 준다(없으면 멈춘다). 그 run-job은 결과 폴더, 작업 폴더의 AGENTS.md, 공통 스킬 폴더(`workspaces\_skills`)만 읽는다(`-Folder`로 준 공간이면 그 공간 전체. 업무 세션과 같은 폴더 훅이 막는다). 일에 필요한 파일은 비서가 그 결과 폴더 안에 넣어 둔다.
+- 값이 `true`가 아닌 Claude Code·Codex 공급자의 run-job을 `-Folder` 없이 돌릴 때는 `-ReadDir <그 일의 결과 폴더>`(`output\research\<YYYYMMDD>-<일이름>`)를 꼭 준다(없으면 멈춘다). 그 run-job은 결과 폴더, 작업 폴더의 AGENTS.md, 공통 스킬 폴더(`workspaces\_skills`)만 읽는다(`-Folder`로 준 공간이면 그 공간 전체. Claude Code는 업무 세션과 같은 폴더 훅이, Codex는 Windows MXC 샌드박스의 권한 프로필이 막는다). 일에 필요한 파일은 비서가 그 결과 폴더 안에 넣어 둔다. Copilot처럼 읽기를 막을 방법이 없는 다른 회사 CLI는 그 공급자로 처음 보낼 때 사용자와 막을 방법을 정한다.
 - 값이 `true`가 아닌 공급자면(다른 회사 CLI 포함) run-job이 지시와 거기 적힌 TASK.md에서 사용자 호칭·기억/대화 번호·다른 작업 공간 이름을 찾아 돌리지 않고 멈춘다. 걸린 줄을 업무에 필요한 말로 고쳐 쓰고 다시 돌린다.
-- 지시에는 그 작업에 필요한 기억 몇 줄만 직접 적는다. 기억 읽기 도구가 있는 쪽은 더 필요하면 스스로 `recall`로 찾는다.
+- 기억 읽기 도구가 있는 쪽은 지시에 적은 기억 몇 줄(AGENTS.md "일 맡기기") 밖에 더 필요하면 스스로 `recall`로 찾는다.

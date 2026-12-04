@@ -1,5 +1,5 @@
 ﻿# 읽기 전용: 살아 있는 업무 세션(claude.exe --session-id), PowerShell 프로세스(run-job), Secretary* 예약 작업을 JSON 한 덩어리로 낸다.
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
+. "$PSScriptRoot\..\..\scripts\lib\utf8-console.ps1"
 $ErrorActionPreference = 'Stop'
 function Iso($d) { if ($d -and $d.Year -gt 2001) { $d.ToUniversalTime().ToString('o') } else { $null } }
 $sessions = @(Get-CimInstance Win32_Process -Filter "Name='claude.exe'" | ForEach-Object {

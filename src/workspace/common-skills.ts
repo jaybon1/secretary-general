@@ -123,12 +123,6 @@ function readRawList(folder: string): string[] | null | 'bad' {
   }
 }
 
-/** The names a folder lists; null when it has no list (nothing to link), 'bad' when the file cannot be read. */
-export function readCommonSkills(folder: string): string[] | null | 'bad' {
-  const raw = readRawList(folder);
-  return raw === null || raw === 'bad' ? raw : [...new Set(raw)].sort();
-}
-
 interface AgyEntry {
   path?: string;
   include_only?: string[];

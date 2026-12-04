@@ -195,7 +195,7 @@ export const MEMORY_READ_RULE =
 
 /** A background command left running keeps the session listed as busy, so the secretary's watch sees the finish late. */
 export const BACKGROUND_STOP_RULE =
-  '- 업무를 끝내기 전에 뒤에서 도는 명령을 끝내거나 멈춘다(TaskStop). 남으면 비서가 완료를 늦게 알게 된다.';
+  '- 업무를 끝내기 전에(마지막 보고를 쓰기 전에) 뒤에서 도는 명령과 Monitor를 모두 끝내거나 멈춘다(TaskStop). 남으면 비서가 완료를 늦게 알게 되고, 끝난 뒤 그 알림에 다시 깨어 한 번 더 답하게 된다.';
 
 /** Adapted from Anthropic's AI-native SDLC playbook (plan mode → plan.md, approved before any change). */
 export const PLAN_FIRST_RULE =

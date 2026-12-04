@@ -30,6 +30,9 @@ param(
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+# run-job 안에서 띄워도 업무 세션이 run-job·그 run-job의 업무로 읽히지 않게, run-job.ps1이 넣는 두 환경변수를 지운다
+# (바깥 일 훅 src/outward-gate/gate.ts가 이 값으로 run-job과 그 업무를 가린다). 이미 떠 있는 백그라운드 서비스가 가진 값은 worker-lib.ps1이 설정의 env로 비운다.
+Remove-Item Env:SECRETARY_RUN_JOB, Env:SECRETARY_OUTWARD_WORK -ErrorAction SilentlyContinue
 
 # 실제 일은 worker-lib.ps1에 있다(진입점만 이 파일, 권한 허용 목록이 스크립트 이름으로 구분한다).
 . "$PSScriptRoot\worker-lib.ps1"

@@ -10,7 +10,7 @@
 | 네이버 계열 전반(Claude in Chrome) | 확장이 열지 않음 | 사이트 차단이 아니라 확장 자체 제한. Ego Lite나 m. 주소로 | 날짜 확인 안 됨 |
 | 알림 권한 창이 뜨는 사이트 | 권한 창 때문에 진행 멈춤 | 조사 순서 맨 뒤로. 멈추면 WebFetch로 대신 읽고 보고서에 "원문 미저장" 표시 | 날짜 확인 안 됨 |
 | 네이버 블로그(데스크톱) | 200인데 본문 없음(2,852B, iframe 1개) | `m.blog.naver.com` 25,719B. RSS `rss.blog.naver.com/<id>.xml`도 됨 | 2026-11-02, `run.ps1 fetch --variants` |
-| Reddit 서브레딧 페이지 | 지문 없는 요청 403 "Blocked" | `.rss` 피드(크롬 지문으로 200) | 2026-11-02, `run.ps1 fetch` |
+| Reddit 서브레딧 페이지 | 지문 없는 요청 403 "Blocked", 2026-11-23부터 `.rss`·`.json`도 막힘 | Arctic Shift(`references/public-routes.md`). 2026-11-02에는 `.rss` 피드가 크롬 지문으로 200 | 2026-11-02·11-23, `run.ps1 fetch` |
 | Pexels 검색·항목 페이지 | 브라우저 없이(curl_cffi chrome) 받으면 403 CHALLENGE(Cloudflare) | Ego Lite로 검색 주소 직행 18회 + 항목 페이지 21개, 막힘 없음 | 2026-11-15, 한 Space에서 연달아 1회 |
 | e뮤지엄(emuseum.go.kr)·공유마당(gongu.copyright.or.kr) 검색 | 검색 결과 주소로 바로 가면 오류 페이지·"콘텐츠 준비중" | 홈 → 검색창 입력 → Enter | 2026-11-15, 1회 |
 

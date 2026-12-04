@@ -1,6 +1,7 @@
 ﻿# 화면 오른쪽 아래에 Windows 알림을 띄운다. 창 없이 뜨는 비서 서버가 켜졌는지 알 수 있게 한다.
 # 설치 없이 Windows 알림 기능(WinRT)을 쓰고, 보내는 앱 이름은 Windows PowerShell로 나온다.
 # 예: powershell -NoProfile -File scripts/remote-server/windows-toast.ps1 -Title '비서-<x>' -Text '켜는 중이에요.'
+# utf8-console: not needed (알림만 띄우고, 내보내거나 잡아 읽는 글이 없다)
 
 param(
   [Parameter(Mandatory)] [string]$Title,

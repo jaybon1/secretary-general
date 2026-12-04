@@ -10,9 +10,9 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { usageDir, readUsage, refreshFile, failureWait, currentProvider, unattachedAccount, onSubscription, readOverrideUntil, guardOff } from './usage-file.mjs';
+import { usageDir, readUsage, refreshFile, failureWait, currentProvider, unattachedAccount, onSubscription, guardHit } from './usage-file.mjs';
 
-// 기준 SECRETARY_USAGE_GUARD_PCT.
+// 기준 SECRETARY_USAGE_GUARD_PCT(알림 글용. 막을지는 guardHit이 같은 변수로 정한다).
 const limit = Number(process.env.SECRETARY_USAGE_GUARD_PCT ?? 90);
 const REFRESH_AFTER = 5 * 60 * 1000;
 const WRAP_UP_TOOLS = /^(Read|Write|Edit|Glob|Grep|SendMessage|mcp__secretary__(remember|update_work|get_work|list_works))$/;
@@ -20,7 +20,7 @@ const WRAP_UP_TOOLS = /^(Read|Write|Edit|Glob|Grep|SendMessage|mcp__secretary__(
 let input = {}, state = null;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch {}
 // 사용량 폴더(~/.secretary/usage)의 이 계정 기록.
-// 비서에 붙이지 않은 계정으로 연 세션(usage-files.ts UNATTACHED_PROVIDER)은 읽을 기록도 조회할 방법도 없으니 막지도 갱신하지도 않는다.
+// 비서에 붙이지 않은 계정으로 연 세션(usage-files.ts NOT_ADDED_PROVIDER)은 읽을 기록도 조회할 방법도 없으니 막지도 갱신하지도 않는다.
 let unattached = false;
 try { unattached = unattachedAccount(); } catch {}
 try { if (!unattached) state = readUsage(currentProvider()); } catch {}
@@ -29,19 +29,12 @@ const now = Date.now();
 const subscribed = onSubscription() && !unattached;
 if (subscribed) refreshIfStale();
 
-// 사용자가 "90퍼센트를 초과하더라도 진행"이라고 하면 프롬프트 훅(src/usage/usage-guard-override.ts)이 문구에 적힌 계정(없으면 이 대화의 계정)만 초기화 시각까지 풀어 둔다
-// (usage-guard-override-subscription-<계정>.json, 2026-11-09까지는 옛 폴더의 guard-override-…json도 초기화 시각까지 읽고 지난 것은 지운다).
-// 계정 키가 없던 옛 guard-override.json은 모든 계정을 함께 풀었으므로 읽지 않는다.
-let overrideUntil = 0;
-try { overrideUntil = readOverrideUntil(currentProvider(), usageDir, {}, now); } catch {}
-
-// 주간 한도도 같은 기준으로 본다. 풀어 두기(override)는 어느 쪽으로 걸렸든 5시간 창 초기화까지만 간다.
-const over = (pct, resetsAt) => pct >= limit && !(resetsAt && now >= Date.parse(resetsAt));
-const hit = !subscribed || !state || guardOff()
-  || now < overrideUntil || now - Date.parse(state.updated_at) >= 30 * 60 * 1000 ? null
-  : over(state.week_pct ?? 0, state.week_resets_at) ? { label: '주간', pct: state.week_pct, resetsAt: state.week_resets_at }
-  : over(state.five_hour_pct, state.resets_at) ? { label: '5시간', pct: state.five_hour_pct, resetsAt: state.resets_at }
-  : null;
+// 막을지는 src/usage/usage-files.ts guardHit 한 곳이 정한다(비서 깨우기도 같은 판정을 쓴다): 구독 로그인, 끄기 파일 없음, 풀어 두기 전,
+// 30분 안의 기록, 주간 또는 5시간이 기준 이상이고 초기화 전. 풀어 두기(override)는 사용자가 "90퍼센트를 초과하더라도 진행"이라고 하면
+// 프롬프트 훅(src/usage/usage-guard-override.ts)이 문구에 적힌 계정(없으면 이 대화의 계정)만 초기화 시각까지 적어 둔 파일
+// (usage-guard-override-subscription-<계정>.json)이다. 계정 키가 없던 옛 guard-override.json은 모든 계정을 함께 풀었으므로 읽지 않는다.
+let hit = null;
+try { if (subscribed) hit = guardHit(currentProvider(), { now }); } catch {}
 
 if (hit && !WRAP_UP_TOOLS.test(input.tool_name ?? '')) {
   const reset = hit.resetsAt

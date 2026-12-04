@@ -44,11 +44,12 @@ export const CANDIDATE_KINDS = MEMORY_KINDS.filter((k) => k !== 'summary') as Ex
 export const NEARBY_MAX = 5;
 export const LATER_MARK = '(이 후보보다 나중에 말해짐)';
 /**
- * How long the consolidation waits for a semantic-search server that does not answer before it stops the run (C9): the
- * longest any search waits (semantic-search/client.ts QUEUE_MAX_MS, the user's call 2026-11-24: every caller waits at
- * most 150 s). The real failure log (secretary.db.semantic-search-server-failures.log, 2026-11-02 and 11-09) shows a
- * crashed server answering again 3 and 7 seconds later; a server whose model files are fetched again takes about a minute
- * more (outage.ts CAUSE_GUIDE). 150 s still covers both. Each search itself waits by the line (queueWaitMs).
+ * How long the consolidation waits for the semantic-search server to come back after a search got no answer, before it
+ * stops the run (C9): QUEUE_MAX_MS (150 s). A search on a server that is up waits for its answer however long the line is
+ * (semantic-search/client.ts semanticClient), so a miss here means the server is down or gone. The real failure log
+ * (secretary.db.semantic-search-server-failures.log, 2026-11-02 and 11-09) shows a crashed server answering again 3 and 7
+ * seconds later; a server whose model files are fetched again takes about a minute more (outage.ts CAUSE_GUIDE). 150 s
+ * covers both.
  */
 export const SEMANTIC_WAIT_MS = QUEUE_MAX_MS;
 const SEMANTIC_POLL_MS = 5_000;

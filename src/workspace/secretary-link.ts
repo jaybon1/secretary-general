@@ -183,11 +183,3 @@ export function linkedFolders(dbPath: string, root: string): string[] {
   const seen = new Set<string>();
   return folders.filter((f) => fs.existsSync(f) && fs.statSync(f).isDirectory() && !seen.has(norm(f)) && !!seen.add(norm(f)));
 }
-
-/** Each linked folder whose link is not right, with why. */
-export function linkProblems(dbPath: string, root: string): { folder: string; problem: string }[] {
-  return linkedFolders(dbPath, root).flatMap((folder) => {
-    const problem = linkProblem(folder, root);
-    return problem ? [{ folder, problem }] : [];
-  });
-}

@@ -12,7 +12,7 @@
  * it stays up as long as the server does and stops with it. Without the server, the
  * first caller on the secretary's side (allowServerStart) starts it in the background, and
  * it exits after SECRETARY_SEMANTIC_SEARCH_IDLE_MIN minutes without requests. Callers wait
- * for it (semanticClient: START_WAIT_MS to come up, SEARCH_TIMEOUT_MS and more for each search ahead in its line to answer: queueWaitMs) rather
+ * for it (semanticClient: START_WAIT_MS to come up; once it is up, until it answers, as long as it stays up) rather
  * than fall back to word search at once.
  *
  * The server owns the vectors: before each search it embeds any memory that has
@@ -159,8 +159,6 @@ let startAllowed = false;
 export function allowServerStart(on = true): void {
   startAllowed = on;
 }
-export const serverStartAllowed = () => startAllowed;
-/** The base wait for an answer from a server that is up, before the searches ahead of it in its line add theirs (queueWaitMs). */
 /** How long one search waits for a server that is up (every feature but the consolidation's, which waits on its own). */
 export const SEARCH_TIMEOUT_MS = 30_000;
 /** How long a feature waits for a server that is gone or still loading (the secretary's side starts it at once). */
@@ -216,6 +214,12 @@ export function ensureServer(now = Date.now(), start: (refetch: boolean) => numb
 
 const firstLine = (s: string) => s.split(/\r?\n/)[0].slice(0, 120);
 
+/** Whether the server on `port` is still the live one (its state file names that port and its process is there). */
+function serverUp(port: number): boolean {
+  const s = readState();
+  return !!s && s.port === port && pidAlive(s.pid);
+}
+
 /** Why a status that is not 'ready' gives no semantic results, as the miss record says it. */
 const STATUS_MISS: Record<Exclude<ServerStatus, 'ready' | 'off'>, string> = {
   started: '서버가 꺼져 있어 지금 띄움',
@@ -253,12 +257,15 @@ export interface MissInfo {
   queue: boolean;
   /** Searches waiting in the server's line when the wait ended (when the server said). */
   waiting?: number;
+  /** The server was still up when the caller's own time ran out (the prompt hook's budget): it is not broken, only slow. */
+  alive?: boolean;
 }
 
 /**
- * How long one search waits for its answer (the user's calls, 2026-11-24): the base (SEARCH_TIMEOUT_MS) plus
- * QUEUE_STEP_MS for each search ahead of it in the server's line, at most QUEUE_MAX_MS. Several agents share one server,
- * and a 30-second limit that counted the time in line left later callers with word search only.
+ * One window of the wait for an answer (the user's calls, 2026-11-24): the base (SEARCH_TIMEOUT_MS) plus QUEUE_STEP_MS
+ * for each search ahead of it in the server's line, at most QUEUE_MAX_MS. Several agents share one server, and a
+ * 30-second limit that counted the time in line left later callers with word search only. Since 2026-12-04 (the user's
+ * call) a server that is still up is waited for window after window until it answers.
  */
 export const QUEUE_STEP_MS = 30_000;
 export const QUEUE_MAX_MS = 150_000;
@@ -333,14 +340,15 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
 
 /**
  * Client side. Waits up to `wait.waitMs` for a server that is gone (started at once when this process may: allowServerStart)
- * or still loading, then for its answer: `timeoutMs` plus QUEUE_STEP_MS for each search ahead of it in the server's line,
- * at most QUEUE_MAX_MS (queueWaitMs), and never past `wait.budgetMs`. When that runs out with the line still holding the
- * search back (heldByQueue), it waits once more by the same rule, on the same request, so it keeps its place in the
- * line instead of going to the back (the user's call, 2026-11-24: a search past 150 s for the line can be tried again);
- * then it hangs up, and the server passes the request over. Returns null (callers fall back to word search) when it never
- * answers: stopped for the user (no wait), still not up, too slow, an error. Each such miss is recorded with `feature`, the
- * caller's name, whether the line caused it and how long it was (misses.ts), and told to `onMiss`; semantic search turned
- * off by setting is no miss.
+ * or still loading, then for its answer, on the one request (it keeps its place in the server's line), in windows of
+ * `timeoutMs` plus QUEUE_STEP_MS for each search ahead of it (queueWaitMs). After each window it looks again: while the
+ * server is still up it waits another window (the user's call, 2026-12-04: several agents searching at once make it slow,
+ * not broken, so a search waits for its answer instead of falling back to word search or asking the user), until
+ * `wait.budgetMs` has no time left (the prompt hook, cut by its own time limit: the miss then says `alive`). A server that
+ * went down meanwhile ends the wait, and the request is hung up (the server passes it over). Returns null (callers fall
+ * back to word search) when it never answers: stopped for the user (no wait), still not up, gone, out of the caller's
+ * time, an error. Each such miss is recorded with `feature`, the caller's name, whether the line caused it and how long it
+ * was (misses.ts), and told to `onMiss`; semantic search turned off by setting is no miss.
  */
 export function semanticClient(timeoutMs: number, feature: string, onMiss?: (reason: string, info: MissInfo) => void, wait: WaitOptions = {}): SemanticSearch {
   const miss = (reason: string, info: MissInfo = { queue: false }) => {
@@ -370,14 +378,15 @@ export function semanticClient(timeoutMs: number, feature: string, onMiss?: (rea
       const waited = Date.now() - started;
       return miss(`${STATUS_MISS[status]}${waited >= 1000 ? `, ${Math.round(waited / 1000)}초 기다림` : ''}`);
     }
-    const budget = () => (wait.budgetMs ? Math.max(1000, wait.budgetMs()) : Infinity);
+    // What the caller may still spend: Infinity without a budget; the first window gets at least a second.
+    const left = () => (wait.budgetMs ? wait.budgetMs() : Infinity);
     const before = await queueStatus(port!);
     const id = crypto.randomUUID();
     const req = postSearch(port!, { query, ...opts, id });
-    let windowMs = Math.min(queueWaitMs(timeoutMs, before ? before.waiting + (before.busy ? 1 : 0) : 0), budget());
+    let windowMs = Math.min(queueWaitMs(timeoutMs, before ? before.waiting + (before.busy ? 1 : 0) : 0), Math.max(1000, left()));
     let waitedMs = 0;
     try {
-      for (let attempt = 1; ; attempt++) {
+      for (;;) {
         const r = await within(req.done, windowMs);
         if (r !== TIMED_OUT) {
           if (r.status !== 200) return miss(`오류(HTTP ${r.status})`);
@@ -388,17 +397,20 @@ export function semanticClient(timeoutMs: number, feature: string, onMiss?: (rea
         waitedMs += windowMs;
         const now = await queueStatus(port!, id);
         const queued = heldByQueue(now, timeoutMs);
-        if (queued && attempt === 1) {
-          // Once more on the same request (its place in the line kept), by the same rule, if the caller has the time.
-          const again = Math.min(queueWaitMs(timeoutMs, now!.me!.ahead), budget());
-          if (again >= Math.min(timeoutMs, QUEUE_MAX_MS)) {
-            windowMs = again;
-            continue;
-          }
+        const up = serverUp(port!);
+        const more = Math.min(queueWaitMs(timeoutMs, now?.me?.ahead ?? 0), left());
+        if (up && more >= 1000) {
+          // Another window on the same request (its place in the line kept): the server is up, only slow.
+          windowMs = more;
+          continue;
         }
         req.abort();
-        const info: MissInfo = { queue: queued, ...(now ? { waiting: now.waiting } : {}) };
-        return miss(queued ? `대기열 때문에 시간 초과(${Math.round(waitedMs / 1000)}초 기다림, 대기 ${now!.waiting}개)` : `시간 초과(${waitedMs}ms)`, info);
+        const info: MissInfo = { queue: queued, ...(now ? { waiting: now.waiting } : {}), ...(up ? { alive: true } : {}) };
+        const waited = `${Math.round(waitedMs / 1000)}초 기다림`;
+        return miss(
+          !up ? `기다리는 동안 서버가 꺼짐(${waited})` : queued ? `대기열 때문에 시간 초과(${waited}, 대기 ${now!.waiting}개)` : `시간 초과(${waited}, 서버는 살아 있음)`,
+          info,
+        );
       }
     } catch (err) {
       req.abort();

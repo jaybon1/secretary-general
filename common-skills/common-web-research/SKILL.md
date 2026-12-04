@@ -44,4 +44,4 @@ Ego Lite(`ego-browser` 명령)가 설치돼 있을 때 쓴다. 없으면 검색�
 - 구글 이미지(udm=2)·네이버 이미지 검색 결과 화면은 페이지를 연 같은 `ego-browser nodejs` 프로세스에서 찍으면(`page.screenshot()`·`Page.captureScreenshot`) 30~40초 뒤 시간 초과로 멈춘다(제목·본문 읽기는 된다). 그래서 "열기 프로세스 1번 + 찍기 프로세스 최대 3번"으로 나눈다. 찍기 프로세스는 `page.cdp("Page.bringToFront")` 뒤 `page.cdp("Page.captureScreenshot", {format:"jpeg", quality:92}, {timeout:25000})`를 부르고, 실패하면 프로세스를 끝내고 새로 띄워 다시 찍는다(보통 두 번째 프로세스에서 찍힌다). 로그인된 프로필이면 오른쪽 위 계정 머리글자 원이 찍히므로 쓰기 전에 흐린다.
   이유: 같은 프로세스에서 다시 시도하면 매번 멈춰 9쪽에 6분을 썼다(2026-11-15, 7쪽 모두 같은 꼴).
 - 위키미디어 원본을 연달아 받으면 429가 난다. 기다렸다 다시 받는다.
-- Reddit은 자동 수집하지 않는다(정책상 승인 없는 API·수집 금지, 브라우저 자동 조회 포함). 링크를 사람에게 넘겨 사람이 본다. 다시 넣으려면 API 승인부터 받는다.
+- Reddit은 `common-web-unblock`의 공개 경로대로 읽는다(글 찾기·본문은 Arctic Shift, 지금의 추천·댓글은 Ego Lite로 그 글만).

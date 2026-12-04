@@ -20,6 +20,7 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 // [늘 남김] 없으면 놓치는 실수: 실제 MCP 서버에서 기억 저장 → 찾기 → 바꾸기가 끊겨, 비서가 기억을 남기거나 꺼내지 못한다(기억 핵심 경로).
 test('MCP server: remember → recall → supersede → stats over stdio', async () => {
   const workspaces = tempDir();
+  const answers = tempDir();
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(
     new StdioClientTransport({
@@ -29,6 +30,7 @@ test('MCP server: remember → recall → supersede → stats over stdio', async
         ...(process.env as Record<string, string>),
         SECRETARY_DB: path.join(tempDir(), 'mcp.db'),
         SECRETARY_WORKSPACE_ROOT: workspaces,
+        SECRETARY_ANSWERS_DIR: answers,
       },
     }),
   );
@@ -43,11 +45,22 @@ test('MCP server: remember → recall → supersede → stats over stdio', async
     ].sort());
     // 없으면 놓치는 실수: 마감 도구의 필드 스키마가 MCP를 거치며 깨져 비서가 검사 결과를 받지 못한다(칸이 틀리면 서버가 거절한다).
     if (composeOn()) {
-      const passed = text(await client.callTool({ name: 'compose_answer', arguments: { conclusion: '다 됐어요.', next: 'none', review: { answers_question: { ok: true, why: '바로 답함' } }, support: ['s1.1.2'], sections: [{ blocks: [{ list: ['하나', { text: '둘', sure: 'guess', no_source: '써 봐야 앎' }] }] }] } }));
+      // The fields come from the answer file (the tool takes its path only): broken JSON tells its line, a wrong shape its field.
+      const file = path.join(answers, 'cli-answer.json');
+      const call = async () => client.callTool({ name: 'compose_answer', arguments: { file } });
+      fs.writeFileSync(file, '{\n  "conclusion": "다 됐어요."\n  "next": "none"\n}');
+      const broken = await call();
+      assert.equal(broken.isError, true);
+      assert.match(text(broken), /JSON이 깨졌다\(3줄/);
+      fs.writeFileSync(file, JSON.stringify({ next: 'none' }));
+      assert.match(text(await call()), /conclusion:/);
+      fs.writeFileSync(file, JSON.stringify({ conclusion: '다 됐어요.', next: 'none', review: { answers_question: { ok: true, why: '바로 답함' } }, support: ['s1.1.2'], sections: [{ blocks: [{ list: ['하나', { text: '둘', sure: 'guess', no_source: '써 봐야 앎' }] }] }] }));
+      const passed = text(await call());
       assert.match(passed, /통과 #\d+[^]*재검토/);
       assert.doesNotMatch(passed, /\*\*다 됐어요\.\*\*/, 'no draft');
-      const bad = await client.callTool({ name: 'compose_answer', arguments: { next: 'none' } });
-      assert.equal(bad.isError, true);
+      // Only a file in the answers folder.
+      const away = await client.callTool({ name: 'compose_answer', arguments: { file: path.join(workspaces, 'a.json') } });
+      assert.match(text(away), /답 파일은 /);
     }
 
     const r1 = text(await client.callTool({ name: 'remember', arguments: { kind: 'preference', content: '회의는 오전 10시 이후를 선호한다.' } }));
@@ -120,6 +133,8 @@ test('MCP server: remember → recall → supersede → stats over stdio', async
       await client.callTool({ name: 'create_work', arguments: { workspace_id: 2, name: 'landing', title: '랜딩', goal: 'g', done_criteria: ['x'], proof: ['p'] } }),
     );
     assert.match(onTeam, /업무 #3 준비됨 — 공간 #2 웹페이지 제작팀/);
+    // 없으면 놓치는 실수: 비서가 지시서 대조를 따로 부르는 것을 잊어 빠진 결정·빈 의도 칸을 모른 채 업무 세션을 띄운다.
+    assert.match(onTeam, /--- 지시서 대조 \(delegate-check brief\) ---\n지시서 칸 빠짐: 의도/);
     assert.match(text(await client.callTool({ name: 'list_workspaces', arguments: {} })), /공간 #2 \[팀: developer\] 웹페이지 제작팀 · 업무 1건/);
 
     for (const args of [
@@ -134,6 +149,14 @@ test('MCP server: remember → recall → supersede → stats over stdio', async
     await client.callTool({ name: 'update_work', arguments: { id: 3, status: '진행', session_ref: 'local_x' } });
     assert.match(text(await client.callTool({ name: 'list_works', arguments: { status: '진행' } })), /업무 #3 \[진행\] 랜딩 — 업무 세션 · 웹페이지 제작팀\(팀\)/);
     assert.match(text(await client.callTool({ name: 'get_work', arguments: { id: 3 } })), /이력\(최근 2개\):[\s\S]*REPORT\.md 아직 없음/);
+    // 없으면 놓치는 실수: 비서가 보고 대조를 따로 부르는 것을 잊어 "지웠다"는 보고를 그 자리를 보지 않고 전한다.
+    const teamDir = /공간 폴더\(세션 cwd\): (.+)/.exec(onTeam)![1].trim();
+    const outDir = path.join(teamDir, /업무 폴더: (\S+)\/ \(/.exec(onTeam)![1]);
+    fs.mkdirSync(path.join(outDir, 'scratch'), { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'REPORT.md'), `# 보고\n임시 폴더는 지웠다: ${path.join(outDir, 'scratch')}\n`);
+    const done = text(await client.callTool({ name: 'get_work', arguments: { id: 3 } }));
+    assert.match(done, /--- 보고 대조 \(delegate-check report\) ---\n보고 대조:[\s\S]*실제로 있음: /);
+    fs.rmSync(path.join(outDir, 'REPORT.md'));
     // 없으면 놓치는 실수: 비서가 보고를 확인한 근거 없이 업무를 완료로 닫는다.
     const bare = await client.callTool({ name: 'update_work', arguments: { id: 3, status: '완료' } });
     assert.equal(bare.isError, true);
@@ -388,7 +411,7 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
     assert.match(report.text, new RegExp(`대화에 나온 할 일 판단\\(정리 담당, 닫지 않음[^\\n]*\\): 끝났을 듯 1 · 조건 채워졌을 듯 1 · 그대로 0 · 쓸모없을 듯 0\\n- #${textTodo} 조건 채워졌을 듯\\(대화 #4\\): 로고 파일을 받으면[^\\n]* — 로고를 넣었다는 대화 #4\\n- #\\d+ 끝났을 듯\\(대화 #3\\): 색 질문에[^\\n]*\\n\\n검수\\(다른 Haiku, 읽기만\\): \\d+번[^\\n]* · 실패 \\d+번`));
     // 없으면 놓치는 실수: 검수 담당을 못 띄우면(여기서는 테스트의 모델 호출 막음) 정리가 멈추거나 실패가 보고에서 빠진다.
     assert.match(report.text, /검수 실패\(배치 #\d+~#\d+\): 테스트 중에는/);
-    assert.equal(s.getCloseKind(bulbs), 'done', 'a to-do the run ended is closed as done');
+    assert.equal((s.db.prepare('SELECT kind FROM action_closes WHERE memory_id = ?').get(bulbs) as { kind: string } | undefined)?.kind, 'done', 'a to-do the run ended is closed as done');
     assert.equal(s.getMemory(textTodo)?.valid_to, null, 'the run only judges a to-do the talk named');
     assert.deepEqual([s.getAction(textTodo)?.state, s.getAction(textTodo)?.marked_by, s.getAction(textTodo)?.marked_log_id], ['maybe_met', 'consolidation', 4], 'marked for the secretary\'s to-do notice');
     const saved = s.liveActions().find((a) => a.content === '색 질문에 답을 받으면 색을 바꾼다');
@@ -400,8 +423,8 @@ test('MCP server: get_unconsolidated_log hands out whole messages, a long one pa
 });
 
 // 없으면 놓치는 실수: 큰 배치(설정 batchTokens)가 도구 답 하나로 나가 Claude Code가 그 답을 정리 담당이 못 읽는 파일로 돌리거나, 이어지는 쪽을
-// 같은 줄부터 다시 주거나, 배치마다 compact하는 정리에서 mark_consolidated가 턴을 끝내라고 말하지 않아 compact가 한 번도 돌지 않는다.
-test('MCP server: a batch bigger than a page comes in pages up to its size, and a compacting run is told to end its turn after the mark', async () => {
+// 같은 줄부터 다시 주거나, mark_consolidated 뒤 다음 배치를 받으라고 말하지 않는다.
+test('MCP server: a batch bigger than a page comes in pages up to its size, and the mark says to take the next batch', async () => {
   const db = path.join(tempDir(), 'pages.db');
   const s = testStore(db);
   s.appendLog(
@@ -412,7 +435,7 @@ test('MCP server: a batch bigger than a page comes in pages up to its size, and 
     new StdioClientTransport({
       command: process.execPath,
       args: [path.join(PROJECT_ROOT, 'src', 'mcp', 'server.ts'), '--staff', 'memory-consolidation'],
-      env: { ...(process.env as Record<string, string>), SECRETARY_DB: db, SECRETARY_SEMANTIC_SEARCH: 'off', SECRETARY_CONSOLIDATE_REVIEW: 'off', SECRETARY_CONSOLIDATE_BATCH_TOKENS: '20000', SECRETARY_CONSOLIDATE_COMPACT: 'focused' },
+      env: { ...(process.env as Record<string, string>), SECRETARY_DB: db, SECRETARY_SEMANTIC_SEARCH: 'off', SECRETARY_CONSOLIDATE_REVIEW: 'off', SECRETARY_CONSOLIDATE_BATCH_TOKENS: '20000' },
     }),
   );
   const next = async () => text(await client.callTool({ name: 'get_unconsolidated_log', arguments: {} }));
@@ -426,7 +449,7 @@ test('MCP server: a batch bigger than a page comes in pages up to its size, and 
     assert.match(r, /through_log_id=2 · 남은 미정리 2건[\s\S]*list_decisions에 적고/);
     await client.callTool({ name: 'list_decisions', arguments: { decisions: [] } });
     const marked = text(await client.callTool({ name: 'mark_consolidated', arguments: { through_log_id: 2 } }));
-    assert.match(marked, /log #2까지 정리 완료로 기록 · 이번 정리에 남은 대화 2건 · 여기서 턴을 끝낸다: 답에 "\[배치 끝\]"/);
+    assert.match(marked, /log #2까지 정리 완료로 기록 · 이번 정리에 남은 대화 2건 → get_unconsolidated_log로 다음 배치를 받는다$/);
     assert.match(await next(), /\[log #3 [\s\S]*through_log_id=3/);
   } finally {
     await client.close();

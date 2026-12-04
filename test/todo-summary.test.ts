@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { updateOpenQuestions } from '../src/store/open-questions.ts';
+import { updateOpenQuestions, writeOpenQuestionState } from '../src/store/open-questions.ts';
 import { buildSummary, dueNotice, renderSummary, todoNotice } from '../src/todo-summary/todo-summary.ts';
 import { addLocalDays } from '../src/store/store.ts';
 import { formatLocal } from '../src/core/kst-time.ts';
@@ -125,11 +125,13 @@ test('secretary to-dos: a review date when nothing else brings them back, its no
   const again = dueNotice(s, 'sess', undefined, later);
   assert.match(again, new RegExp(`미처리 3개\\(#${text} #${bare} #${both}\\)`));
   assert.doesNotMatch(again, /점검: 채워진 듯/);
+  // With the turn block each unhandled mark is an item of its list (with what to do with it): no "미처리" line.
+  assert.equal(dueNotice(s, 'sess', undefined, later, undefined, true), '');
   // A new review date turns its notice off; a closed to-do leaves the line.
   s.setAction(text, { review: '2099-12-31', by: 't' });
   s.forget(both, '썼음', { kind: 'done', by: 't' });
   assert.match(dueNotice(s, 'sess', undefined, later), new RegExp(`미처리 1개\\(#${bare}\\)`));
-  assert.equal(s.getCloseKind(both), 'done');
+  assert.equal((s.db.prepare('SELECT kind FROM action_closes WHERE memory_id = ?').get(both) as { kind: string } | undefined)?.kind, 'done');
   s.forget(bare, '정리함');
   assert.equal(dueNotice(s, 'sess', undefined, later), '');
   assert.deepEqual(s.closedActionCounts(), { counts: { done: 1, dropped: 0, merged: 0, wrong: 0, none: 1 }, without: [bare] });
@@ -163,4 +165,18 @@ test('the session-start main agenda marks a line idle two weeks', () => {
   const lines = mainAgendaBlock(s).split('\n');
   assert.ok(lines.some((l) => l.includes(`[#${idle.id}]`) && l.endsWith(STALE_MARK)), lines.join('\n'));
   assert.ok(lines.some((l) => l.includes(`[#${fresh.id}]`) && !l.includes(STALE_MARK)), lines.join('\n'));
+});
+
+// 없으면 놓치는 실수: 턴 블록이 나가는 질문에 할 일 요약 블록이 턴 블록의 열린 질문을 또 싣고, 남은 질문 하나만 바뀌어도 요약을 통째로
+// 다시 붙인다. 거꾸로 턴 블록이 없는 질문(마감 도구 기능을 끈 설치)에서 남은 질문이 빠진다.
+test('the to-do notice leaves the open questions to the turn block when one goes out, and keeps them without it', () => {
+  const s = tempStore();
+  const at = new Date().toISOString();
+  writeOpenQuestionState(s, { lastLogId: 0, open: ['A'], defs: { A: { text: 'A. 알림 시각을 바꿀까요?', session: 's', at, name: '알림 시각' } } });
+  assert.match(todoNotice(s, 'plain'), /남은 질문[\s\S]*A\(알림 시각\)/);
+  assert.match(todoNotice(s, 'plain'), /마감 도구를 쓸 수 없으니/, 'without the turn block the file head says how to attach it');
+  const first = todoNotice(s, 'turn', {}, undefined, false, true);
+  assert.doesNotMatch(first, /남은 질문|마감 도구를 쓸 수 없으니/);
+  writeOpenQuestionState(s, { lastLogId: 0, open: ['A', 'B'], defs: { A: { text: 'A. 알림 시각을 바꿀까요?', session: 's', at, name: '알림 시각' }, B: { text: 'B. 색을 바꿀까요?', session: 's', at } } });
+  assert.match(todoNotice(s, 'turn', {}, undefined, false, true), /^<secretary-todo>할 일 요약: 앞과 같음\.<\/secretary-todo>$/, 'a new question alone is not a new summary');
 });

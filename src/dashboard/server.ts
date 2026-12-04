@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Share } from './share.ts';
+import { esc, Share } from './share.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -55,7 +55,6 @@ function sameSiteJson(req: IncomingMessage): boolean {
   }
 }
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 export function pageHtml(refreshSec: number, shareNames: string[]): string {
   const links = shareNames.map((n) => `<a href="/share/${encodeURIComponent(n)}/">${esc(n)}</a>`).join('') || '<span class="empty">없음</span>';

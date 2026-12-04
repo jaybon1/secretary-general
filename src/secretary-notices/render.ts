@@ -38,8 +38,6 @@ const SHOWN_ELSEWHERE = new Set<string>([NOTICE_SOURCE.memoryConsolidation]);
 /** What the secretary does with a row of this source, '' when its body says it. */
 function sourceTodo(n: SecretaryNotice): string {
   switch (n.source) {
-    case NOTICE_SOURCE.jobStall:
-      return hookNoticeText(NOTICE_SOURCE.jobStall, 'notice');
     case NOTICE_SOURCE.dbBackup:
       return backupStaleTodo();
     case NOTICE_SOURCE.hookError:
@@ -68,7 +66,7 @@ function fullText(n: SecretaryNotice, woken: boolean): string {
   const todo = [
     n.kind === 'wake' ? hookNoticeText(NOTICE_FILE, woken ? 'woken' : 'wake-failed') : '',
     sourceTodo(n),
-    n.needs_ack ? hookNoticeText(NOTICE_FILE, 'ack').replaceAll('{id}', String(n.id)).replaceAll('{cli}', CLI.secretaryNotice) : '',
+    n.needs_ack ? hookNoticeText(NOTICE_FILE, 'ack').replaceAll('{id}', String(n.id)) : '',
   ].filter(Boolean);
   return [`[#${n.id} · ${formatLocal(n.created_at)} · ${n.source} · ${kindWords(n, woken)}] ${n.title}`, n.body.trim(), ...todo.map((t) => `→ ${t}`)].filter(Boolean).join('\n');
 }
@@ -112,7 +110,7 @@ export function secretaryNoticesContext(store: Store, sessionId: string | undefi
     if (rows.length > shown.length) parts.push(`(남은 ${rows.length - shown.length}개는 다음 질문에 붙는다. 지금 보려면 node src/cli.ts ${CLI.secretaryNotice} list --open)`);
   }
   if (waiting.length) {
-    parts.push(hookNoticeText(NOTICE_FILE, 'waiting').replaceAll('{cli}', CLI.secretaryNotice));
+    parts.push(hookNoticeText(NOTICE_FILE, 'waiting'));
     for (const n of waiting.slice(0, MAX_WAITING)) parts.push(`- #${n.id} ${n.title} (${formatLocal(n.created_at)}, ${n.source})`);
     if (waiting.length > MAX_WAITING) parts.push(`(그 밖에 ${waiting.length - MAX_WAITING}개: node src/cli.ts ${CLI.secretaryNotice} list --open)`);
   }

@@ -141,6 +141,12 @@ export function loginAccount(file: string): string | null {
 /** A subscription's server name after "비서-" (scripts/remote-server/remote-server.ps1 names the window the same way). */
 export const serverAccountPart = (provider: string): string => provider.replace(/^subscription-/, '');
 
+/** A provider's server name as the app lists it: account a's is 비서, another's 비서-<x> (scripts/remote-server/server-lib.ps1 Get-ServerName). */
+export const serverName = (provider: string): string => (provider === 'subscription' ? '비서' : `비서-${serverAccountPart(provider)}`);
+
+/** A provider's server log folder in the records folder: server-a for account a, else server-<x> (server-lib.ps1 Get-ServerLogDir). */
+export const serverLogFolder = (provider: string): string => `server-${provider === 'subscription' ? 'a' : serverAccountPart(provider)}`;
+
 /** The account's id in a login file (oauthAccount.accountUuid), or null. */
 export function loginAccountUuid(file: string): string | null {
   return readLogin(file).uuid;

@@ -10,6 +10,9 @@
  *   group   the mistakes-record group when it is not the check's id (where people already recorded the same slip)
  *   format  .agents/hook-notices/answer-format.md has a `## <check id>` piece for it, said after its reason (the text
  *           stays in that file, which every CLI reads: core/hook-notice-text.ts)
+ *   covered what the answer tool's pass already holds of it (feature answer-compose): an answer written from passed fields
+ *           skips the check (the user's call 2026-12-04: the Stop hook ran every check again on such an answer). Left
+ *           out for a check the fields cannot see (the answer's language, how its paths are written) and for one in doubt.
  *
  * Levels (decided 2026-11-07): English and the answer's form block; a path in a sentence only warns (that check can be
  * wrong about a path: a rule quoted, a settings file). The checks for two PCs' paths in one code block, a missing closing
@@ -42,6 +45,8 @@ export interface AnswerCheck {
   rule: string;
   group?: string;
   format?: true;
+  /** Why an answer written from the answer tool's passed fields needs it no more (what the pass checked instead). */
+  covered?: string;
 }
 
 export const ANSWER_CHECKS = {
@@ -92,6 +97,7 @@ export const ANSWER_CHECKS = {
     name: '근거 없는 추천',
     rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(추천 선택지 아래 추천 근거)',
     group: RECOMMEND_UNCHECKED,
+    covered: '통과에는 추천마다 basis가 있고(없으면 거절), 답에 근거 줄이 빠지면 compose-mismatch가 잡는다',
   },
   // A "근거:" line names something one could open (a file, a line number, a report, a command) and says it was not looked
   // at ("확인 안 함", "안 봄"; decided 2026-11-10), or writes "자료 있음, 못 봄(<무엇>)" without the reason it could not be
@@ -102,6 +108,7 @@ export const ANSWER_CHECKS = {
     name: '근거 자료 안 봄·못 연 이유 없음',
     rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(근거 자료가 있으면 열어 보고 쓴다)',
     group: RECOMMEND_UNCHECKED,
+    covered: '통과한 basis는 checked면 이 대화에서 연 출처 번호를, unable이면 못 연 이유를 대화 기록과 대조받았다',
   },
   // A "근거:" line says it was not looked at ("확인 안 함(짐작)", "자료 있음, 안 봄(…)" and the like) and names nothing to
   // open: written now as "자료 있음, 못 봄(<무엇>, 이유: <못 연 이유>)" or "확인할 자료 없음(짐작)" (with something to open
@@ -111,6 +118,7 @@ export const ANSWER_CHECKS = {
     level: 'warn',
     name: '옛 형식 근거',
     rule: 'AGENTS.md 답 쓰는 법 > 추천 근거(추천 근거 두 형식)',
+    covered: '통과한 basis는 프로그램이 정해진 형식(checked·unable·guess)으로만 그려 옛 형식 줄이 나올 수 없다',
   },
   // The turn received a report (a subagent's, a work session's, a run-job's) and the answer asks "A. …?" questions, some
   // with no "비서 판단:" line of the secretary's own (the user's call 2026-11-18: a question a report raised is not passed
@@ -121,6 +129,7 @@ export const ANSWER_CHECKS = {
     name: '보고에서 온 질문에 비서 판단 없음',
     rule: 'AGENTS.md 답 쓰는 법 > 질문(보고에서 나온 질문마다 질문 줄 바로 아래 "> 비서 판단:" 줄)',
     group: '보고 질문에 비서 판단 없음',
+    covered: '보고 질문(origin=report)은 judgment 없이 통과하지 못하고(보고를 받은 턴에 그런 질문이 없으면 알림), 답에 판단 줄이 빠지면 compose-mismatch가 잡는다',
   },
   // A word from the list of words the secretary made up (invented-words.json, and those record_mistake added) stands in a
   // question, an option or a basis line without an explanation in parentheses right after it (P3). Only told.
@@ -129,14 +138,18 @@ export const ANSWER_CHECKS = {
     name: '풀이 없는 지어낸 말',
     rule: 'AGENTS.md 답 쓰는 법 > 말투(지어낸 말은 보통 쓰는 말로)',
     group: '지어낸 말',
+    covered: '통과 때 같은 목록으로 질문·선택지·근거 칸을 봐 알렸다',
   },
-  // A question or its options lean on the answer to another question asked in the same answer ("SF1이면"): asked
-  // together, the second is read before the first is settled (P6, the user's call 2026-11-13). Only told.
+  // A question or its options lean on the answer to another question asked in the same answer ("SF1이면") with no
+  // condition on its line: asked together without one, the second is read before the first is settled (P6, the user's
+  // call 2026-11-13). Since 2026-12-04 (the user's call) such a question is asked as conditional ("B(A가 1일 때만). …?",
+  // answer-rules.ts conditionNote), and the program closes it when the answer it leans on does not meet it. Only told.
   'dependent-question': {
     level: 'warn',
-    name: '다른 질문의 답에 딸린 질문을 같이 물음',
-    rule: 'AGENTS.md 답 쓰는 법 > 질문(다른 질문의 답에 따라 달라지는 질문은 다음 턴에)',
+    name: '다른 질문의 답에 딸린 질문을 조건 없이 같이 물음',
+    rule: 'AGENTS.md 답 쓰는 법 > 질문(다른 질문의 답에 기대는 질문은 조건부 질문으로)',
     group: '딸린 질문',
+    covered: '통과에는 같은 답의 질문에 글로만 기대는 질문이 없다(depends_on 조건 없이 기대면 거절)',
   },
   // The answer tool (feature answer-compose) was not called in the turn: told on the next prompt and recorded.
   'compose-missing': {
@@ -180,6 +193,11 @@ export type CheckId = keyof typeof ANSWER_CHECKS;
 export function answerCheck(id: string): AnswerCheck | undefined {
   return Object.hasOwn(ANSWER_CHECKS, id) ? (ANSWER_CHECKS as Record<string, AnswerCheck>)[id] : undefined;
 }
+
+/** The checks an answer written from the answer tool's passed fields skips (`covered`): checkAnswer's skip list for it. */
+export const COVERED_CHECKS: ReadonlySet<CheckId> = new Set(
+  (Object.entries(ANSWER_CHECKS as Record<string, AnswerCheck>).filter(([, c]) => c.covered).map(([id]) => id) as CheckId[]),
+);
 
 /** The checks with a piece in .agents/hook-notices/answer-format.md, one `## <check id>` heading each (test/prompt-notices.test.ts looks each up). */
 export const FORMAT_NOTICE_KEYS: string[] = Object.entries(ANSWER_CHECKS as Record<string, AnswerCheck>)

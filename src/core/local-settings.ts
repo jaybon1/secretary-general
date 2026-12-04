@@ -5,9 +5,9 @@
  * tests run from) read as missing and cannot be written, while the same names under any other folder (a test's temp
  * copy) work as always.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFileAtomic } from './json-file.ts';
 
 export const NO_LOCAL_ENV = 'SECRETARY_TEST_NO_LOCAL';
 
@@ -30,8 +30,5 @@ export function isShieldedLocal(file: string, env = process.env, root = OWN_ROOT
 /** Writes a local settings file as UTF-8 without a BOM; refused under the test mark for this copy's own. */
 export function writeLocalJson(file: string, value: unknown): void {
   if (isShieldedLocal(file)) throw new Error(`테스트 중에는 이 비서 설정 파일을 쓰지 않음: ${file}`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }

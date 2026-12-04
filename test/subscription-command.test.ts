@@ -158,7 +158,7 @@ test('subscription remove: a preview first, --yes removes every trace of that pr
 test('keyFileMentions: in output only products is read, a release copy is skipped; skills and other workspace files are read', () => {
   const root = tempDir();
   const hit = 'env_file: C:/keys/subscription-c.env';
-  for (const rel of ['ws/output/products/tool/config.json', 'ws/.claude/skills/x/SKILL.md', 'ws/tools/run.ps1', 'ws/output/records/r1/REPORT.md', 'ws/output/research/r2/REPORT.md', 'ws/output/repo/scripts/a.ps1', 'home/output/memory-eval/case.json', 'dist/output/products/copy/.agents/skills/y/a.md'])
+  for (const rel of ['ws/output/products/tool/config.json', 'ws/.claude/skills/x/SKILL.md', 'ws/tools/run.ps1', 'ws/output/records/r1/REPORT.md', 'ws/output/research/r2/REPORT.md', 'ws/output/repo/scripts/a.ps1', 'home/output/old-eval/case.json', 'dist/output/products/copy/.agents/skills/y/a.md'])
     write(path.join(root, ...rel.split('/')), hit);
   write(path.join(root, 'dist', 'output', 'products', 'copy', 'release-files.json'), '{}');
   const found = keyFileMentions(root, 'subscription-c', 50).map((p) => path.relative(root, p.replace(/:\d+$/, '')).split(path.sep).join('/')).sort();

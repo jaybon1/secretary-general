@@ -108,12 +108,12 @@ test('missing tasks raise the notice: items, fixes, the opening line and what th
   assert.match(notice, /\[server-task\] 비서 서버 자동 시작 예약 작업 → .*install-scheduled-tasks\.ps1 -Task server/);
   assert.match(notice, /\[backup-task\] 매일 DB 백업 예약 작업 → .*install-scheduled-tasks\.ps1 -Task backup/);
   assert.match(notice, /\[idle-jobs-task\] 쉬는 시간 작업 예약 작업[^\n]*→ .*install-scheduled-tasks\.ps1 -Task idle-jobs/);
-  assert.match(notice, /비서 할 일: 매 답 맨 위에 한 줄로 '아직 설치가 덜 됐어요: 비서 서버 자동 시작 예약 작업, 매일 DB 백업 예약 작업, 쉬는 시간 작업 예약 작업\(상황판 미리 갱신, 기억 정리\)\. "설치 이어서 해 줘"라고 하시면 도와드릴게요'/);
+  assert.match(notice, /비서 할 일: 매 답 맨 위에 한 줄로 '아직 설치가 덜 됐어요: 비서 서버 자동 시작 예약 작업, 매일 DB 백업 예약 작업, 쉬는 시간 작업 예약 작업\(기억 정리, 정기 업무\)\. "설치 이어서 해 줘"라고 하시면 도와드릴게요'/);
   assert.match(notice, /setup-check/);
   // The prompt hook's reminder reuses the kept check: one short line.
   saveReport(report, opts.cacheFile!);
   const reminder = setupReminder(opts);
-  assert.match(reminder, /^<secretary-setup>이 답 맨 위 한 줄로 '아직 설치가 덜 됐어요: 비서 서버 자동 시작 예약 작업, 매일 DB 백업 예약 작업, 쉬는 시간 작업 예약 작업\(상황판 미리 갱신, 기억 정리\)\./);
+  assert.match(reminder, /^<secretary-setup>이 답 맨 위 한 줄로 '아직 설치가 덜 됐어요: 비서 서버 자동 시작 예약 작업, 매일 DB 백업 예약 작업, 쉬는 시간 작업 예약 작업\(기억 정리, 정기 업무\)\./);
   assert.equal(reminder.split('\n').length, 1);
 });
 

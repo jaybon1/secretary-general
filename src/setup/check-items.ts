@@ -15,16 +15,16 @@ import type { Check, Ctx, Outcome, Proc, SetupOptions } from './setup-check.ts';
 import { readJsonFile } from '../core/json-file.ts';
 import { hookKind, ownerOf } from './other-secretaries.ts';
 import { missingReleaseFiles, readReleaseFiles, RELEASE_FILES } from './release-files.ts';
-import { commonSkillsDirOf, LINK_FILE, linkedFolders, linkProblems } from '../workspace/secretary-link.ts';
+import { commonSkillsDirOf, LINK_FILE, linkedFolders, linkProblem } from '../workspace/secretary-link.ts';
 import { formatSpecProblems, skillsDirProblems } from './skill-spec.ts';
 import { commonSkillProblem, shippedCommonSkillProblem } from '../workspace/common-skills.ts';
 import { formatFolderPlan, planAuxFolders } from './aux-folders.ts';
 import { isClaudeCode, providersWithoutPersonalData } from './provider-personal-data.ts';
 import { readNotifySettings } from '../phone-push/ntfy.ts';
 import { CHECK, CLI, FEATURE, TASK } from '../core/names.ts';
-import { parseTailscaleStatus, readTailscaleStatus } from '../core/tailscale.ts';
-import { serverAccountPart, subscriptionAccounts } from '../core/provider-accounts.ts';
-import { serverState } from '../core/server-sessions.ts';
+import { serverName, subscriptionAccounts } from '../core/provider-accounts.ts';
+import { serverState, serverWindows } from '../core/server-sessions.ts';
+import { samePath } from '../core/claude-sessions.ts';
 import { ALL_SECRETARIES_EXAMPLE, ALL_SECRETARIES_FILE, hasThisSecretary, readThisSecretary, THIS_SECRETARY_FILE } from '../core/this-secretary.ts';
 
 const ok: Outcome = { status: 'ok' };
@@ -85,33 +85,8 @@ function taskOutcome(c: Ctx, id: string): Outcome {
   return { status: 'unknown', detail: '예약 작업 조회 실패' };
 }
 
-/** `-Provider x` on the command line, as scripts/remote-server/server-lib.ps1 Get-ArgProvider reads it. */
-const argProvider = (cmd: string) => /-Provider\s+"?([\w.-]+)/i.exec(cmd)?.[1] ?? '';
-
-/**
- * The window running this copy's remote-server.ps1 for a provider: the main account's (no -Provider) by default, another
- * subscription's with its name. Any remote-server.ps1 under this copy's scripts folder counts, so a window started before
- * the script moved folders is still found.
- */
-export function serverWindow(procs: Proc[], root: string, provider = ''): Proc | undefined {
-  const want = provider === 'subscription' ? '' : provider.toLowerCase();
-  const scripts = path.win32.join(root, 'scripts').toLowerCase() + '\\';
-  const name = path.win32.basename(SCRIPTS.remoteServer).toLowerCase();
-  return procs.find((p) => {
-    const cmd = p.cmd?.toLowerCase() ?? '';
-    const at = cmd.indexOf(scripts);
-    // scripts\<name> or scripts\<one folder>\<name>
-    const rest = at >= 0 ? cmd.slice(at + scripts.length).split(/["\s]/)[0] : '';
-    const isServer = rest === name || (rest.endsWith(`\\${name}`) && rest.split('\\').length === 2);
-    return /(^|[\\/"])(powershell|pwsh)\.exe"?\s/.test(cmd) && isServer && argProvider(cmd) === want;
-  });
-}
-
-/** Same folder on Windows: resolved, no trailing separator, any case. */
-const samePath = (a: string, b: string) => {
-  const norm = (p: string) => path.win32.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
-  return norm(a) === norm(b);
-};
+/** The window running this copy's remote-server.ps1 for a provider (the first of core/server-sessions.ts serverWindows). */
+export const serverWindow = (procs: Proc[], root: string, provider = ''): Proc | undefined => serverWindows(procs, root, provider)[0];
 
 /**
  * bin entries missing for a script that is there, or there for a script that is not (moved without its entry).
@@ -306,9 +281,14 @@ export const CHECKS: Check[] = [
     fix: `비서 폴더에서 \`node src/cli.ts ${CLI.workspaceLinks}\` (공간마다 맨 위 \`${LINK_FILE}\`에 이 비서의 진입점 폴더(bin)와 번호를 쓰고 \`.gitignore\`에 넣는다. 스킬 위치도 비서 폴더와 같게 맞춘다: 스킬 원본은 \`.agents/skills/<이름>/\`, \`.claude/skills\`는 그곳을 가리키는 링크(정션) 하나다. 공간의 \`common-skills.json\`에 적힌 공통 스킬(\`workspaces/_skills/common-<이름>\`, 목록에도 \`common-\`까지 적는다)은 \`.agents/skills/common-<이름>\` 링크(정션)와 Antigravity용 \`.agents/skills.json\`으로 붙인다. 먼저 보기만: \`--dry-run\`). 공간 도구는 이 파일로 비서 진입점을 찾고, 없으면 환경변수를 본다. "공통 스킬 없음"은 목록의 이름을 고치거나 _skills에 그 스킬을 만든다. "스킬 사양과 다름"은 명령이 고치지 않는다: ${SPEC_FIX}`,
     // The database's workspaces and run-job's home; a fresh install without workspaces has nothing to look at.
     run: ({ o }) => {
-      const bad = linkProblems(o.dbPath, o.root).map((b) => `${path.basename(b.folder)}: ${b.problem}`);
+      // One read of the database's workspaces for both looks: the links, then the format of each workspace's own skills.
+      const folders = linkedFolders(o.dbPath, o.root);
+      const bad = folders.flatMap((f) => {
+        const problem = linkProblem(f, o.root);
+        return problem ? [`${path.basename(f)}: ${problem}`] : [];
+      });
       // The format of each workspace's own skills (setup/skill-spec.ts), apart from the links: no command fixes it.
-      for (const f of linkedFolders(o.dbPath, o.root)) {
+      for (const f of folders) {
         const spec = formatSpecProblems(path.basename(f), skillsDirProblems(path.join(f, ...SKILLS_DIR.split('/')), { own: true }));
         if (spec) bad.push(spec);
       }
@@ -368,7 +348,7 @@ export const CHECKS: Check[] = [
         down = down.filter((_, i) => states[i] === 'down');
         if (!down.length) return { status: 'ok', procs: found };
       }
-      return { status: 'missing', detail: `remote-server.ps1 창이 없음: ${down.map((p) => (p === 'subscription' ? '계정 a(비서)' : `비서-${serverAccountPart(p)}`)).join(', ')}`, fix };
+      return { status: 'missing', detail: `remote-server.ps1 창이 없음: ${down.map((p) => (p === 'subscription' ? '계정 a(비서)' : serverName(p))).join(', ')}`, fix };
     },
   },
   {
@@ -381,8 +361,8 @@ export const CHECKS: Check[] = [
   },
   {
     id: CHECK.idleJobsTask,
-    label: '쉬는 시간 작업 예약 작업(상황판 미리 갱신, 기억 정리)',
-    fix: `비서 폴더의 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.idleJobs}\` (5분마다 \`${SCRIPTS.idleJobs}\`, 관리자 권한 필요 없음). 없으면 상황판이 새 세션에서만 갱신되고 기억 정리가 자동으로 돌지 않는다`,
+    label: '쉬는 시간 작업 예약 작업(기억 정리, 정기 업무)',
+    fix: `비서 폴더의 PowerShell에서 \`${SCRIPTS.installScheduledTasks} -Task ${TASK.idleJobs}\` (5분마다 \`${SCRIPTS.idleJobs}\`, 관리자 권한 필요 없음). 없으면 기억 정리와 정기 업무가 자동으로 돌지 않는다`,
     windows: true,
     probe: taskProbe(TASK.idleJobs),
     run: (c) => taskOutcome(c, TASK.idleJobs),

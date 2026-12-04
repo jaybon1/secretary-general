@@ -26,10 +26,9 @@ import path from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
 import { readJson, type JsonRead } from './json-file.ts';
 import { isShieldedLocal, NO_LOCAL_ENV, writeLocalJson } from './local-settings.ts';
-import { featureOn, readFeatures } from './features.ts';
+import { featureEnabled, readFeatures } from './features.ts';
 
 export const THIS_SECRETARY_FILE = 'this-secretary.local.json';
-export const THIS_SECRETARY_EXAMPLE = 'this-secretary.local.example.json';
 /** The PC's shared settings file (named 2026-11-10; the name is here only). */
 export const ALL_SECRETARIES_FILE = 'all-secretaries.local.json';
 export const ALL_SECRETARIES_EXAMPLE = ALL_SECRETARIES_FILE.replace(/\.json$/, '.example.json');
@@ -72,12 +71,8 @@ function readAll(place: Place, root: string): JsonRead<Sections> {
  */
 export function sectionOn(section: string, root = PROJECT_ROOT, features: string[] = [section]): boolean {
   if (section === PATHS_SECTION) return true;
-  const list = readFeatures(root);
-  if (!list) return true;
-  return features.some((id) => {
-    const f = list.find((x) => x.id === id);
-    return !f || featureOn(f);
-  });
+  if (!readFeatures(root)) return true;
+  return features.some((id) => featureEnabled(id, root));
 }
 
 export interface ReadOptions {

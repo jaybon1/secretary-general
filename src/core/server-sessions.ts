@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROJECT_ROOT } from './config.ts';
+import { SCRIPTS } from './paths.ts';
 import { readSessionFiles, samePath } from './claude-sessions.ts';
 import { subscriptionAccounts } from './provider-accounts.ts';
 import { pidAlive } from './windows-process.ts';
@@ -38,4 +39,28 @@ export function serverState(
   const alive = o.alive ?? pidAlive;
   const up = files.some((s) => s.entrypoint === 'sdk-cli' && s.bridgeSessionId && s.cwd && samePath(s.cwd, root) && alive(s.pid));
   return up ? 'up' : 'down';
+}
+
+/** `-Provider x` on the command line, as scripts/remote-server/server-lib.ps1 Get-ArgProvider reads it. */
+const argProvider = (cmd: string) => /-Provider\s+"?([\w.-]+)/i.exec(cmd)?.[1] ?? '';
+
+/**
+ * The windows running this copy's remote-server.ps1 for a provider, told from the processes' command lines: the main
+ * account's (no -Provider) by default, another subscription's with its name. Any remote-server.ps1 under this copy's
+ * scripts folder (or one folder below it) counts, so a window started before the script moved folders is still found.
+ * The install check (setup/check-items.ts serverWindow) takes the first; removing a subscription (usage/subscription-command.ts)
+ * stops them all. The PowerShell side is server-lib.ps1 (Get-ArgProvider, Test-ServerScriptCommand).
+ */
+export function serverWindows<P extends { cmd: string | null }>(procs: P[], root: string, provider = ''): P[] {
+  const want = provider === 'subscription' ? '' : provider.toLowerCase();
+  const scripts = path.win32.join(root, 'scripts').toLowerCase() + '\\';
+  const name = path.win32.basename(SCRIPTS.remoteServer).toLowerCase();
+  return procs.filter((p) => {
+    const cmd = p.cmd?.toLowerCase() ?? '';
+    const at = cmd.indexOf(scripts);
+    // scripts\<name> or scripts\<one folder>\<name>
+    const rest = at >= 0 ? cmd.slice(at + scripts.length).split(/["\s]/)[0] : '';
+    const isServer = rest === name || (rest.endsWith(`\\${name}`) && rest.split('\\').length === 2);
+    return /(^|[\\/"])(powershell|pwsh)\.exe"?\s/.test(cmd) && isServer && argProvider(cmd) === want;
+  });
 }

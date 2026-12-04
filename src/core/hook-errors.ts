@@ -5,19 +5,19 @@
  * records folder (~/.secretary/<id>/logs/hook-errors.jsonl, core/paths.ts secretaryLogDir): when, which hook, which of
  * its parts, the error's first line and the top of its stack.
  *
- * Written by the three hooks' entry (src/cli.ts hook), by the prompt hook for each notice that failed while the others
- * still went out (hooks/prompt-notices.ts), and by the tool hooks (mistake-guards/pre-tool-hook.ts, repeat-hook.ts), which
- * import only this small file. The secretary is told with one short tag line; the words of what to do are in
+ * Written by the three hooks' entry (src/cli.ts hook), by the prompt and Stop hooks for each part that failed while the
+ * others still went on (hooks/prompt-notices.ts, hooks/run-hook.ts), and by the hooks that run on their own and import only
+ * this small file: the tool hooks (mistake-guards/pre-tool-hook.ts, repeat-hook.ts), the seen-number and display hooks
+ * (answer-compose/), the subagent report hook (mistake-guards/subagent-report-hook.ts) and the outward gate (outward-gate/hook.ts). The secretary is told with one short tag line; the words of what to do are in
  * .agents/hook-notices/hook-error.md:
  * - on the spot, when the session-start or prompt hook lost a notice (hookErrorNotice);
  * - the rest through the secretary's notices (secretary-notices/sources.ts reads this record into rows): each Stop hook
  *   failure on the next question (the Stop hook has nowhere to say it), the same failure REPEAT_COUNT times in a week as a
  *   row waiting for the user's "seen", and at session start how many came since the last such count.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { hookNoticeText } from './hook-notice-text.ts';
-import { appendJsonLine } from './json-file.ts';
+import { appendJsonLine, readJsonLines } from './json-file.ts';
 import { formatLocal } from './kst-time.ts';
 import { TAG } from './names.ts';
 import { secretaryLogDir } from './paths.ts';
@@ -50,7 +50,7 @@ export const besideHookErrors = (name: string) => path.join(path.dirname(hookErr
 export interface HookErrorLine {
   at: string;
   local: string;
-  /** session-start, prompt, stop, pre-tool, repeat. */
+  /** session-start, prompt, stop, pre-tool, repeat, seen-number, display, subagent-report, outward-gate. */
   hook: string;
   /** The part of the hook that failed (a prompt notice's name), when only a part did. */
   part?: string;
@@ -141,22 +141,4 @@ export function hookErrorTodo(key: 'stop' | 'summary' | 'repeat' | 'todo'): stri
   return hookNoticeText(HOOK_ERROR_NOTICE, key).replaceAll('{log}', hookErrorsFile());
 }
 
-function readLines(file: string): HookErrorLine[] {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return [];
-  }
-  const out: HookErrorLine[] = [];
-  for (const raw of text.split('\n')) {
-    if (!raw.trim()) continue;
-    try {
-      const v = JSON.parse(raw) as HookErrorLine;
-      if (v && typeof v.at === 'string' && typeof v.hook === 'string') out.push(v);
-    } catch {
-      // A broken line is skipped.
-    }
-  }
-  return out;
-}
+const readLines = (file: string): HookErrorLine[] => readJsonLines<HookErrorLine>(file, (v) => !!v && typeof v.at === 'string' && typeof v.hook === 'string');

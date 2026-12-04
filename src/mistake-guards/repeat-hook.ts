@@ -13,8 +13,8 @@
  * same command run again (a build or test rerun after each fix: the same command line counts once). Nor are images read
  * with Read (looking at a picture is the model's own step; files that are not images are still counted).
  *
- * Put in for the secretary (.claude/settings.json), work sessions (scripts/worker/worker-lib.ps1) and run-jobs
- * (scripts/run-job/run-job.ps1). Started on its own (`node src/mistake-guards/repeat-hook.ts`, the hook's JSON on stdin), it
+ * Put in for work sessions (scripts/worker/worker-lib.ps1) and run-jobs (scripts/run-job/run-job.ps1), not for the secretary's
+ * own session (the user's call 2026-12-04: there it ran on thousands of calls a week and spoke about once a month). Started on its own (`node src/mistake-guards/repeat-hook.ts`, the hook's JSON on stdin), it
  * reads the transcript (only what was added since its last run, kept in a small state file per session under the temp
  * folder) and never opens the secretary's database. Anything it cannot read lets the call pass without a word.
  */

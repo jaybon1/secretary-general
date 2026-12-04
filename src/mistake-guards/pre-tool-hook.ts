@@ -1,18 +1,15 @@
 /**
- * The secretary's PreToolUse hook (feature 'mistake-guards', .claude/settings.json): a file written, or a shell command, that
- * would put something new directly under the results' parent folder or into its temp folder is refused with the reason
- * (folder-place.ts); a subagent brief (Agent) that asks for a report file is refused too (reportFileBriefProblem). Started on its own (`node src/mistake-guards/pre-tool-hook.ts`, JSON on stdin), not through src/cli.ts,
- * so a tool call waits only for this small file and features.json. Anything it cannot read lets the call through.
- * A refusal is noted for the turn record (tool-hook-hits.ts).
+ * The secretary's PreToolUse check (feature 'mistake-guards'): a file written, or a shell command, that would put something
+ * new directly under the results' parent folder or into its temp folder is refused with the reason (folder-place.ts); a
+ * subagent brief (Agent) that asks for a report file is refused too (reportFileBriefProblem). Run by the secretary's one
+ * PreToolUse entry (hooks/pre-tool.ts, .claude/settings.json), not through src/cli.ts, so a tool call waits only for small
+ * files and features.json. Anything it cannot read lets the call through. A refusal is noted for the turn record
+ * (tool-hook-hits.ts).
  */
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { commandPlaceProblem, writePlaceProblem } from './folder-place.ts';
-import { readGuardSettings } from './mistake-guard-settings.ts';
-import { noteToolHookHit } from './tool-hook-hits.ts';
-import { noteHookError } from '../core/hook-errors.ts';
 
-interface PreToolInput {
+export interface PreToolInput {
   session_id?: string;
   tool_name?: string;
   tool_input?: { file_path?: string; notebook_path?: string; command?: string; prompt?: string };
@@ -21,7 +18,7 @@ interface PreToolInput {
 
 const WRITE_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_TOOLS = /^(Bash|PowerShell)$/;
-const AGENT_TOOLS = /^(Agent|Task)$/;
+export const AGENT_TOOLS = /^(Agent|Task)$/;
 
 /** A report file named in a brief. */
 const REPORT_FILE_WORD = /\bREPORT\.md\b|보고서?\s*파일|report\s+file/i;
@@ -86,27 +83,4 @@ export function preToolProblem(input: PreToolInput, aiRoot: string, existing?: S
 
 export function denyOutput(reason: string, label = '폴더 위치 규칙'): string {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `[${label}] ${reason}` } });
-}
-
-async function main(): Promise<void> {
-  const chunks: Buffer[] = [];
-  for await (const c of process.stdin) chunks.push(c as Buffer);
-  let input: PreToolInput = {};
-  try {
-    input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as PreToolInput;
-  } catch {
-    return;
-  }
-  const s = readGuardSettings();
-  if (!s.on) return;
-  const reason = preToolProblem(input, s.aiRoot);
-  if (!reason) return;
-  const brief = AGENT_TOOLS.test(input.tool_name ?? '');
-  process.stdout.write(denyOutput(reason, brief ? '서브에이전트 지시' : undefined));
-  noteToolHookHit(input.session_id, { hook: 'PreToolUse', check: brief ? 'report-file-brief' : 'folder-place', level: 'block', tool: input.tool_name ?? '' });
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // The call goes through either way; the failure is recorded (core/hook-errors.ts).
-  main().catch((err) => noteHookError('pre-tool', err));
 }

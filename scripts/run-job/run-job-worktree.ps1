@@ -1,4 +1,5 @@
-﻿# run-job에 비서 자신의 코드 일을 맡길 작업 사본(git worktree)을 만들고 지운다(delegate 스킬 "누가 하나", 2026-11-12 결정).
+﻿# run-job이나 서브에이전트에 비서 자신의 코드 일을 맡길 작업 사본(git worktree)을 만들고 지운다(delegate 스킬 references/code-work.md, 2026-11-12 결정).
+# 서브에이전트도 Agent의 isolation worktree 대신 이것을 쓴다: 그 옵션이 만든 사본과 브랜치는 지우는 길이 따로 없어 남았다.
 # 비서 훅과 예약 작업이 비서 폴더의 src를 그대로 실행하므로, 고치는 도중의 코드는 비서 폴더 밖 작업 사본에서 다룬다.
 #
 # 만들기: workspaces\_run-job-home\output\research\<Name>\wt 에 main에서 브랜치 <Branch>로 worktree를 만들고,
@@ -18,7 +19,7 @@ param(
   [Parameter(Position = 2)] [string]$Branch
 )
 $ErrorActionPreference = 'Stop'
-try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
+. "$PSScriptRoot\..\lib\utf8-console.ps1"
 
 if ($Name -notmatch '^[\w.-]+$' -or $Name -match '^\.+$') { throw "연구 폴더 이름은 폴더 하나 이름만 줘요(예: 20261112-일이름): $Name" }
 

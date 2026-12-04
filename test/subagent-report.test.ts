@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { PROJECT_ROOT } from '../src/core/config.ts';
+import { subagentReport } from '../scripts/subagent-report/subagent-report.ts';
 import { tempDir, write } from './helpers.ts';
 
 const script = path.join(PROJECT_ROOT, 'scripts', 'subagent-report', 'subagent-report.ts');
@@ -55,4 +56,21 @@ test('subagent-report saves the last SubagentHandback message word for word, fin
   assert.equal(old.code, 0, old.out);
   assert.match(old.out, /마지막 답의 글/);
   assert.equal(fs.readFileSync(path.join(out, 'sub-report.md'), 'utf8'), '보고 첫 부분\n\n보고 끝 부분');
+});
+
+// 없으면 놓치는 실수: SubagentHandback이 없는 서브에이전트가 보고 뒤 백그라운드 알림(Monitor 만료 등)에 깨어 도구 없이 짧게 답하면,
+// 그 짧은 답이 보고로 저장되고 본 보고가 빠진다.
+test('subagentReport without a handback keeps the report before a trailing woken answer and puts that answer under a divider', () => {
+  const user = (content: unknown) => line({ type: 'user', isSidechain: true, message: { role: 'user', content } });
+  const lines = [
+    user('지시'),
+    assistant('m1', [{ type: 'tool_use', id: 't1', name: 'Monitor', input: {} }]),
+    user([{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]),
+    assistant('m2', [{ type: 'text', text: '본 보고' }]),
+    user('<task-notification>monitor expired</task-notification>'),
+    assistant('m3', [{ type: 'text', text: '더 할 일 없음' }]),
+  ];
+  const got = subagentReport(lines);
+  assert.equal(got?.from, 'lastText');
+  assert.match(got?.text ?? '', /^본 보고\n\n---\n\n[\s\S]*더 할 일 없음$/);
 });

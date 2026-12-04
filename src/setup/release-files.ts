@@ -6,7 +6,7 @@
  * - test/ps1-syntax.test.ts: a listed file is the secretary's own (its BOM or parse problem fails), any other is the
  *   user's (a warning). Without the list it falls back to features.json.
  * - scripts/update.mjs (release only): a file whose hash still matches the user's list was not changed by the user,
- *   even where the git tag of that version differs (it keeps its own copy of fileHash; a test compares them).
+ *   even where the git tag of that version differs (it imports fileHash and readReleaseFiles from here).
  * - the install check (setup/check-items.ts, item 'release-files'): listed files that are gone (a feature skill moved by
  *   turning its feature on or off is not gone).
  * - node bin/release-build.mjs check: the list matches the folder.

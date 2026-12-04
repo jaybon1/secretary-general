@@ -20,16 +20,11 @@
 #   이 PC의 시험·렌더 프로그램 CPU는 보지 않는다: 업무와 상관없는 다른 프로그램으로도 늘 수 있어 멈춘 업무를 놓치기 때문이다(2026-11-11 보류).
 # 하나라도 움직이면 일하는 중으로 보고 기다린다.
 # 출력 변화도 움직임도 없는 상태가 -StallMinutes(기본 10분) 이어질 때만 "멈춤 의심: ..."과 근거를 내고 끝낸다.
-# 작업 멈춤 기록: 확인마다 업무 세션 출력보다 먼저, 작업 도구(외부 기기 작업 등)가 멈춘 작업을 끊고 비서 기록 폴더 job-stalls.jsonl에 남긴 줄을
-# 본다(node src/cli.ts job-stall watch, src/workspace/job-stalls.ts). 모니터링을 띄운 뒤 온 줄은 "작업 멈춤 기록: …"으로 출력에 알리고,
-# 같은 작업이 연달아 두 번 멈춘 줄이 오면 "같은 작업 연달아 멈춤"으로 끝나 비서를 깨운다(업무 세션이 글을 계속 써도 잡힌다).
 # idle(대기)을 알릴 때 업무 세션의 마지막 답이 [질문]이면(worker-status의 asks) 그 업무의 상태를 running에서 asking(질문 대기)으로 바꾼다
 # (Set-AskingFromTranscript, 판정은 업무 세션의 대화 기록 jsonl로).
 # 띄운 비서 세션이 꺼진 뒤(CLAUDE_PID의 Claude 프로세스가 세션을 돌리지 않음, common.ps1 Test-LauncherAlive) 이 모니터링이 살아 있으면:
 # 비서를 깨울 결과(쉼·[질문]·승인 대기·멈춤 의심·목록에 없음·상태 못 읽음)를 비서 알림 표에 깨우기 줄로도 넣어 가장 최근 비서 세션이
 # 대신 받게 하고(Exit-Watch), 시간 끝에는 끝내지 않고 최대 $OrphanMaxHours시간까지 이어 지켜본다(다시 띄울 세션이 없다).
-# 같은 작업 연달아 멈춤은 작업 도구가 넣은 깨우기 줄(job-stall)이 있으니, 살아 있는 세션이면 그 줄을 가져가고 끝나며(claim)
-# 이미 다른 세션에 전해졌으면 끝내지 않는다.
 # 기본 -MaxMinutes는 55분이다(common.ps1의 $CacheWakeMinutes). 구독 세션의 대화 캐시는 1시간 유지되고 읽을 때마다 연장되므로, 55분에 끝나 비서를 깨우면
 # 캐시가 살아 있는 채로 읽혀 싸고 다시 1시간 늘어난다. 그때 업무가 아직 돌면 "시간 끝(55분) … 아직 일하는 중"을 내고,
 # 비서는 알림 없이 모니터링을 다시 띄운다. 비서는 백그라운드 명령의 시간제한을 이보다 조금 긴 3480000ms(58분, 캐시 1시간이 끝나기 전에 깨우려고 60분보다 짧게)로 준다(모니터링이 먼저 끝나야 한다).
@@ -119,15 +114,6 @@ function Set-AskingFromTranscript([string]$WorkerId, [string]$SessionId) {
   @((Invoke-SecretaryCli $cliArgs).out) | Where-Object { "$_".Trim() }
 }
 
-# 작업 멈춤 기록(비서 기록 폴더 job-stalls.jsonl, src/workspace/job-stalls.ts): 작업 도구(외부 기기 작업 등)가 멈춘 작업을 끊고 남긴 줄.
-# 판정은 node src/cli.ts job-stall watch가 한다. $From이 없으면 지금 파일 끝(그 뒤에 온 줄만 알린다), 있으면 그 뒤 줄과
-# 그 가운데 같은 작업이 연달아 두 번 멈춘 줄(repeat). 결과: @{ offset; lines; repeat }, 명령이 실패하면 $null(다음 확인에서 다시 본다).
-function Get-JobStalls($From) {
-  $cliArgs = @('job-stall', 'watch') + $(if ($null -ne $From) { @('--from', "$From") } else { @() })
-  $out = @((Invoke-SecretaryCli $cliArgs).out) | Where-Object { "$_".StartsWith('{') } | Select-Object -Last 1
-  if (-not $out) { return $null }
-  try { "$out" | ConvertFrom-Json } catch { $null }
-}
 
 # 결과 폴더를 볼 곳: 작업 상태 파일 지시(intent)에 적힌 TASK.md의 폴더, 못 찾으면 공간 output\records\<제품>\<업무>·output\research\<업무> 중
 # 가장 최근에 만든 폴더, 그리고 시험 폴더 <workspaces>\_sandbox\<공간 폴더 이름>-*. $Cwd는 업무 세션의 공간 폴더.
@@ -191,8 +177,6 @@ $lastProbe = Get-Date
 $st = $null
 $evidence = @()
 $failures = 0
-# 작업 멈춤 기록은 모니터링을 띄운 뒤에 온 줄만 알린다.
-$stallFrom = (Get-JobStalls $null).offset
 # 띄운 비서 세션이 꺼진 뒤에도 이 모니터링이 살아 있으면, 시간 끝에 끝내지 않고 이만큼(시간)까지 이어 지켜본다(시간 끝을 받아 다시 띄울 세션이 없다).
 $OrphanMaxHours = 12
 
@@ -211,30 +195,6 @@ while ($true) {
   }
   $left = [int]($deadline - (Get-Date)).TotalSeconds
   Start-Sleep -Seconds ([Math]::Max(1, [Math]::Min($IntervalSec, $left)))
-  # 작업 멈춤 기록을 업무 세션 출력보다 먼저 본다: 업무 세션이 기다리며 글을 쓰면 아래 멈춤 의심의 시계가 다시 시작돼,
-  # 외부 기기 작업이 멈춘 것을 한 시간 가까이 몰랐던 일이 있었다. 새 줄은 출력에 알리고, 같은 작업이 연달아 두 번 멈췄으면 끝내 비서를 깨운다.
-  # 시작 때 파일 끝을 못 읽었으면(명령 실패) 이번에 읽고, 그 뒤 줄부터 알린다.
-  $js = Get-JobStalls $stallFrom
-  if ($js -and $null -eq $stallFrom) { $stallFrom = $js.offset; $js = $null }
-  if ($js) {
-    $stallFrom = $js.offset
-    foreach ($l in @($js.lines)) { Write-Output "작업 멈춤 기록: $l" }
-    if (@($js.repeat).Count) {
-      $out = @("같은 작업 연달아 멈춤: 작업 도구가 같은 작업을 연달아 멈춤으로 끊었어요(어느 업무의 작업인지는 줄 끝의 폴더로 본다). 업무 세션 $Id 이(가) 다시 돌리려 할 수 있으니 worker-logs.ps1로 확인하고 사용자에게 알리세요.") + @($js.repeat | ForEach-Object { "- $_" })
-      # 이 연달아 멈춤은 비서 알림 표에 깨우기 줄(job-stall)로도 들어 있다. 띄운 비서 세션이 살아 있으면 그 줄을 가져가고(claim) 끝나며
-      # 그 세션을 깨운다. 이미 다른 비서 세션에 전해졌으면(가져갈 줄 없음) 두 번 깨우지 않게 끝내지 않고 이어 지켜본다.
-      # 띄운 세션이 꺼졌으면 그 줄은 남아 쉬는 시간 작업이 가장 최근 비서 세션을 깨운다.
-      if ($env:CLAUDE_CODE_SESSION_ID -and (Test-LauncherAlive)) {
-        $claim = Invoke-SecretaryCli @('secretary-notice', 'claim', '--source', 'job-stall', '--session', "$env:CLAUDE_CODE_SESSION_ID")
-        if ($claim.code -eq 2) {
-          Write-Output '작업 멈춤 기록: 같은 작업 연달아 멈춤은 이미 비서 세션에 전해졌어요(비서 알림 표). 모니터링은 이어 가요.'
-          continue
-        }
-      }
-      $out
-      exit 0
-    }
-  }
   # 목록·작업 상태 파일·대화 기록(모를 때만 화면 끝)을 한 번에 읽은 판정(worker-lib.ps1 Get-WorkerStatus, src/workspace/worker-status.ts).
   $st = Get-WorkerStatus $claude $Id $lastSig
   if ($st.verdict -eq 'error') {

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { tempDir, write } from './helpers.ts';
-import { BUSY_MS, POLL_MS, refreshMark, runUsageScript, UsagePoller } from '../src/usage/usage-poller.ts';
+import { BUSY_MS, POLL_MS, refreshMark, runUsageScript, UsagePoller, usageScriptError } from '../src/usage/usage-poller.ts';
 
 test('usage reader: one provider at a time, a reading under 150 s old (the guard\'s) skipped, its mark left for the guard, a failure logged', async () => {
   const dir = tempDir();
@@ -47,4 +47,13 @@ test('usage reader: one provider at a time, a reading under 150 s old (the guard
   assert.deepEqual(order, ['subscription', 'subscription-b', 'bad']);
   assert.ok(BUSY_MS < POLL_MS);
   await assert.rejects(runUsageScript('subscription'), /테스트 중에는/, 'the real reading never runs in tests');
+});
+
+// 없으면 놓치는 실수: 사용량 조회 스크립트가 실패하면 실패 기록(.fail)과 대시보드에 "Command failed: <명령줄>"만 남아 왜 실패했는지 모른다.
+test("a failed usage reading keeps the script's own first error line, then the exit or the timeout", () => {
+  const failed = Object.assign(new Error('Command failed: powershell.exe -File usage-query.ps1\nmore'), { code: 1 });
+  assert.equal(usageScriptError(failed, '', '\r\nagy.exe : 로그인이 필요합니다\r\n+ CategoryInfo ...').message, 'agy.exe : 로그인이 필요합니다 (종료 코드 1)');
+  assert.equal(usageScriptError(failed, 'stdout line', '').message, 'stdout line (종료 코드 1)');
+  assert.equal(usageScriptError(Object.assign(new Error('Command failed: x'), { killed: true, code: null })).message, '시간 초과로 끊음');
+  assert.equal(usageScriptError(new Error('spawn powershell.exe ENOENT')).message, 'spawn powershell.exe ENOENT');
 });

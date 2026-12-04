@@ -12,6 +12,7 @@ import { formatLocal } from '../core/kst-time.ts';
 import { afterCloseCheck, applyWorkUpdate, MAIN_AGENDA_RULE, planLines, STATUS_DESCRIBE, UPDATE_WORK_SHAPE, WORK_TERMS } from '../workspace/work-update.ts';
 import { parseRules } from '../store/outward.ts';
 import { ruleLine } from '../outward-gate/rules.ts';
+import { runDelegateCheck } from '../workspace/delegate-check-run.ts';
 import { LINK_FILE, QUICK_SPEC, REPORT_FILE, SLUG, TASK_FILE, createTaskFolder, createWorkspaceFolder, locateWorkspaceFolder, readReport, staleTemplate, writeLink } from '../workspace/workspace-create.ts';
 
 const slug = z.string().regex(SLUG, '영문 소문자·숫자·하이픈만').max(40);
@@ -60,7 +61,7 @@ const STEP = z
   })
   .strict();
 
-const SESSION_ONLY = ['name', 'intent', 'out_of_scope', 'user_words', 'context', 'done_criteria', 'proof', 'risks', 'product', 'plan_first', 'lock_tests'] as const;
+const SESSION_ONLY = ['name', 'intent', 'out_of_scope', 'user_words', 'context', 'done_criteria', 'proof', 'risks', 'product', 'plan_first', 'lock_tests', 'brief_tags'] as const;
 
 /** list_workspaces, create_workspace, create_work, update_work, list_works, get_work. */
 export function registerDelegateTools({ server, store }: ToolContext): void {
@@ -82,7 +83,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
     {
       description:
         '새 작업 공간(폴더)을 만든다: 운영 규칙(AGENTS.md, CLAUDE.md는 이를 불러오기만 함)과, 팀이면 역할별 에이전트 정의(.claude/agents/). ' +
-        '맞는 기존 공간이 없고, 사용자가 새 공간 계획을 승인했을 때만 호출한다. 간단한 일은 create_work의 quick을 쓴다. ' +
+        '맞는 기존 공간이 없고, 새 공간 계획이 파고들기(plan-grill)로 정해졌을 때만 호출한다. 간단한 일은 create_work의 quick을 쓴다. ' +
         '폴더는 기본적으로 비서 폴더 옆 workspaces 폴더에 <name>-<YYYYMMDD>로 생긴다.',
       inputSchema: {
         kind: z.enum(['solo', 'team']).describe('solo 담당 1명 · team 역할별 팀'),
@@ -90,11 +91,11 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
         title: z.string().min(1).describe('공간 이름 (한국어, 예: 웹페이지 제작팀)'),
         purpose: z.string().min(1).describe('이 공간이 맡는 일의 종류. 나중에 비슷한 일을 이 공간에 맡길지 판단하는 기준이 된다'),
         context: z.string().optional().describe('이 공간의 모든 업무에 공통으로 필요한 맥락 (선택)'),
-        code: z.boolean().optional().describe('코드를 만드는 공간이면 true: 운영 규칙에 "코드를 쓸 때" 항목이 들어간다 (계획에 적어 승인받는다)'),
+        code: z.boolean().optional().describe('코드를 만드는 공간이면 true: 운영 규칙에 "코드를 쓸 때" 항목이 들어간다 (계획에 적어 파고들기로 정한다)'),
         scale: z
           .enum(['small', 'medium', 'large'])
           .optional()
-          .describe('code: true일 때만. small(기본, 하루~며칠) · medium(몇 주, verify·영향 범위·로컬 브랜치) · large(몇 달, + 용어 문서·스펙 도구·worktree). 계획에 적어 승인받는다'),
+          .describe('code: true일 때만. small(기본, 하루~며칠) · medium(몇 주, verify·영향 범위·로컬 브랜치) · large(몇 달, + 용어 문서·스펙 도구·worktree). 계획에 적어 파고들기로 정한다'),
         verify: z.array(z.string().min(1)).optional().describe('업무마다 보고 전에 돌릴 검증 명령 (예: npm test). 아직 모르면 생략'),
         agents: z
           .array(
@@ -131,7 +132,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
         '업무 세션에 맡기는 업무는 workspace_id(기존 공간) 또는 quick=true(공용 폴더)와 name·goal·done_criteria·proof를 함께 주면 업무 폴더(product가 있으면 output/records/<product>/<YYYYMMDD>-<name>/, 없으면 output/research/<YYYYMMDD>-<name>/)와 지시서(TASK.md)를 만든다. ' +
         '비서·서브에이전트·run-job이 공간에서 하는 일은 executor와 workspace_id만 주면 업무 폴더·지시서 없이 그 공간을 기록한다. ' +
         '계획에 이미 있는 단계에 업무 폴더를 붙일 때는 for_step에 그 업무 번호를 준다(새 행을 만들지 않는다). ' +
-        '맡기는 일은 사용자가 계획을 승인한 뒤에만 만든다. 업무 세션은 만든 뒤 그 공간 폴더에서 시작하고 update_work로 기록한다. ' +
+        '맡기는 일은 계획이 파고들기(plan-grill)로 정해진 뒤에 만든다. 업무 세션 업무는 결과 끝에 붙는 지시서 대조(delegate-check brief)를 보고 TASK.md를 고친 뒤 그 공간 폴더에서 시작하고 update_work로 기록한다. ' +
         WORK_TERMS,
       inputSchema: {
         title: z.string().min(1).describe('업무 제목 (한국어)'),
@@ -164,6 +165,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
         product: slug.optional().describe('업무 세션: 이 업무가 만들거나 고치는 제품 이름 (본체는 output/products/<product>/). 제품이 아닌 실험·조사면 비운다'),
         plan_first: z.boolean().optional().describe('업무 세션: true면 plan.md를 쓰고 [질문] 계획 승인으로 멈춘다 (새 공간의 첫 업무, 코드 공간에서 기존 코드를 여러 파일 고치는 업무)'),
         lock_tests: z.boolean().optional().describe('업무 세션: true면 테스트 파일 수정을 막는다. start-worker.ps1에 -LockTests도 준다'),
+        brief_tags: z.array(z.string().min(1)).optional().describe('업무 세션: 결과에 붙는 지시서 대조에 쓸 기억 태그(공간 주제 태그, 업무 태그). 비우면 업무 제목으로 찾는다'),
       },
     },
     async (a) => {
@@ -221,6 +223,8 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
             { ...fields, title: a.title, goal: a.goal, status: a.status, condition: a.condition, parentId: a.parent_id, position: a.position, mainAgenda: a.main_agenda, meta, sourceLogId: a.source_log_id },
             { steps: a.steps },
           ).work;
+      // The brief check on the TASK.md just written, attached so it runs for every work (the skill: read the table, fix TASK.md).
+      const briefCheck = runDelegateCheck(['brief', path.join(w.folder, tf.outputDir, TASK_FILE), ...(a.brief_tags?.length ? a.brief_tags.flatMap((t) => ['--tag', t]) : ['--query', a.title])]);
       return ok(
         [
           `업무 #${t.id} 준비됨 — 공간 #${w.id} ${w.title}${step ? ' (계획 단계에 업무 폴더를 붙임)' : ''}`,
@@ -232,6 +236,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
           `세션 지시 예: "${tf.outputDir}/${TASK_FILE}의 업무를 이 폴더의 AGENTS.md 규칙대로 수행하고, 끝나면 같은 폴더에 ${REPORT_FILE}를 써라."`,
           '다음: 업무 세션을 시작하고, update_work로 status=진행과 session_ref를 기록한다.',
           ...(a.lock_tests ? ['테스트 잠금: start-worker.ps1에 -LockTests를 준다.'] : []),
+          ...(briefCheck !== null ? [`--- 지시서 대조 (delegate-check brief) ---\n${briefCheck}`] : []),
         ].join('\n'),
       );
     },
@@ -288,7 +293,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
   server.registerTool(
     'get_work',
     {
-      description: `업무 하나의 상세(상위 업무, 하위 단계 트리, 최근 이력)와, 업무 세션 업무면 담당자가 쓴 보고서(${REPORT_FILE})를 가져온다. 업무 세션이 끝났다고 알려 오면 이걸로 결과를 확인한다.`,
+      description: `업무 하나의 상세(상위 업무, 하위 단계 트리, 최근 이력)와, 업무 세션 업무면 담당자가 쓴 보고서(${REPORT_FILE})와 그 보고 대조(delegate-check report: 지웠다는 주장과 실제, 없는 경로, 남은 임시 폴더)를 가져온다. 업무 세션이 끝났다고 알려 오면 이걸로 결과를 확인한다.`,
       inputSchema: { id: z.number().int() },
     },
     async ({ id }) => {
@@ -299,7 +304,11 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
       const events = store.workEvents(id, 10);
       const meta = metaOf(t);
       // Recorded before the workspace folder moved; create_work updates the record, this only reads.
-      const report = t.folder && t.output_dir ? readReport(locateWorkspaceFolder(t.folder) ?? t.folder, t.output_dir) : null;
+      const space = t.folder ? (locateWorkspaceFolder(t.folder) ?? t.folder) : null;
+      const report = space && t.output_dir ? readReport(space, t.output_dir) : null;
+      // The report check, attached so it runs for every report (the skill: open what it caught before relaying).
+      const outDir = space && t.output_dir ? path.join(space, t.output_dir) : null;
+      const reportCheck = report && outDir ? runDelegateCheck(['report', path.join(outDir, REPORT_FILE), '--root', outDir]) : null;
       return ok(
         [
           formatWork(t),
@@ -315,6 +324,7 @@ export function registerDelegateTools({ server, store }: ToolContext): void {
             ? `이력(최근 ${events.length}개):\n${events.map((e) => `  ${formatLocal(e.created_at)} ${e.kind}${e.status ? ` ${e.status}` : ''}${e.text ? `: ${clip(e.text, 120)}` : ''} (${e.actor}${e.handled_at ? '' : ', 처리 전'}${e.source_log_id ? `, #${e.source_log_id}` : ''})`).join('\n')}`
             : null,
           t.output_dir ? (report ? `--- ${REPORT_FILE} ---\n${clip(report, 6000)}` : `(${REPORT_FILE} 아직 없음)`) : null,
+          reportCheck !== null ? `--- 보고 대조 (delegate-check report) ---\n${reportCheck}` : null,
         ]
           .filter(Boolean)
           .join('\n'),

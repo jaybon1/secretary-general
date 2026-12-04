@@ -141,8 +141,6 @@ function writeTags(db: DatabaseSync, memoryId: number, tags: readonly string[]):
   return kept;
 }
 
-/** writeTags for a writer that puts rows in by itself (memory-eval/case-db.ts), inside its transaction. */
-export const writeMemoryTags = writeTags;
 
 /** A memory's tags in order (the first its topic). */
 export function tagsOf(db: DatabaseSync, memoryId: number): string[] {
@@ -655,6 +653,21 @@ export function vectors(db: DatabaseSync, model: string, includeInvalid = false)
     )
     .all(model) as Array<{ id: number; vector: Uint8Array }>;
   return rows.map((r) => ({ id: r.id, vector: new Float32Array(r.vector.slice().buffer) })); // copy: the blob may not be 4-byte aligned
+}
+
+/**
+ * What changes when the vectors of `model` change from outside (a memory's vector dropped to be made again, a model's
+ * vectors dropped): their count and highest rowid. The semantic-search server keeps the vectors in memory and reads
+ * them again only when this changes (it knows its own writes).
+ */
+export function vectorStamp(db: DatabaseSync, model: string): string {
+  const r = db.prepare('SELECT count(*) AS n, coalesce(max(rowid), 0) AS top FROM memory_vectors WHERE model = ?').get(model) as { n: number; top: number };
+  return `${r.n}:${r.top}`;
+}
+
+/** The ids of the memories that hold now (not replaced or marked untrue). */
+export function liveMemoryIds(db: DatabaseSync): Set<number> {
+  return new Set((db.prepare('SELECT id FROM memories WHERE valid_to IS NULL').all() as Array<{ id: number }>).map((r) => r.id));
 }
 
 export function touch(db: DatabaseSync, ids: number[]): void {

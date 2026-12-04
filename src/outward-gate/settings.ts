@@ -7,7 +7,7 @@
  *             사용자가 쓰는 메일 CLI처럼 훅이 모르는 바깥 일 명령을 더할 때 쓴다. 비서 폴더의 파일이라 업무 세션은 고칠 수 없다.
  */
 import { PROJECT_ROOT } from '../core/config.ts';
-import { featureOn, readFeatures } from '../core/features.ts';
+import { featureEnabled } from '../core/features.ts';
 import { FEATURE } from '../core/names.ts';
 import { readThisSecretary } from '../core/this-secretary.ts';
 import { OUTWARD_KINDS, type OutwardKind } from '../store/outward-kinds.ts';
@@ -17,8 +17,7 @@ export const FEATURE_ID = FEATURE.outwardGate;
 
 /** Whether the feature is on in this copy's features.json (on without the file, like every feature). */
 export function gateOn(root = PROJECT_ROOT): boolean {
-  const f = (readFeatures(root) ?? []).find((x) => x.id === FEATURE_ID);
-  return !f || featureOn(f);
+  return featureEnabled(FEATURE_ID, root);
 }
 
 /** The commands this PC adds (malformed entries left out). */

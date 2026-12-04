@@ -2,4 +2,4 @@
 // 공급자 이름은 providers.ps1의 Use-Provider가 SECRETARY_PROVIDER로 넘긴다. 없으면 세션이 알려 준 계정(데스크톱 앱·Remote Control 서버 세션)을
 // 붙은 구독과 대조하고, 그것도 없으면 이 PC 기본 로그인(subscription).
 // 규칙은 src/usage/usage-files.ts 한 곳에 있고(프롬프트 훅도 같은 것을 쓴다), 여기서는 상태줄·정지 훅용 이름으로 내보낸다.
-export { USAGE_DIR as usageDir, overrideFile, readOverrideUntil, readUsage, refreshFile, failureWait, currentProvider, unattachedAccount, onSubscription, usageFile, guardOff } from '../../src/usage/usage-files.ts';
+export { USAGE_DIR as usageDir, readUsage, refreshFile, failureWait, currentProvider, unattachedAccount, onSubscription, usageFile, guardHit } from '../../src/usage/usage-files.ts';

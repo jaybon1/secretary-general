@@ -49,7 +49,23 @@ export interface QuestionShape {
   /** The recommended option's number (from 1), null for none. */
   recommended: number | null;
   origin: string;
+  /**
+   * A conditional question's condition (the answer tool's depends_on, the user's call 2026-12-04): asked only for that
+   * option of that question (its label as now: a new session relabels it with the rest). settleConditions reads it.
+   */
+  dependsOn?: QuestionCondition;
 }
+
+/**
+ * A conditional question's condition: asked only when question `label` gets one of `option` (one number, or several:
+ * "B(A가 1이나 2일 때만)", the user's call 2026-12-04). A shape kept before then has a single number.
+ */
+export interface QuestionCondition {
+  label: string;
+  option: number | number[];
+}
+/** The options a condition accepts, in order, each once. */
+export const conditionOptions = (c: Pick<QuestionCondition, 'option'>): number[] => [...new Set(Array.isArray(c.option) ? c.option : [c.option])];
 
 /** A question's words for comparing: letters and digits only. */
 const bare = (t: string) => t.replace(/[\s\p{P}\p{S}]/gu, '');
@@ -62,9 +78,14 @@ const sameQuestion = (block: string, shape: QuestionShape) => {
  * Why a question left the open list (fix C12 of the 2026-11-13 source review, after gbrain's open loops that close "by
  * state transition, never delete" and stamp who closed them): the user answered it by label (`answered`, evidence: the
  * user's row), the secretary's closing list left it out (`not-in-list`, evidence: the secretary's answer), nobody came
- * back to it for EXPIRE_MS (`expired`), or the talk that asked it was deleted (`purged`).
+ * back to it for EXPIRE_MS (`expired`), the talk that asked it was deleted (`purged`), or it was a conditional question
+ * whose condition can no longer be met (`condition-unmet`, the user's call 2026-12-04): the question it leans on was
+ * answered with another option, or left the list without an answer (closed by the secretary, put off, expired, deleted,
+ * or itself closed so). No answer will come for it either way: a to-do waiting on it is told to the secretary (questionUnmet).
+ * session_questions.close_reason's CHECK list is this list (store/schema.ts migration 32).
  */
-export type CloseReason = 'answered' | 'not-in-list' | 'expired' | 'purged';
+export const CLOSE_REASONS = ['answered', 'not-in-list', 'expired', 'purged', 'condition-unmet'] as const;
+export type CloseReason = (typeof CLOSE_REASONS)[number];
 export interface ClosedQuestion {
   at: string;
   reason: CloseReason;
@@ -253,6 +274,11 @@ export function parseAnswers(text: string): string[] {
   return [...text.matchAll(/(?<![A-Za-z])([A-Za-z]{1,2})(\d{1,2})(?![\dA-Za-z])/g)].map((x) => x[1].toUpperCase());
 }
 
+/** The user's picks with their option numbers ("c1", "A2 B1" → C 1, A 2, B 1), as parseAnswers reads the labels. */
+export function parsePicks(text: string): Array<{ label: string; option: number }> {
+  return [...text.matchAll(/(?<![A-Za-z])([A-Za-z]{1,2})(\d{1,2})(?![\dA-Za-z])/g)].map((x) => ({ label: x[1].toUpperCase(), option: Number(x[2]) }));
+}
+
 /**
  * Labels a line of the user's starts with, followed by a mark: "zz - 이건 …", "zz: …", "zz) …" (also "–", "—", "："). Not
  * an answer by itself (it may ask back, parseAnswers keeps it out of the closed list), but words said about the question:
@@ -439,10 +465,17 @@ function updateInTx(store: Store, sessionId: string, now: number, shapes: Record
     // Expiry happens now (`now`: the evaluation set replays old talk); the others when this answer was given.
     closed[l] = { at: reason === 'expired' ? new Date(now).toISOString() : last.created_at, reason, ...(evidence ? { evidence } : {}), ...(def?.logId ? { logId: def.logId } : {}), ...(def?.formerly?.length ? { formerly: def.formerly } : {}) };
   };
+  // Still open, and not a label asked anew in this answer (which makes it another question: the old one closed here).
+  const stays = (l: string) => open.includes(l) && (!newLabels.includes(l) || shownAgain(l));
+  // A conditional question the answer left out while the question it leans on leaves without the user's answer too (the
+  // answer tool's pass closed both: the secretary closed or deferred that one, compose.ts with goneWithClosed): closed
+  // below as condition-unmet like one the answer still listed, not as not-in-list, so both paths leave one reason.
+  const leftOut: string[] = [];
   for (const l of state.open) {
-    // Still open, and not a label asked anew in this answer (which makes it another question: the old one closed here).
-    if (open.includes(l) && (!newLabels.includes(l) || shownAgain(l))) continue;
+    if (stays(l)) continue;
+    const dep = state.defs[l]?.shape?.dependsOn;
     if (answeredAt.has(l)) close(l, 'answered', answeredAt.get(l));
+    else if (dep && !answeredAt.has(dep.label) && (state.open.includes(dep.label) ? !stays(dep.label) : !!closed[dep.label] && closed[dep.label].reason !== 'answered')) leftOut.push(l);
     else close(l, 'not-in-list', last.id);
   }
   for (const [label, text] of Object.entries(defs)) {
@@ -454,9 +487,169 @@ function updateInTx(store: Store, sessionId: string, now: number, shapes: Record
   const cutoff = now - EXPIRE_MS;
   for (const l of open) if (state.defs[l] && Date.parse(state.defs[l].at) < cutoff) close(l, 'expired');
   open = open.filter((l) => !state.defs[l] || Date.parse(state.defs[l].at) >= cutoff);
+  // A conditional question whose question it leans on left without an answer now (or before) goes with it. The next
+  // turn's notice tells only those the answer still listed: one it left out was told by the answer tool's pass.
+  const cascaded = closeLeaningOnUnanswered([...open, ...leftOut], state.defs, closed, last.created_at);
+  for (const l of leftOut) if (cascaded.open.includes(l)) close(l, 'not-in-list', last.id);
+  open = cascaded.open.filter((l) => !leftOut.includes(l));
+  noteCascade(store, cascaded.outcomes.filter((o) => !leftOut.includes(o.label)));
   const kept: Record<string, QuestionDef> = {};
   for (const l of open) if (state.defs[l]) kept[l] = state.defs[l];
   writeState(store, { lastLogId: last.id, open, defs: kept, closed: keepClosed(closed, open, cutoff) });
+}
+
+/**
+ * Conditional questions still open whose question they lean on has left the list without the user's answer (the user's
+ * call 2026-12-04): closed by the secretary's open_questions close or defer, left out of the closing list, expired,
+ * deleted, or itself closed as condition-unmet. Their condition can no longer be met, so they close as 'condition-unmet'
+ * too, gone over until nothing more closes (one leaning on one closed here goes as well). One whose question was answered
+ * is settleConditions' (the pick tells whether the condition was met). `closed` is filled in place.
+ */
+function closeLeaningOnUnanswered(open: string[], defs: Record<string, QuestionDef>, closed: Record<string, ClosedQuestion>, at: string): { open: string[]; outcomes: ConditionOutcome[] } {
+  let left = [...open];
+  const outcomes: ConditionOutcome[] = [];
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const l of left) {
+      const dep = defs[l]?.shape?.dependsOn;
+      const base = dep && !left.includes(dep.label) ? closed[dep.label] : undefined;
+      if (!dep || !base || base.reason === 'answered') continue;
+      const def = defs[l];
+      closed[l] = { at, reason: 'condition-unmet', ...(def?.logId ? { logId: def.logId } : {}), ...(def?.formerly?.length ? { formerly: def.formerly } : {}) };
+      outcomes.push({ kind: 'unmet', label: l, on: dep.label, option: dep.option, baseClosed: base.reason, ...(base.reason === 'condition-unmet' ? { cascade: true } : {}) });
+      left = left.filter((x) => x !== l);
+      changed = true;
+    }
+  }
+  return { open: left, outcomes };
+}
+
+/**
+ * The conditional questions closed outside the prompt hook (the Stop hook's fold, a deletion), kept until the next
+ * turn's notice tells them (takeCascadeNotes): the turn that closed them has already answered.
+ */
+const CASCADE_KEY = 'condition_cascade_notes';
+function noteCascade(store: Store, outcomes: ConditionOutcome[]): void {
+  if (!outcomes.length) return;
+  store.setJson(CASCADE_KEY, [...(store.getJson<ConditionOutcome[]>(CASCADE_KEY) ?? []), ...outcomes].slice(-50));
+}
+
+/** Prompt hook: the conditional questions closed since the last turn's notice (closeLeaningOnUnanswered), each once. */
+export function takeCascadeNotes(store: Store): ConditionOutcome[] {
+  return atomic(store.db, () => {
+    const notes = store.getJson<ConditionOutcome[]>(CASCADE_KEY) ?? [];
+    if (notes.length) store.deleteMeta(CASCADE_KEY);
+    return notes;
+  });
+}
+
+/**
+ * Whether a "question answered" condition names a question closed as condition-unmet (its answer will never come): the
+ * secretary's to-do notice tells such a to-do, to be closed or given another condition (todo-summary/todo-summary.ts
+ * dueNotice), rather than waiting on it for good. "<row>:<label>", a bare row (every question it asked) or a bare label.
+ */
+export function questionUnmet(store: Store, value: string): boolean {
+  const keys = openQuestionKeys(store);
+  if (!keys) return false;
+  const m = /^(\d+)(?::([A-Z]{1,2}))?$/.exec(value);
+  if (!m) return !keys.labels.has(value) && keys.closed.get(value)?.reason === 'condition-unmet';
+  const row = Number(m[1]);
+  const named = (labels: string[]) => !m[2] || labels.includes(m[2]);
+  if ((keys.openByAsked.get(row) ?? []).some((l) => named([l]))) return false;
+  const closed = (keys.closedByAsked.get(row) ?? []).filter((r) => named([r.label, ...(r.formerly ?? [])]));
+  return closed.some((r) => r.reason === 'condition-unmet') && closed.every((r) => r.reason !== 'answered');
+}
+
+/**
+ * What became of a conditional question (QuestionShape.dependsOn) when the user's words answered around it:
+ *   unmet   the question it leans on was picked with another option: the program closed it (and the ones leaning on it);
+ *   unclear the question it leans on was answered in words or with "기타 (직접 입력)" (the condition cannot be told), or
+ *           with another option while this one was answered too: left open for the secretary to judge;
+ *   early   this one was answered while the question it leans on is still open and unanswered: the answer stands, its
+ *           condition is the secretary's to check.
+ */
+export interface ConditionOutcome {
+  kind: 'unmet' | 'unclear' | 'early';
+  label: string;
+  /** The condition: the question it leans on and its option (or options). */
+  on: string;
+  option: number | number[];
+  /** The option the user picked for the question it leans on (none for words); 'other' for "기타 (직접 입력)". */
+  picked?: number | 'other';
+  /** Closed because the question it leans on was itself closed as condition-unmet (unmet only). */
+  cascade?: boolean;
+  /**
+   * Closed because the question it leans on left the list without the user's answer (unmet only, closeLeaningOnUnanswered):
+   * how that one was closed.
+   */
+  baseClosed?: CloseReason;
+}
+
+/**
+ * Prompt hook (the user's call 2026-12-04): the user's words read for the open conditional questions (settled as
+ * ConditionOutcome says). A question closed here leaves the open list at once, so the turn's open questions, the answer
+ * tool's judgments and the remaining step go on without it. It closes as 'condition-unmet' (no answer will come: a to-do
+ * waiting on its answer is told to the secretary, questionUnmet).
+ */
+export function settleConditions(store: Store, words: string, now = Date.now()): ConditionOutcome[] {
+  return atomic(store.db, () => settleInTx(store, words, now));
+}
+
+function settleInTx(store: Store, words: string, now: number): ConditionOutcome[] {
+  const state = loadState(store);
+  if (!state || !words.trim()) return [];
+  const picks = parsePicks(words);
+  const replies = new Set(parseLabelReplies(words));
+  const pickedOf = (l: string) => [...new Set(picks.filter((p) => p.label === l).map((p) => p.option))];
+  const answered = (l: string) => pickedOf(l).length > 0 || replies.has(l);
+  const out: ConditionOutcome[] = [];
+  const closing = new Set<string>();
+  // Closed ones may close those leaning on them in turn: gone over until nothing more closes.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const l of state.open) {
+      const dep = state.defs[l]?.shape?.dependsOn;
+      if (!dep || closing.has(l) || out.some((o) => o.label === l) || !state.open.includes(dep.label)) continue;
+      const base = { label: l, on: dep.label, option: dep.option };
+      if (closing.has(dep.label)) {
+        if (answered(l)) out.push({ ...base, kind: 'unclear' });
+        else {
+          out.push({ ...base, kind: 'unmet', cascade: true });
+          closing.add(l);
+        }
+        changed = true;
+        continue;
+      }
+      if (!answered(dep.label)) {
+        if (answered(l)) out.push({ ...base, kind: 'early' });
+        continue;
+      }
+      const options = state.defs[dep.label]?.shape?.options.length;
+      const got = pickedOf(dep.label);
+      const pick = got.length === 1 ? got[0] : undefined;
+      // In words, two picks at once, or "기타 (직접 입력)" (the option after the passed ones): the condition cannot be told.
+      if (pick === undefined || (options !== undefined && pick > options)) out.push({ ...base, kind: 'unclear', ...(pick !== undefined ? { picked: 'other' as const } : {}) });
+      else if (!conditionOptions(dep).includes(pick)) {
+        if (answered(l)) out.push({ ...base, kind: 'unclear', picked: pick });
+        else {
+          out.push({ ...base, kind: 'unmet', picked: pick });
+          closing.add(l);
+          changed = true;
+        }
+      }
+    }
+  }
+  if (closing.size) {
+    const at = new Date(now).toISOString();
+    const closed = { ...state.closed };
+    for (const l of closing) {
+      const def = state.defs[l];
+      closed[l] = { at, reason: 'condition-unmet', ...(def?.logId ? { logId: def.logId } : {}), ...(def?.formerly?.length ? { formerly: def.formerly } : {}) };
+    }
+    const open = state.open.filter((l) => !closing.has(l));
+    writeState(store, { lastLogId: state.lastLogId, open, defs: Object.fromEntries(open.map((l) => [l, state.defs[l]]).filter(([, d]) => d)), closed });
+  }
+  return out;
 }
 
 /**
@@ -492,7 +685,10 @@ function dropInTx(store: Store, logIds: number[], dryRun: boolean): string[] {
   const closed = { ...state.closed };
   const at = new Date().toISOString();
   for (const l of dropped) closed[l] = { at, reason: 'purged', ...(state.defs[l]?.formerly?.length ? { formerly: state.defs[l].formerly } : {}) };
-  writeState(store, { lastLogId: state.lastLogId, open: state.open.filter((l) => !labels.includes(l)), defs, closed });
+  // A conditional question asked in a kept row whose question went with the deleted ones goes too.
+  const cascaded = closeLeaningOnUnanswered(state.open.filter((l) => !labels.includes(l)), defs, closed, at);
+  noteCascade(store, cascaded.outcomes);
+  writeState(store, { lastLogId: state.lastLogId, open: cascaded.open, defs, closed });
   return dropped;
 }
 
@@ -581,14 +777,37 @@ export function questionAnswered(store: Store, value: string): boolean | undefin
  * Open questions with the text after their label, their short name if the closing step gave one, and the row that asked
  * them (the to-do summary, todo-summary/todo-summary.ts; the answer tool's open-question judgments, answer-compose/).
  */
-export function openQuestionItems(store: Store): Array<{ label: string; text: string; name?: string; logId?: number }> {
+export function openQuestionItems(store: Store): Array<{ label: string; text: string; name?: string; logId?: number; dependsOn?: QuestionCondition }> {
   const state = readState(store);
   return state.open.map((l) => ({
     label: l,
     name: state.defs[l]?.name,
     text: (state.defs[l]?.text ?? '').replace(/^\s*(?:[-*]\s*)?[A-Z]{1,2}(?:\s?\([^()\n]{1,60}\))?\.\s*/, ''),
     ...(state.defs[l]?.logId ? { logId: state.defs[l].logId } : {}),
+    ...(state.defs[l]?.shape?.dependsOn ? { dependsOn: state.defs[l].shape!.dependsOn } : {}),
   }));
+}
+
+/**
+ * The open conditional questions that go with the ones an answer closes without the user's answer (the answer tool's
+ * open_questions close or defer, the user's call 2026-12-04): each leans on one of `closing` or on one gone with them
+ * (gone over until nothing more goes), in the order found, with the question it leans on. The answer tool leaves them out
+ * of the remaining step and tells them; the Stop hook then closes them as 'condition-unmet' (updateInTx), as it does for
+ * one the answer still listed.
+ */
+export function goneWithClosed(open: ReadonlyArray<{ label: string; dependsOn?: QuestionCondition }>, closing: ReadonlySet<string>): Array<{ label: string; on: string }> {
+  const gone = new Set(closing);
+  const out: Array<{ label: string; on: string }> = [];
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const q of open) {
+      if (gone.has(q.label) || !q.dependsOn || !gone.has(q.dependsOn.label)) continue;
+      gone.add(q.label);
+      out.push({ label: q.label, on: q.dependsOn.label });
+      changed = true;
+    }
+  }
+  return out;
 }
 
 /** An open question's sentence alone: its text up to the first question mark (the options and basis lines after it left out). */
@@ -638,9 +857,20 @@ function carryInTx(store: Store, sessionId: string | undefined, keepLabels: bool
   if (sessionId) startLabelsAfter(store, sessionId, state.open.length);
   const defs: Record<string, QuestionDef> = {};
   const lines: string[] = [];
+  // A conditional question's condition names the question it leans on by its label: relabelled with it.
+  const renamed = new Map(state.open.map((old, i) => [old, labelAt(i)]));
+  // One whose question is no longer open (answered in words, left for the secretary to judge) loses its condition: its
+  // old label may now be another carried question's, which the program would then read the condition by.
+  const relabel = (def: QuestionDef | undefined): QuestionDef | undefined => {
+    const dep = def?.shape?.dependsOn;
+    if (!dep) return def;
+    if (renamed.has(dep.label)) return { ...def!, shape: { ...def!.shape!, dependsOn: { ...dep, label: renamed.get(dep.label)! } } };
+    const { dependsOn: _, ...shape } = def!.shape!;
+    return { ...def!, shape };
+  };
   state.open.forEach((old, i) => {
     const label = labelAt(i);
-    const def = state.defs[old];
+    const def = relabel(state.defs[old]);
     const origin = [old !== label ? `옛 ${old}` : '', def?.logId ? `#${def.logId}` : ''].filter(Boolean).join(', ');
     const body = def ? def.text.replace(/^\s*(?:[-*]\s*)?[A-Z]{1,2}(?:\s?\([^()\n]{1,60}\))?\.\s*/, '') : '(내용 기록 없음)';
     lines.push(`- ${label}${origin ? ` (${origin})` : ''}. ${body}`);

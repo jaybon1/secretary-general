@@ -57,7 +57,7 @@ WebFetch·일반 HTTP 라이브러리는 TLS·HTTP/2 지문이 브라우저와 �
 
 - **약관 위험**: 많은 사이트가 자동 접속을 약관으로 금지한다. 지문 흉내는 그 판정을 피하는 방법이라 위반이 될 수 있다. 공개 페이지를 몇 번 읽는 데만 쓰고, 로그인·유료 영역에는 쓰지 않는다.
 - `run.ps1 fetch <URL>`(기본 `--as chrome`), 안 되면 `--as safari` 한 번. 비교용으로 `--as plain`.
-- 2026-11-02 확인: `reddit.com/r/programming/`은 plain이면 403 "Blocked", 공개 피드 `.rss`는 chrome 지문으로 200.
+- 2026-11-02 확인: `reddit.com/r/programming/`은 plain이면 403 "Blocked", 공개 피드 `.rss`는 chrome 지문으로 200이었다. 2026-11-23부터는 `.rss`·`.json`도 막혀 지문으로도 안 된다(Reddit은 `public-routes.md`의 Arctic Shift).
 - CHALLENGE(확정 문구)가 나오면 지문·Referer를 바꿔 가며 계속 두드리지 않는다. Ego Lite로 넘어간다.
 - 429면 멈춘다. 도구는 한 번 실행에 최대 6번, 2초 간격으로만 보낸다.
 

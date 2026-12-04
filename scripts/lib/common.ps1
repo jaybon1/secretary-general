@@ -1,5 +1,9 @@
 ﻿# 다른 스크립트가 dot-source 해서 쓰는 공용 함수(scripts/lib/). 다른 폴더의 스크립트는 . "$PSScriptRoot\..\lib\common.ps1"로 부른다.
 
+# 불러오는 순간 바깥 명령(node 등)과 UTF-8로 주고받게 맞춘다(Use-Utf8Console, 까닭은 그 파일). 스크립트마다 따로 맞추면 맞추기 전의
+# 출력·잡은 node 출력이 띄운 순서에 따라 깨졌다.
+. (Join-Path $PSScriptRoot 'utf8-console.ps1')
+
 # 비서 폴더와 그 scripts 폴더. 이 파일이 scripts/lib/에 있으므로 거기서 올라가 찾는다(부르는 스크립트의 폴더와 상관없다).
 $ScriptsDir = Split-Path -Parent $PSScriptRoot
 $SecretaryRoot = Split-Path -Parent $ScriptsDir
@@ -13,18 +17,6 @@ $SecretaryRoot = Split-Path -Parent $ScriptsDir
 # 데스크톱 앱 세션 안에서 실행하면 앱 전용 환경변수(ANTHROPIC_BASE_URL 등)가 따라와
 # 별도로 띄우는 claude 프로세스가 앱의 연결을 잘못 쓰게 되므로 지운다.
 
-# 이 PC의 PowerShell 5.1은 기본으로 CP949로 내보내 비서(UTF-8로 읽음)에게 한글이 깨져 보인다.
-# 비서가 출력을 읽는 스크립트는 맨 처음 이걸 불러 오류 문구까지 UTF-8로 내보낸다. 인코딩을 돌려준다.
-function Use-Utf8Console {
-  $utf8 = New-Object Text.UTF8Encoding $false
-  $global:OutputEncoding = $utf8
-  try { [Console]::OutputEncoding = $utf8 } catch {}
-  $utf8
-}
-# 이 파일을 불러오는 순간 맞춘다. [Console]::OutputEncoding은 PowerShell이 내보내는 글(throw 오류 글 포함)과, & node처럼 잡아 읽는
-# 네이티브 명령 출력을 풀 때 함께 쓰는 값인데, 처음 값은 띄운 쪽 콘솔의 코드 페이지(이 PC는 949)다. 그 콘솔을 같이 쓰는 다른 프로세스가 먼저
-# UTF-8로 바꿔 두었을 때만 맞게 나와서, 스크립트마다 따로 부르면 부르기 전의 출력·잡은 node 출력이 띄운 순서에 따라 깨졌다.
-$null = Use-Utf8Console
 
 function Get-ClaudeExe {
   # 테스트 중 표시(test/env.ts가 넣는 SECRETARY_NO_MODEL_CALLS)가 있으면 claude를 띄우지 않고 멈춘다(모델 호출·사용량·기록이 생기므로). TS 쪽 짝: src/core/no-model-calls.ts.
@@ -93,10 +85,20 @@ function Get-UsageDir { Join-Path (Get-SecretaryHome) 'usage' }
 
 # 이 비서의 기록 폴더: ~/.secretary/<고유 번호>/state. 업무 세션(worker-sessions.json, worker-reuse.jsonl), run-job(run-job-sessions.json,
 # run-job-calls.jsonl, run-job-active\), 뒤에서 띄운 일(bg-jobs\), 업무 모니터링(watch\)을 두어 한 PC의 두 비서가 서로의 기록을 읽거나 섞어 쓰지 않게 한다.
-# 번호가 아직 없는 사본은 Get-UsageDir에 쓴다. 번호를 읽기만 한다(만들지 않음). TS 쪽 짝: src/core/paths.ts secretaryStateDir.
+# 번호가 아직 없는 사본(작업 사본, 평가용 임시 사본 등)은 그 사본 몫의 폴더 ~/.secretary/copies/<폴더 이름>-<경로 해시 8자>/state에 쓴다
+# (Get-CopyKey). 예전처럼 PC 공용 사용량 폴더에 쓰면 사본들의 기록이 한 파일에 섞여 쌓이고 run-job마다 그 큰 파일을 읽고 썼다.
+# 사본 폴더 안에 두지 않는 것은 시험이 USERPROFILE만 바꿔 돌 때 저장소에 파일을 남기지 않게 하려는 것이다.
+# 번호를 읽기만 한다(만들지 않음). TS 쪽 짝: src/core/paths.ts secretaryStateDir(같은 해시, copyKey).
 function Get-SecretaryStateDir([string]$Root = $SecretaryRoot) {
   $id = Read-SecretaryId $Root
-  if ($id) { Join-Path (Get-SecretaryHome) "$id\state" } else { Get-UsageDir }
+  if ($id) { Join-Path (Get-SecretaryHome) "$id\state" } else { Join-Path (Get-SecretaryHome) "copies\$(Get-CopyKey $Root)\state" }
+}
+# 번호 없는 사본의 폴더 이름: 폴더 이름과, 전체 경로(소문자, \ 구분, 끝 \ 없음)의 SHA-1 앞 8자. TS 쪽 짝: src/core/paths.ts copyKey.
+function Get-CopyKey([string]$Root) {
+  $full = [IO.Path]::GetFullPath($Root).TrimEnd('\').ToLowerInvariant()
+  $sha = [Security.Cryptography.SHA1]::Create()
+  try { $hex = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($full)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+  "$(Split-Path -Leaf $full)-$($hex.Substring(0, 8))"
 }
 
 function Get-KstZone { [TimeZoneInfo]::FindSystemTimeZoneById('Korea Standard Time') }
@@ -112,7 +114,7 @@ function Get-WorkerPermissions {
 
 # 업무 세션·run-job 설정(--settings)의 PostToolUse 훅 하나: 같은 종류 조작이 한 턴에 여러 번 되풀이되면 막지 않고 알린다
 # (src/mistake-guards/repeat-hook.ts, 기능 mistake-guards. 기준은 this-secretary.local.json의 mistake-guards 키의 repeatLimit). 그 파일이 없으면 빈 목록.
-# matcher는 비서 자신의 설정(.claude/settings.json)과 같다: 세지 않는 비서 MCP 도구(mcp__secretary__)는 빼서 그 호출마다 훅 프로세스가 뜨지 않게 한다.
+# matcher는 세지 않는 비서 MCP 도구(mcp__secretary__)를 빼서 그 호출마다 훅 프로세스가 뜨지 않게 한다(비서 자신의 설정에는 이 훅이 없다).
 function Get-RepeatHook {
   $hook = Join-Path $SecretaryRoot 'src\mistake-guards\repeat-hook.ts'
   if (-not (Test-Path -LiteralPath $hook)) { return @() }
@@ -122,7 +124,7 @@ function Get-RepeatHook {
 # 업무 세션·run-job 설정(--settings)의 PreToolUse 훅 하나: 바깥 일(보내기·게시·올리기·지우기·결제)을 그 업무의 규칙대로 막거나 통과시킨다
 # (src/outward-gate/hook.ts, 기능 outward-gate). 업무 세션은 works.session_ref로, run-job은 -Work가 넣는 환경변수로 지금 업무를 찾는다.
 # 기능이 꺼졌거나 그 파일이 없으면 빈 목록(그때 폴더 훅은 git push·게시·업로드를 예전처럼 늘 막는다: Get-FolderGuardHook).
-# matcher는 비서 자신의 설정(.claude/settings.json)과 같다.
+# matcher는 비서 자신의 PreToolUse 입구가 바깥 일 멈춤에 넘기는 도구와 같다(src/hooks/pre-tool.ts OUTWARD_MATCHER).
 function Get-OutwardHook {
   $hook = Join-Path $SecretaryRoot 'src\outward-gate\hook.ts'
   if (-not (Test-Path -LiteralPath $hook) -or -not (Test-FeatureOn 'outward-gate' $SecretaryRoot)) { return @() }
@@ -276,6 +278,23 @@ function Save-ReportFile([string]$ReportPath, [string]$Text, [switch]$Force) {
   New-Item -ItemType Directory -Force (Split-Path -Parent $ReportPath) | Out-Null
   Write-Utf8FileAtomic $ReportPath $Text
   'written'
+}
+# run-job의 결과 글: claude -p가 준 마지막 턴의 답($Result)을 그 세션 대화 기록과 맞춰 본다(node src/cli.ts run-job-result,
+# src/workspace/run-job-result.ts). 보고 뒤 백그라운드 알림(Monitor 만료 등)이 깨워 도구 없이 짧게 답한 턴이 끝에 있으면, 그 앞 턴(마지막으로
+# 일한 턴)의 답을 먼저 두고 뒤 답들을 구분선 아래에 붙인 글을 돌려준다. 그런 턴이 없거나 기록을 못 읽으면 $Result를 그대로 돌려준다.
+# 지금 설정 폴더(Use-Provider가 넣은 CLAUDE_CONFIG_DIR)에서 그 세션의 대화 기록을 찾는다.
+function Get-RunJobResult([string]$SessionId, [string]$Result) {
+  $dir = Join-Path $env:TEMP "run-job-result-$PID"
+  try {
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $inFile = Join-Path $dir 'result.txt'; $outFile = Join-Path $dir 'picked.txt'
+    Write-Utf8File $inFile $Result
+    $r = Invoke-SecretaryCli @('run-job-result', (Get-ClaudeConfigDir), $SessionId, $inFile, $outFile)
+    if ($r.code -eq 0 -and "$($r.out | Select-Object -Last 1)" -eq 'changed' -and (Test-Path -LiteralPath $outFile)) { return [IO.File]::ReadAllText($outFile) }
+    if ($r.code -ne 0) { [Console]::Error.WriteLine("결과 글을 대화 기록과 맞춰 보지 못해 claude -p의 마지막 답을 그대로 써요: $($r.err -join ' ')") }
+  } catch { [Console]::Error.WriteLine("결과 글을 대화 기록과 맞춰 보지 못해 claude -p의 마지막 답을 그대로 써요: $_") }
+  finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+  $Result
 }
 
 # 기록 파일(jsonl)에 한 줄을 잠근 채 덧붙인다. 잠금 없이 둘이 동시에 덧붙이면 한쪽이 '파일을 쓰는 중'으로 실패해 그 줄이 빠진다.

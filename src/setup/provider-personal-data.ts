@@ -5,6 +5,7 @@
  * ones (type claude-*, the ones memory tools could go to), and the user decides each value.
  */
 import fs from 'node:fs';
+import { parseJsonText } from '../core/json-file.ts';
 
 export interface ProviderEntry {
   name: string;
@@ -19,7 +20,7 @@ export function providersWithoutPersonalData(file: string): ProviderEntry[] | nu
   const raw = fs.readFileSync(file, 'utf8');
   let providers: Providers;
   try {
-    const j = JSON.parse(raw.startsWith('﻿') ? raw.slice(1) : raw) as { providers?: unknown };
+    const j = parseJsonText<{ providers?: unknown }>(raw);
     providers = j.providers && typeof j.providers === 'object' ? (j.providers as Providers) : {};
   } catch {
     return null;

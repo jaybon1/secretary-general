@@ -5,8 +5,11 @@
  * back is whether the fields passed, each problem with where to go back to, the warnings, the review items, and the few
  * values only the program knows (the questions' labels, the remaining-questions step, a result's other-PC path and phone
  * link, the first line quoting the user's words another session passed on), and at its end the sources' own words beside
- * the claims they stand behind (source-quotes.ts), for the secretary to judge the claims again. A refusal also hands back the numbered list of what the conversation opened (seen-list.ts): sources name its
- * numbers. A call that passes is kept (structured_messages, with the Markdown render.ts makes of it); the Stop hook holds
+ * the claims they stand behind (source-quotes.ts), for the secretary to judge the claims again. A pass made again in the
+ * same turn hands back only what changed since the pass before it (laterPassText) and quotes only the claims not quoted by
+ * an earlier pass (new, or changed in words or sources). Sources name the numbers of what the conversation opened
+ * (seen-list.ts): each tool result is told its number as it comes back (seen-number-hook.ts), and a refusal about sources
+ * hands back the turn's numbered list. A call that passes is kept (structured_messages, with the Markdown render.ts makes of it); the Stop hook holds
  * the answer against the turn's last such call (stop-compare.ts).
  *
  * The turn id is the session's open turn: an id from an earlier turn is refused (a pass kept under it was never compared).
@@ -27,9 +30,10 @@
  */
 import { execFileSync } from 'node:child_process';
 import type { Store } from '../store/store.ts';
+import { objectParticle } from '../mistake-guards/answer-rules.ts';
 import { inventedWords } from '../mistake-guards/invented-words.ts';
 import { readGuardSettings } from '../mistake-guards/mistake-guard-settings.ts';
-import { labelAt, labelIndex, nextLabel, openQuestionItems, questionSentenceOf } from '../store/open-questions.ts';
+import { goneWithClosed, labelAt, labelIndex, nextLabel, openQuestionItems, questionSentenceOf } from '../store/open-questions.ts';
 import { addStructuredMessage, type ShownValues } from '../store/structured-messages.ts';
 import { buildSummary, renderSummary } from '../todo-summary/todo-summary.ts';
 import { disabledItems } from '../core/features.ts';
@@ -39,10 +43,10 @@ import type { ResultPaths } from '../core/result-paths.ts';
 import { BACK_HOW, BACK_NAME, checkFields, reviewItemsFor, SOURCE_KEYS, type Back, type Problem } from './checks.ts';
 import { EvidenceIndex } from './evidence.ts';
 import { listText, readSeenList, type SeenList } from './seen-list.ts';
-import { nextSteps, nothingNext, pathExtras, REMAINING_STEP, remainingStep, renderAnswer } from './render.ts';
-import { sourceQuotes } from './source-quotes.ts';
-import { REVIEW_ITEMS, SCHEMA_VERSION, type ComposeInput, type MemoryActionInput } from './schema.ts';
-import { addTurnItems, liveOpenTurn, noteRefusal, notePassed, openTurn, readTurn, type TurnInfo } from './turns.ts';
+import { labelHead, nextSteps, nothingNext, pathExtras, REMAINING_STEP, remainingStep, renderAnswer } from './render.ts';
+import { quotePart } from './source-quotes.ts';
+import { conditionOf, REVIEW_ITEMS, SCHEMA_VERSION, type ComposeInput, type MemoryActionInput } from './schema.ts';
+import { addTurnItems, liveOpenTurn, noteQuoted, noteRefusal, notePassed, openTurn, readTurn, type TurnInfo } from './turns.ts';
 import { laterKeysOf } from './turn-items.ts';
 import { addLaterKeys } from '../store/turn-later.ts';
 import { formatLocal } from '../core/kst-time.ts';
@@ -95,6 +99,15 @@ const shortOf = (text: string) => {
 };
 
 const problemLine = (p: Problem) => `[${BACK_NAME[p.back]}] ${p.text}`;
+
+/** The earlier turns' entries a refusal about sources shows when it needs them (wrongEarlier). */
+export const EARLIER_SHOWN = 40;
+
+/** Whether a refused problem names a number of an earlier turn or one the list lacks (the secretary may have meant an earlier one). */
+function wrongEarlier(list: SeenList, refuse: Problem[]): boolean {
+  const byId = new Map(list.entries.map((e) => [e.id, e]));
+  return refuse.some((p) => [...p.text.matchAll(/(?<![\w-])t\d+(?!\w)/g)].some((m) => !byId.get(m[0])?.inTurn));
+}
 const BACK_LEGEND = `돌아갈 곳: ${(Object.keys(BACK_NAME) as Back[]).map((b) => `${BACK_NAME[b]}=${BACK_HOW[b]}`).join(' · ')}`;
 
 /** The reports the turn received, as a line for the secretary to see how the program read them. */
@@ -158,9 +171,9 @@ export function handledAnswerWords(turn: Pick<TurnInfo, 'items'> | undefined, in
   return out;
 }
 
-/** The open questions the answer closes: open_questions' close and defer, and the old settled field (read as close). */
-export function closedByAnswer(input: Pick<ComposeInput, 'open_questions' | 'settled'>): string[] {
-  return [...(input.open_questions ?? []).filter((j) => j.do !== 'keep').map((j) => j.label.toUpperCase()), ...(input.settled ?? []).map((s) => s.label.toUpperCase())];
+/** The open questions the answer closes: open_questions' close and defer (an old settled field comes in as close: schema.ts parseComposeInput). */
+export function closedByAnswer(input: Pick<ComposeInput, 'open_questions'>): string[] {
+  return (input.open_questions ?? []).filter((j) => j.do !== 'keep').map((j) => j.label.toUpperCase());
 }
 
 /** The key of the memory action a deferred question's to-do is saved under (one per label: a call made again matches it). */
@@ -299,6 +312,32 @@ export async function composeWithMemory(store: Store, given: ComposeInput, deps:
   return composeAnswer(store, given, { ...deps, memory });
 }
 
+/** What a pass handed back that a later pass of the turn holds its own against (TurnInfo.passed.shown). */
+export type PassShown = NonNullable<NonNullable<TurnInfo['passed']>['shown']>;
+
+/** A value's name: its words before the first colon ("- 질문 알파벳"), or its whole first line. */
+const valueKey = (v: string) => v.split('\n')[0].replace(/:.*$/, '');
+
+/**
+ * A later pass of the same turn (the user's call 2026-12-04): the fixed heading, the review list and the values already
+ * handed back are not again; only what changed since the pass before it — the program's values changed or gone (the
+ * questions' labels, the remaining step, the lines to add: always, when they changed), a warning not told then, the report
+ * line if it changed, and this call's memory actions and new source quotes (`rest`).
+ */
+export function laterPassText(draftId: number, earlier: { id: number; shown: PassShown }, now: PassShown, rest: string[]): string {
+  const changed = now.values.filter((v) => !earlier.shown.values.includes(v));
+  const keys = new Set(now.values.map(valueKey));
+  const gone = earlier.shown.values.filter((v) => !keys.has(valueKey(v))).map((v) => `- 없어짐: ${v.split('\n')[0].replace(/^- /, '')}`);
+  const warns = now.warns.filter((w) => !earlier.shown.warns.includes(w));
+  return [
+    `[${TOOL.composeAnswer}] 통과 #${draftId}(앞 통과 #${earlier.id}에서 바뀐 값만: 그 밖의 안내·재검토·값은 앞 통과 그대로다).`,
+    ...(now.reports && now.reports !== earlier.shown.reports ? [now.reports] : []),
+    ...(warns.length ? ['새 알림:', ...warns] : []),
+    ...(changed.length || gone.length ? ['바뀐 프로그램 값(답에 그대로 쓴다):', ...changed, ...gone] : ['프로그램이 정한 값: 앞 통과와 같음']),
+    ...rest,
+  ].join('\n');
+}
+
 export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDeps = {}): ComposeResult {
   const resolved = resolveTurn(store, given, deps);
   if ('refused' in resolved) return { ok: false, text: resolved.refused };
@@ -371,8 +410,11 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
     const streak = Object.fromEntries([...checked.refuse, ...refuse].map((p) => [p.key, (before[p.key] ?? 0) + 1]));
     const hit = refuse.filter((p) => streak[p.key] >= STUCK_AFTER && p.key !== 'stuck-question');
     if (turn) noteRefusal(store, turn.id, [...new Set(refuse.map((p) => p.back))], streak);
-    // The numbered list on the turn's first refusal and on any refusal about sources.
-    const showList = list && (!(turn?.refused ?? 0) || refuse.some((p) => SOURCE_KEYS.test(p.key) || p.key === 'support'));
+    // The numbered list only on a refusal about sources (each tool result was told its number as it came back:
+    // seen-number-hook.ts); the earlier turns' part only when a refused source names an earlier turn's number or one the list lacks.
+    // A support problem names the items it can point to itself (s1.2, d1: no seen numbers), so it brings no list.
+    const showList = list && refuse.some((p) => SOURCE_KEYS.test(p.key));
+    const earlier = showList && list && wrongEarlier(list, refuse) ? EARLIER_SHOWN : 0;
     return {
       ok: false,
       text: [
@@ -383,18 +425,26 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
           : []),
         ...(warn.length ? ['알림:', ...warn.map((w) => `- ${problemLine(w)}`)] : []),
         ...memoryLines(deps.memory, true),
-        ...(showList ? [listText(list)] : []),
+        ...(showList ? [listText(list, earlier)] : []),
         BACK_LEGEND,
       ].join('\n'),
     };
   }
 
   // Passed: the remaining questions are the open ones less those the user answered this turn or the answer closes or
-  // defers (settled read as close), then this answer's: of the judged ones only those kept go on.
-  const answered = new Set([...answeredByHandled(turn, input), ...closedByAnswer(input)]);
+  // defers, then this answer's: of the judged ones only those kept go on.
+  const byUser = answeredByHandled(turn, input);
+  const openNow = openQuestionItems(store);
+  // A conditional question kept while the question it leans on is closed or deferred here (not answered by the user)
+  // goes too (the user's call 2026-12-04): its condition can no longer be met. The Stop hook closes it as condition-unmet.
+  const goneWith = goneWithClosed(
+    openNow.filter((q) => !byUser.has(q.label)),
+    new Set(closedByAnswer(input).filter((l) => !byUser.has(l))),
+  );
+  const answered = new Set([...byUser, ...closedByAnswer(input), ...goneWith.map((g) => g.label)]);
   const asked = new Set(labels);
   const remaining = [
-    ...openQuestionItems(store)
+    ...openNow
       .filter((q) => !answered.has(q.label) && !asked.has(q.label))
       .map((q) => `${q.label}(${q.name || shortOf(q.text)})`),
     ...(input.questions ?? []).map((q, i) => `${labels[i]}(${q.short})`),
@@ -436,17 +486,17 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
     else if (i.kind === 'work-parent' && i.ref !== undefined) decided.push(i.ref);
     if (i.kind === 'user-answer' && h.not_saved && i.words) answerReasons.push({ words: i.words, reason: h.not_saved.kind as AnswerReasonKind, memoryId: h.not_saved.memory_id ?? null });
   }
-  if (turn) {
-    const answeredWords = handledAnswerWords(turn, input);
-    const askedBack = [...askedBackLabels(turn, input)];
-    notePassed(store, turn.id, { id: draftId, labels, remaining, ...(todoSummary ? { todoSummary } : {}), ...(Object.keys(answeredWords).length ? { answeredWords } : {}), ...(askedBack.length ? { askedBack } : {}) }, answerReasons);
-    addLaterKeys(store, turn.sessionId, later);
-  }
+  if (turn) addLaterKeys(store, turn.sessionId, later);
   if (handledEvents.length) store.handleWorkEvents(handledEvents);
   noteChildrenDoneDecided(store, decided);
 
+  // The program's values, one item each (the closing lines one item): a later pass of the turn hands back only those changed.
   const values: string[] = [];
   if (labels.length) values.push(`- 질문 알파벳: ${(input.questions ?? []).map((q, i) => `${labels[i]}(${q.short})`).join(', ')}`);
+  // A conditional question's line carries its condition after the label (the Stop hook looks for it): its head handed back.
+  const conditional = (input.questions ?? []).flatMap((q, i) => (conditionOf(q) ? [`${labelHead(q, labels[i])}. …?`] : []));
+  if (conditional.length) values.push(`- 조건부 질문 줄 머리(그대로 쓴다): ${conditional.join(' · ')}`);
+  if (goneWith.length) values.push(...goneWith.map((g) => `- 조건부 질문 ${g.label}도 함께 닫음(앞 질문 ${g.on}${objectParticle(g.on)} 닫아서): 답에서 이 한 줄로 알린다`));
   values.push(remaining.length ? `- 다음 행동 및 순서 1번: ${remainingStep(remaining)}` : '- 남은 질문 없음(남은 질문 단계를 쓰지 않는다)');
   for (const p of [...(input.paths ?? []), ...(input.relay ?? []).filter((r) => r.report_path).map((r) => ({ name: `${r.name} 보고서`, path: r.report_path! }))]) {
     const x = pathExtras(p.path, roots);
@@ -456,22 +506,42 @@ export function composeAnswer(store: Store, given: ComposeInput, deps: ComposeDe
   // the memory-consolidation line and the to-do summary.
   const none = nothingNext(input, ctx);
   const tail = [...ctx.works, ...(ctx.works.length && ctx.contextSize ? [''] : []), ...(ctx.contextSize ? (none ? ctx.contextSize.none : ctx.contextSize.steps) : []), ...(none && ctx.consolidate ? [ctx.consolidate] : []), ...(todoSummary ? ['', ...todoSummary.split('\n')] : [])];
-  if (tail.length) values.push('- 답 끝("다음 행동 및 순서" 줄 바로 위)에 그대로 붙일 줄(앞뒤 빈 줄로 띄운다):', ...tail.map((l) => (l ? `  ${l}` : '')));
+  if (tail.length) values.push(['- 답 끝("다음 행동 및 순서" 줄 바로 위)에 그대로 붙일 줄(앞뒤 빈 줄로 띄운다):', ...tail.map((l) => (l ? `  ${l}` : ''))].join('\n'));
   const review = reviewItemsFor(input, reportReceived).map((item) => {
     const v = input.review?.[item];
     return `- ${REVIEW_ITEMS[item]}? (적은 판단: ${v?.ok ? '참' : '거짓'} — ${v?.why ?? ''})`;
   });
   const said = (turn?.said ?? []).join(' / ').replace(/\s+/g, ' ').trim();
+  // An earlier pass of this turn (the last before this one): this pass hands back only what changed since it.
+  const earlier = turn?.passed?.shown ? { id: turn.passed.id, shown: turn.passed.shown } : undefined;
   // The sources' own words beside the claims (a pass only: a refusal round would add them every time).
-  const quotes = sourceQuotes(input, labels, {
-    evidence,
-    memory: (id) => store.getMemory(id),
-    log: (id) => store.db.prepare('SELECT role, content FROM raw_log WHERE id = ?').get(id) as { role?: string; content: string } | undefined,
-  });
-  const text = [
+  // A pass made again in the turn: only the claims not quoted by an earlier pass (new, or changed in words or sources).
+  const { lines: quotes, quoted } = quotePart(
+    input,
+    labels,
+    {
+      evidence,
+      memory: (id) => store.getMemory(id),
+      log: (id) => store.db.prepare('SELECT role, content FROM raw_log WHERE id = ?').get(id) as { role?: string; content: string } | undefined,
+    },
+    new Set(turn?.quoted ?? []),
+    !!earlier,
+  );
+  if (turn && quoted.length) noteQuoted(store, turn.id, quoted);
+  const reports = list ? reportsLine(list) : '';
+  const warnLines = warn.map((w) => `- ${problemLine(w)}`);
+  const shownNow: PassShown = { values, warns: warnLines, reports };
+  if (turn) {
+    const answeredWords = handledAnswerWords(turn, input);
+    const askedBack = [...askedBackLabels(turn, input)];
+    notePassed(store, turn.id, { id: draftId, labels, remaining, ...(todoSummary ? { todoSummary } : {}), ...(Object.keys(answeredWords).length ? { answeredWords } : {}), ...(askedBack.length ? { askedBack } : {}), shown: shownNow }, answerReasons);
+  }
+  const text = earlier
+    ? laterPassText(draftId, earlier, shownNow, [...memoryLines(deps.memory, false), ...quotes])
+    : [
     `[${TOOL.composeAnswer}] 통과 #${draftId}. 초안은 주지 않는다. 아래 알림과 재검토로 JSON에 빠진 것·틀린 것이 없는지 비판적으로 다시 보고(고칠 것이 있으면 고쳐 다시 부른다), 그 JSON을 보고 사람이 읽는 마크다운 답을 직접 쓴다. Stop 훅이 낸 답을 이 JSON과 대조한다(첫 줄과 결론·질문 알파벳·선택지·추천 근거 줄·비서 판단 줄·다음 행동 단계·"확인 안 됨"·"짐작" 수).`,
-    ...(list ? [reportsLine(list)] : []),
-    ...(warn.length ? ['알림:', ...warn.map((w) => `- ${problemLine(w)}`)] : []),
+    ...(reports ? [reports] : []),
+    ...(warnLines.length ? ['알림:', ...warnLines] : []),
     '재검토(적은 판단이 맞는지 근거를 다시 본다):',
     ...(said ? [`- 이번 턴 사용자 말: "${said.length > 120 ? `${said.slice(0, 120)}…` : said}"`] : []),
     ...review,

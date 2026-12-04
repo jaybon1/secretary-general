@@ -1,5 +1,5 @@
 /**
- * 바깥 일 멈춤 PreToolUse 훅(기능 'outward-gate'). 비서 세션(서브에이전트 포함)은 비서 폴더 .claude/settings.json이, 업무 세션과 run-job은
+ * 바깥 일 멈춤 PreToolUse 훅(기능 'outward-gate'). 비서 세션(서브에이전트 포함)은 비서 폴더 .claude/settings.json의 PreToolUse 입구(src/hooks/pre-tool.ts)가 runGate로, 업무 세션과 run-job은
  * 띄울 때 넘기는 설정(scripts/lib/common.ps1 Get-OutwardHook)이 부른다: `node src/outward-gate/hook.ts`, JSON을 표준입력으로.
  * 도구 호출이 바깥 일(classify.ts)이 아니면 DB를 열지 않고 바로 끝난다. 바깥 일이면 지금 업무와 규칙을 찾아(gate.ts) 멈춤이면 막고,
  * 무엇을 왜 막았는지와 다음에 할 일을 알린다. 규칙을 읽다가 실패하면 막는다(되돌릴 수 없는 일은 모를 때 멈춘다). 실패는 기록에 남는다.
